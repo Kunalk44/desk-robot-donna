@@ -45,7 +45,7 @@ import time
 
 import websockets
 
-from . import computer, config, decisions, drawing, faces, mouth, personality, pictionary, settings
+from . import computer, config, decisions, drawing, faces, mouth, people, personality, pictionary, settings
 from . import focus as focus_mode
 from . import watch as watch_mode
 from .body import Body
@@ -752,6 +752,33 @@ async def watch_ability(args: dict) -> tuple:
     return (watcher.start(event, question, args.get("minutes"), bool(args.get("urgent"))), None, True)
 
 
+async def remember_face_ability(args: dict) -> tuple:
+    """The `remember_face` ability: a few camera frames of whoever's in view go into server/people/<name>/ (this
+    computer only), and he knows them from then on."""
+    name = " ".join(str(args.get("name") or "").split())[:40]
+    relation = " ".join(str(args.get("relation") or "").split())[:60]
+    if not name:
+        return ("Say whose face it is: name.", None)
+    if not people.recognizer.enabled:
+        return ("Face recognition is switched off (FACE_RECOGNITION in server/.env), so you can't learn faces.", None)
+    frames: list[bytes] = []
+    for _ in range(4):   # a few frames over two seconds: a little head movement makes better photos
+        await asyncio.sleep(0.5)
+        jpeg = eyes.latest(max_age=1.0)
+        if jpeg and (not frames or jpeg != frames[-1]):
+            frames.append(jpeg)
+    if not frames:
+        return ("Your camera has no picture right now, so you can't see their face. Say so.", None)
+    kept, most = await asyncio.get_running_loop().run_in_executor(None, people.recognizer.remember, name, frames,
+                                                                   relation)
+    print(f"people: learned {name}'s face from {kept} frame(s)")
+    if not kept:
+        return (f"You couldn't see a clear face to learn. Ask {name} to face you, a little closer, and try again.",
+                None)
+    extra = " More than one face was in view: you learned the biggest (closest) one." if most > 1 else ""
+    return (f"Done: you now know {name}'s face.{extra} Tell them, short.", None)
+
+
 def watch_here(pan: float, tilt: float) -> None:
     """Where the watch looks from now on: the head was moved there on purpose (a look, the dashboard)."""
     global watch_pose
@@ -791,6 +818,7 @@ ABILITIES = {
     "pictionary": _sync(pictionary_ability),
     "focus_mode": _sync(focus_ability),
     "watch_for": _sync(watch_ability),
+    "remember_face": _sync(remember_face_ability),
     # the computer abilities (computer.py) are plain functions: no event loop, nothing sent to the robot
     **{name: (lambda fn: lambda args: (fn(args), None))(fn) for name, fn in computer.ACTIONS.items()},
 }
@@ -1281,6 +1309,24 @@ def speaking_now() -> bool:
     return ears is not None and ears.muted.is_set()
 
 
+_greeted_at = 0.0
+
+
+async def person_arrived(name: str) -> None:
+    """Someone he knows by face shows up after a while away (people.py): a short hello by name, if he's awake and
+    free. Asleep, busy, or someone was just greeted: no hello, but the note with the next question still names them."""
+    global _greeted_at
+    now = time.time()
+    if (robot_socket is None or now >= awake_until or thinking or speaking_now() or focus.active or watcher.active
+            or game.playing or (dancer is not None and dancer.dancing) or (ears is not None and ears.hearing)
+            or now - _greeted_at < 60):
+        return
+    _greeted_at = now
+    print(f"(recognized {name} — {config.ROBOT_NAME} says hello)")
+    await converse(f"({people.describe(name)}, just came into view of your camera after a while away. Greet them "
+                   "by name in one short line, warmly, in your own way. Don't ask a question unless it's natural.)")
+
+
 async def gesture_seen(name: str) -> None:
     """A wave from perception, while he's asleep, wakes him (the only gesture that does anything)."""
     global awake_until
@@ -1330,6 +1376,8 @@ async def converse(question: str, ended_at: float | None = None, heard_at: float
     # other questions it only invited him to talk about how you look in answers that had nothing to do with it.
     notes = perception.describe() \
         if perception is not None and config.PERCEPTION and (camera_wanted or jpeg is not None) else ""
+    who = people.recognizer.note()   # names only (never a face), with every question: who he's talking to
+    notes = " ".join(n for n in (who, notes) if n)
     if notes:
         print("  " + notes)
     reply = SpokenReply(loop, tl)
@@ -1857,7 +1905,8 @@ async def main() -> None:
     brain = RobotBrain(
         ABILITIES, quick=computer.QUICK,
         extra_tools=lambda: computer.tools(computer.controller) + (
-            [focus_mode.TOOL, watch_mode.TOOL] if decisions.available() else []),   # both need the Decisions API
+            [focus_mode.TOOL, watch_mode.TOOL] if decisions.available() else []) + (
+            [people.TOOL] if people.recognizer.enabled else []),   # both need the Decisions API
         # Pictionary: he never names the drawing up now, and says nothing before checking a guess (he'd guess the
         # result, or the answer)
         unsayable=lambda sentence: game.playing and pictionary.names(game.secret, sentence),
@@ -1877,6 +1926,9 @@ async def main() -> None:
                                  or time.time() < roam_moving_until or dancer.dancing)
     perception.enabled = config.PERCEPTION
     tracker.perception = perception   # its boxes go on the live view
+    tracker.people = people.recognizer   # who each face is: notes for the model, names on the live view
+    people.recognizer.on_arrival = lambda name: asyncio.run_coroutine_threadsafe(person_arrived(name), loop)
+    people.recognizer.start()
     focus.frame = eyes.latest
     focus.busy = focus_busy
     focus.react = focus_react

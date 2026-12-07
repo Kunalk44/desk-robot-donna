@@ -15,14 +15,18 @@ class CharacterTests(unittest.TestCase):
         self.assertIn(config.HUMAN_NAME, personality.SYSTEM_PROMPT)   # whoever is active
 
     def test_household_is_crew(self):
-        saved = config.HOUSEHOLD
+        saved = config.HOUSEHOLD_RAW, config.FAMILY_RAW
         try:
-            config.HOUSEHOLD = ["Sonia"]
+            config.HOUSEHOLD_RAW, config.FAMILY_RAW = "Sonia", ""
             self.assertIn("Sonia also lives here and is crew", personality._household())
-            config.HOUSEHOLD = []
-            self.assertIn("they are a guest", personality._household())
+            config.HOUSEHOLD_RAW, config.FAMILY_RAW = "Sonia (wife)", "Ashwani (dad), Harsh (little brother)"
+            text = personality._household()
+            self.assertIn(f"Sonia ({config.HUMAN_NAME}'s wife) also lives here", text)
+            self.assertIn(f"Ashwani ({config.HUMAN_NAME}'s dad), Harsh ({config.HUMAN_NAME}'s little brother)", text)
+            config.HOUSEHOLD_RAW, config.FAMILY_RAW = "", ""
+            self.assertIn("Anyone else is a guest", personality._household())
         finally:
-            config.HOUSEHOLD = saved
+            config.HOUSEHOLD_RAW, config.FAMILY_RAW = saved
 
     def test_every_canned_line_exists(self):
         for lines in (personality.ROCKY_LINES, personality.LINES):

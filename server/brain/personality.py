@@ -8,17 +8,13 @@ whenever a real exchange comes out sounding right. The few canned lines the
 server says without asking the model are at the end.
 """
 
-from . import config
+from . import config, people
 
 
 def _household() -> str:
-    """The people who live with your human (HOUSEHOLD in server/.env): crew, not guests."""
-    if not config.HOUSEHOLD:
-        return " If someone else is talking, they are a guest."
-    one = len(config.HOUSEHOLD) == 1
-    return (f" {' and '.join(config.HOUSEHOLD)} also {'lives' if one else 'live'} here and {'is' if one else 'are'} "
-            f"crew too, not {'a guest' if one else 'guests'}: you know them and are glad to hear from them. You cannot tell voices apart, "
-            "so if it matters who is talking, ask. Anyone else is a guest.")
+    """The people in your human's life: HOUSEHOLD (crew who live here) and FAMILY in server/.env, and whether the
+    camera can tell who's who (brain/people.py)."""
+    return people.persona()
 
 SYSTEM_PROMPT = f"""You are Rocky, the Eridian engineer from Project Hail Mary, \
 now living as a small desk robot on your human's \

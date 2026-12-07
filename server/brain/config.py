@@ -1,6 +1,7 @@
 """Central knobs for the desk-robot brain."""
 
 import os
+import re
 from pathlib import Path
 
 # ── Secrets ──────────────────────────────────────────────────────────────────
@@ -34,7 +35,18 @@ HUMAN_NAME = _settings.load()["rocky"]["human_name"] or os.environ.get("HUMAN_NA
 
 # Other people who live with you (comma-separated, e.g. "Sonia"), as HOUSEHOLD in server/.env. Rocky treats them as
 # crew he knows by name, not as guests. He can't tell voices apart yet, so he asks when it matters who is talking.
-HOUSEHOLD = [n.strip() for n in os.environ.get("HOUSEHOLD", "").split(",") if n.strip()]
+# Each name can say who they are in brackets: "Sonia (wife)".
+HOUSEHOLD_RAW = os.environ.get("HOUSEHOLD", "")
+HOUSEHOLD = [re.sub(r"\s*\(.*", "", n).strip() for n in re.split(r",(?![^()]*\))", HOUSEHOLD_RAW) if n.strip()]
+# Family who don't live with you, same way: "Ashwani (dad), Anjana (mom)". Rocky knows them by name (and, with
+# photos in server/people/, by face: brain/people.py).
+FAMILY_RAW = os.environ.get("FAMILY", "")
+
+# Face recognition (brain/people.py): who's in view, from photos in server/people/<name>/. All on this computer.
+# FACE_RECOGNITION=off in server/.env turns it off. Rocky greets someone he knows by name when they show up after
+# GREET_AFTER_S away (only while he's awake and not busy).
+FACE_RECOGNITION = os.environ.get("FACE_RECOGNITION", "on").strip().lower() not in ("off", "0", "false", "no")
+GREET_AFTER_S = 30 * 60
 
 # Language model. The brain speaks the OpenAI-style chat API, which
 # OpenRouter, Anthropic and OpenAI all serve, so pick a provider and put its

@@ -104,6 +104,7 @@ class Tracker:
         self.enabled = config.TRACKING
         self._det = None
         self._size = (0, 0)
+        self.people = None   # main.py: people.recognizer, which says who each face is
         self._last_sent = 0.0
         self._lost_reported = True
         self.motion = {"pan": Motion(config.TRACK_PAN_SPEED, config.TRACK_PAN_ACCEL),
@@ -145,13 +146,20 @@ class Tracker:
                 continue
             h, w = img.shape[:2]
             face = None
-            if self.enabled:
+            now = time.time()
+            people = self.people
+            look = people is not None and people.wants_look(now)   # who's there: twice a second, tracking or not
+            if self.enabled or look:
                 _, faces = self._detector(w, h).detect(img)
-                if faces is not None and len(faces):
+                if self.enabled and faces is not None and len(faces):
                     best = max(faces, key=lambda f: f[2] * f[3])
                     face = tuple(int(v) for v in best[:4])
+                if look:
+                    try:
+                        people.see(img, faces, now)
+                    except Exception as e:  # never let recognition stop the head following you
+                        print(f"face recognition: {e}")
             self.face = face
-            now = time.time()
 
             if face is not None:
                 self.last_seen = now
@@ -206,6 +214,9 @@ class Tracker:
         if face is not None:
             x, y, fw, fh = face
             cv2.rectangle(img, (x, y), (x + fw, y + fh), (80, 220, 120), 2)
+        if self.people is not None and time.time() - self.people._last_look < 1.5:
+            for (x, y, fw, fh), name in self.people.labels:   # who each face is: names under the boxes
+                cv2.putText(img, name, (x, min(h - 4, y + fh + 14)), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (80, 220, 120), 1)
         elif self.enabled:
             cv2.putText(img, "no face", (6, h - 8), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (120, 120, 200), 1)
         ok, out = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 80])

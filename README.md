@@ -258,6 +258,9 @@ Open `server/.env` and fill in:
 - `LLM_API_KEY`: your OpenRouter key. (For Anthropic or OpenAI instead, see
   [Change the model or provider](#change-the-model-or-provider).)
 - `HUMAN_NAME`: what Rocky should call you.
+- `HOUSEHOLD` and `FAMILY`: optional, the people in your life, e.g.
+  `HOUSEHOLD=Sonia (wife)` and `FAMILY=Ashwani (dad), Anjana (mom)`. See
+  [Who's who](#whos-who-family-by-name-and-face).
 - `ROBOT_TOKEN`: any random string. The robot will need the same one. Make
   one with `python3 -c "import secrets; print(secrets.token_hex(16))"`.
 - `FISH_AUDIO_API_KEY`: optional, for the cloned voice.
@@ -802,6 +805,51 @@ Tests run with no hardware and no downloads:
 cd server && python -m unittest tests/test_*.py
 ```
 
+## Who's who: family by name and face
+
+Rocky knows your people by name from `server/.env`: `HOUSEHOLD` for the
+people you live with, `FAMILY` for family who visit, each with who they are
+to you in brackets:
+
+```
+HUMAN_NAME=Kunal
+HOUSEHOLD=Sonia (wife)
+FAMILY=Ashwani (dad), Anjana (mom), Rahul (big brother), Harsh (little brother)
+```
+
+To know them **by face** too, give him a few photos of each person, in a
+folder named after them in `server/people/` (git-ignored, it never leaves
+your computer):
+
+```
+server/people/Kunal/   server/people/Sonia/   server/people/Harsh/   ...
+```
+
+Three to ten photos each is plenty: face clearly visible, different days and
+light, only one face per photo if you can (he takes the biggest). Three ways
+to fill them:
+
+- **Drop photos in** the folders (phone photos are fine), or
+  `python -m brain.people add Harsh ~/Desktop/harsh*.jpg`.
+- **Ask him**: with the person in front of the camera, "Rocky, this is
+  Harsh, my little brother. Remember his face." He takes a few frames.
+- **From the Mac's webcam**: `python -m brain.people capture Harsh` takes five
+  shots a second apart.
+
+From the `server` folder, check with `python -m brain.people list` (who has how many usable photos)
+and `python -m brain.people test` (the webcam: prints who it recognizes,
+no robot needed) or `python -m brain.people test some-photo.jpg`. Restart the
+brain after adding photos by hand; ones he takes himself count at once.
+
+Then each question goes to the model with a note like "Faces your camera
+recognizes right now: Sonia, Kunal's wife", the Live tab shows names under
+the faces, and when someone he knows shows up after half an hour away, he
+says hello by name (only while awake and not busy). Recognition runs on this
+computer (OpenCV's YuNet and SFace models, about 37 MB downloaded once); only
+names go to the model. `FACE_RECOGNITION=off` in `server/.env` turns it off.
+It can be wrong, especially with siblings, in dim light or side-on: more
+photos help.
+
 ## Privacy and security
 
 - **Secrets stay in two git-ignored files**: `server/.env` and
@@ -835,7 +883,9 @@ cd server && python -m unittest tests/test_*.py
   face note (while he's awake; turn "A picture with every question"
   off in Settings > Vision to send pictures only for visual questions) to
   your model provider, and each reply's text to Fish Audio if configured.
-  Speech-to-text, face tracking and perception run locally. The first run
+  Speech-to-text, face tracking, face recognition and perception run
+  locally; recognition sends only the names of who's in view, and the photos
+  in `server/people/` never leave your computer. The first run
   downloads speech and vision models from Hugging Face, GitHub and Google,
   pinned to fixed versions. The dashboard page loads nothing from
   the internet. The robot asks an internet time server for the time, and
