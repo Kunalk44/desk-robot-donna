@@ -1,0 +1,517 @@
+"""People: who Rocky knows, by name and by face.
+
+By name: HUMAN_NAME is your human, HOUSEHOLD the people who live with them, FAMILY the rest of the family. Each entry
+can carry a relationship in brackets, e.g.
+
+    HOUSEHOLD=Sonia (wife)
+    FAMILY=Ashwani (dad), Anjana (mom), Rahul (big brother), Harsh (little brother)
+
+The character prompt is built from these, so Rocky knows who everyone is even before he has seen them.
+
+By face: a folder of photos per person in server/people/ (git-ignored, never uploaded):
+
+    server/people/Kunal/      a few photos of Kunal
+    server/people/Sonia/      a few of Sonia ...
+
+The folder's name is the person's name. Three to ten photos each, face clearly visible, different days and light, is
+plenty. Fill them by dropping photos in, by asking Rocky ("Rocky, this is Harsh, remember his face"), or from the Mac's
+webcam:
+
+    python -m brain.people capture Harsh      # five shots from the webcam, a second apart
+    python -m brain.people add Harsh a.jpg b.jpg
+    python -m brain.people list               # who has how many usable photos
+    python -m brain.people test               # webcam: prints who it recognizes (no robot needed)
+    python -m brain.people test photo.jpg     # or in photos
+
+How it works, all on this computer: OpenCV's YuNet finds each face (the model the tracker already uses), and OpenCV's
+SFace model (Apache-2.0, downloaded once into server/models/, pinned and checksummed) turns it into 128 numbers that
+come out alike for the same person. A face in the camera is whoever's photos it is most alike, if alike enough.
+Photos and those numbers stay in server/people/. Only names ever go to the language model ("Sonia is in view"), never
+a face. (The camera pictures that go with questions about seeing are a separate, existing feature.)
+"""
+
+from __future__ import annotations
+
+import hashlib
+import re
+import ssl
+import sys
+import threading
+import time
+import urllib.request
+from collections.abc import Callable
+from pathlib import Path
+
+import numpy as np
+
+from . import config
+
+SERVER = Path(__file__).resolve().parent.parent
+PEOPLE_DIR = SERVER / "people"
+MODELS = SERVER / "models"
+DETECTOR = MODELS / "face_detection_yunet_2023mar.onnx"
+SFACE = ("face_recognition_sface_2021dec.onnx",
+         "https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/face_recognition_sface/"
+         "face_recognition_sface_2021dec.onnx",
+         "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79")
+PHOTO_TYPES = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
+CACHE = ".faces.npz"   # in PEOPLE_DIR: each photo's face numbers, so photos aren't re-read every start
+
+MATCH = 0.40         # cosine similarity that counts as "same person" (SFace's own suggestion is 0.363; a bit stricter)
+LOOK_EVERY = 0.5     # s between looks at the camera to see who's there
+RECENT = 4.0         # s a sighting counts as "here now"
+MIN_FACE_PX = 40     # smaller faces (far away) aren't worth guessing at
+
+
+# ── Names and relationships ─────────────────────────────────────────────────
+
+def parse(entries: str) -> list[tuple[str, str]]:
+    """'Ashwani (dad), Anjana (mom), Rahul' -> [("Ashwani", "dad"), ("Anjana", "mom"), ("Rahul", "")]."""
+    out = []
+    for part in re.split(r",(?![^()]*\))", entries or ""):
+        m = re.fullmatch(r"\s*([^()]+?)\s*(?:\(([^()]*)\))?\s*", part)
+        if m and m.group(1).strip():
+            out.append((m.group(1).strip(), (m.group(2) or "").strip()))
+    return out
+
+
+def roster() -> dict[str, dict]:
+    """Everyone Rocky knows by name: lowercase name -> {name, relation, home}. Your human first."""
+    people = {config.HUMAN_NAME.lower(): {"name": config.HUMAN_NAME, "relation": "", "home": True, "human": True}}
+    for group, home in ((config.HOUSEHOLD_RAW, True), (config.FAMILY_RAW, False)):
+        for name, relation in parse(group):
+            people.setdefault(name.lower(), {"name": name, "relation": relation, "home": home, "human": False})
+    return people
+
+
+def describe(name: str, people: dict[str, dict] | None = None) -> str:
+    """'Sonia, your human's wife' / 'Kunal, your human' / 'Priya' (someone whose face you learned, no more)."""
+    p = (people if people is not None else roster()).get(name.lower())
+    if p is None:
+        rel = _relation_file(name)
+        return f"{name}, {rel}" if rel else name
+    if p["human"]:
+        return f"{p['name']}, your human"
+    return f"{p['name']}, {config.HUMAN_NAME}'s {p['relation']}" if p["relation"] else p["name"]
+
+
+def persona() -> str:
+    """The lines for the character prompt about the people in your human's life."""
+    people = [p for p in roster().values() if not p["human"]]
+    home = [p for p in people if p["home"]]
+    away = [p for p in people if not p["home"]]
+    out = ""
+
+    def who(p):
+        return f"{p['name']} ({config.HUMAN_NAME}'s {p['relation']})" if p["relation"] else p["name"]
+
+    if home:
+        one = len(home) == 1
+        out += (f" {' and '.join(who(p) for p in home)} also {'lives' if one else 'live'} here and "
+                f"{'is' if one else 'are'} crew too, not {'a guest' if one else 'guests'}: you know them and are "
+                "glad to hear from them.")
+    if away:
+        out += (f" {config.HUMAN_NAME}'s family, who visit and whom you know by name: "
+                f"{', '.join(who(p) for p in away)}. Family is crew too.")
+    if config.FACE_RECOGNITION:
+        out += (" A note with the question sometimes says whose face your camera recognizes; trust it unless the "
+                "person says otherwise, and use their name. The one in view is usually the one talking. You cannot "
+                "tell voices apart, so if no one is in view and it matters who is talking, ask.")
+    else:
+        out += " You cannot tell voices apart, so if it matters who is talking, ask."
+    return out + " Anyone else is a guest."
+
+
+def _folder(name: str) -> Path:
+    clean = re.sub(r"[^\w .'-]", "", name).strip().strip(".") or "someone"
+    for d in PEOPLE_DIR.glob("*"):   # keep an existing folder's spelling ("sonia" -> Sonia/)
+        if d.is_dir() and d.name.lower() == clean.lower():
+            return d
+    return PEOPLE_DIR / clean
+
+
+def _relation_file(name: str) -> str:
+    f = _folder(name) / "relation.txt"
+    try:
+        return f.read_text().strip()[:60]
+    except OSError:
+        return ""
+
+
+# ── Models ──────────────────────────────────────────────────────────────────
+
+def ensure_model() -> Path:
+    """Download SFace (once, ~37 MB), checking its SHA-256."""
+    name, url, sha = SFACE
+    path = MODELS / name
+    if path.exists():
+        return path
+    MODELS.mkdir(exist_ok=True)
+    ctx = None
+    try:
+        import certifi
+        ctx = ssl.create_default_context(cafile=certifi.where())
+    except ImportError:
+        pass
+    print(f"people: downloading {name} (first run only, ~37 MB)...")
+    req = urllib.request.Request(url, headers={"User-Agent": "desk-robot"})
+    with urllib.request.urlopen(req, timeout=120, context=ctx) as r:
+        data = r.read()
+    if hashlib.sha256(data).hexdigest() != sha:
+        raise RuntimeError(f"{name}: download doesn't match its checksum")
+    tmp = path.with_suffix(".part")
+    tmp.write_bytes(data)
+    tmp.replace(path)
+    return path
+
+
+class Faces:
+    """YuNet + SFace: faces in a picture, and the numbers that say whose they are. Not thread-safe: one per thread."""
+
+    def __init__(self, rec=None) -> None:
+        import cv2
+        try:
+            cv2.utils.logging.setLogLevel(cv2.utils.logging.LOG_LEVEL_ERROR)   # a harmless warning per model load
+        except AttributeError:
+            pass
+        self.cv2 = cv2
+        self.rec = rec or cv2.FaceRecognizerSF.create(str(ensure_model()), "")
+        self._det = None
+        self._size = (0, 0)
+
+    def detect(self, img) -> np.ndarray:
+        h, w = img.shape[:2]
+        if self._det is None or self._size != (w, h):
+            self._det = self.cv2.FaceDetectorYN.create(str(DETECTOR), "", (w, h), score_threshold=0.7)
+            self._size = (w, h)
+        _, faces = self._det.detect(img)
+        return faces if faces is not None else np.zeros((0, 15), np.float32)
+
+    def feature(self, img, row) -> np.ndarray:
+        f = self.rec.feature(self.rec.alignCrop(img, row)).flatten().astype(np.float32)
+        return f / (np.linalg.norm(f) or 1.0)
+
+    def biggest(self, img) -> tuple[np.ndarray | None, int]:
+        """The numbers for the biggest face in a picture (None if none or too small), and how many faces it has."""
+        faces = [f for f in self.detect(img) if min(f[2], f[3]) >= MIN_FACE_PX]
+        if not faces:
+            return None, 0
+        best = max(faces, key=lambda f: f[2] * f[3])
+        return self.feature(img, best), len(faces)
+
+
+def _read(path: Path):
+    import cv2
+    img = cv2.imdecode(np.fromfile(str(path), np.uint8), cv2.IMREAD_COLOR)
+    if img is not None and max(img.shape[:2]) > 1600:   # phone photos: smaller is faster and finds faces just as well
+        s = 1600 / max(img.shape[:2])
+        img = cv2.resize(img, None, fx=s, fy=s, interpolation=cv2.INTER_AREA)
+    return img
+
+
+# ── Known faces ─────────────────────────────────────────────────────────────
+
+class Gallery:
+    """The photos in server/people/, as face numbers per person."""
+
+    def __init__(self, faces: Faces) -> None:
+        self.faces = faces
+        self.names: list[str] = []            # one per row of self.features
+        self.features = np.zeros((0, 128), np.float32)
+        self.skipped: list[Path] = []         # photos with no usable face
+        self.lock = threading.Lock()
+
+    def load(self) -> None:
+        PEOPLE_DIR.mkdir(exist_ok=True)
+        cache: dict[str, np.ndarray] = {}
+        try:
+            with np.load(PEOPLE_DIR / CACHE) as z:
+                cache = {k: z[k] for k in z.files}
+        except (OSError, ValueError):
+            pass
+        names, feats, keep, skipped = [], [], {}, []
+        for d in sorted(p for p in PEOPLE_DIR.iterdir() if p.is_dir() and not p.name.startswith(".")):
+            for photo in sorted(d.iterdir()):
+                if photo.suffix.lower() not in PHOTO_TYPES:
+                    continue
+                st = photo.stat()
+                key = hashlib.sha1(f"{photo.relative_to(PEOPLE_DIR)}|{st.st_size}|{st.st_mtime_ns}".encode()).hexdigest()
+                f = cache.get(key)
+                if f is None:
+                    img = _read(photo)
+                    f, _ = self.faces.biggest(img) if img is not None else (None, 0)
+                    f = f if f is not None else np.zeros(0, np.float32)
+                keep[key] = f
+                if f.size:
+                    names.append(d.name)
+                    feats.append(f)
+                else:
+                    skipped.append(photo)
+        try:
+            np.savez(PEOPLE_DIR / CACHE, **keep)
+        except OSError:
+            pass
+        with self.lock:
+            self.names = names
+            self.features = np.array(feats, np.float32).reshape(-1, 128)
+            self.skipped = skipped
+
+    def add(self, name: str, feature: np.ndarray) -> None:
+        with self.lock:
+            self.names.append(name)
+            self.features = np.vstack([self.features, feature[None, :]])
+
+    def counts(self) -> dict[str, int]:
+        out: dict[str, int] = {}
+        for n in self.names:
+            out[n] = out.get(n, 0) + 1
+        return out
+
+    def match(self, feature: np.ndarray) -> tuple[str | None, float]:
+        """Whose face this is (None: no one's photos are alike enough), and how alike (cosine, -1..1)."""
+        with self.lock:
+            if not len(self.names):
+                return None, 0.0
+            sims = self.features @ feature
+            best = {}
+            for n, s in zip(self.names, sims):
+                best[n] = max(best.get(n, -1.0), float(s))
+        name, score = max(best.items(), key=lambda kv: kv[1])
+        return (name if score >= MATCH else None), score
+
+
+class Recognizer:
+    """Who's in front of the camera. The tracker hands it each frame's faces; it looks twice a second."""
+
+    def __init__(self) -> None:
+        self.enabled = config.FACE_RECOGNITION
+        self.ready = False
+        self.faces: Faces | None = None
+        self.gallery: Gallery | None = None
+        self.seen: dict[str, float] = {}        # name -> last time recognized
+        self.strangers_at = 0.0                 # last time a face no one's photos match was in view
+        self.strangers = 0
+        self.labels: list[tuple[tuple[int, int, int, int], str]] = []   # for the live view
+        self.on_arrival: Callable[[str], None] | None = None   # someone known shows up after a while away
+        self._last_look = 0.0
+        self._away_since: dict[str, float] = {}
+
+    def start(self) -> None:
+        """Load the model and photos (in its own thread: first run downloads the model)."""
+        if not self.enabled:
+            return
+
+        def load():
+            try:
+                self.faces = Faces()
+                self.gallery = Gallery(self.faces)
+                self.gallery.load()
+                self.ready = True
+                counts = self.gallery.counts()
+                print("face recognition: knows " + (", ".join(f"{n} ({c})" for n, c in counts.items()) or
+                                                    "no one yet — add photos to server/people/<name>/"))
+            except Exception as e:  # recognition is a nice-to-have: never take the brain down
+                print(f"face recognition off: {e}")
+                self.enabled = False
+        threading.Thread(target=load, daemon=True).start()
+
+    def wants_look(self, now: float) -> bool:
+        return self.enabled and self.ready and now - self._last_look >= LOOK_EVERY
+
+    def see(self, img, rows, now: float | None = None) -> None:
+        """One frame and its YuNet face rows (from the tracker's detector): note who's there."""
+        now = now or time.time()
+        self._last_look = now
+        labels, strangers = [], 0
+        for row in rows if rows is not None else []:
+            if min(row[2], row[3]) < MIN_FACE_PX:
+                continue
+            name, score = self.gallery.match(self.faces.feature(img, row))
+            box = tuple(int(v) for v in row[:4])
+            if name is None:
+                strangers += 1
+                labels.append((box, "?"))
+                continue
+            labels.append((box, name))
+            self._arrived(name, now)
+            self.seen[name] = now
+        self.labels = labels
+        if strangers:
+            self.strangers, self.strangers_at = strangers, now
+
+    def _arrived(self, name: str, now: float) -> None:
+        last = self.seen.get(name, 0.0)
+        if now - last >= config.GREET_AFTER_S and self.on_arrival is not None:
+            self.on_arrival(name)
+
+    def here(self, now: float | None = None) -> list[str]:
+        now = now or time.time()
+        return sorted((n for n, t in self.seen.items() if now - t <= RECENT), key=lambda n: -self.seen[n])
+
+    def note(self, now: float | None = None) -> str:
+        """For the model, with each question: whose faces the camera recognizes right now."""
+        if not (self.enabled and self.ready):
+            return ""
+        now = now or time.time()
+        people = roster()
+        names = [describe(n, people) for n in self.here(now)]
+        strangers = self.strangers if now - self.strangers_at <= RECENT else 0
+        if not names and not strangers:
+            return ""
+        parts = []
+        if names:
+            parts.append("; ".join(names))
+        if strangers:
+            parts.append(f"{'one person' if strangers == 1 else f'{strangers} people'} you don't recognize")
+        return f"(Faces your camera recognizes right now, may be wrong: {', and '.join(parts)}.)"
+
+    def remember(self, name: str, jpegs: list[bytes], relation: str = "") -> tuple[int, int]:
+        """Learn `name`'s face from camera frames: each frame with a clear face is saved to their folder. Returns
+        (frames kept, most faces seen in one frame). Uses its own detector (this runs off the tracker's thread)."""
+        import cv2
+        faces = Faces(self.faces.rec if self.faces else None)   # its own detector: the tracker thread uses the other
+        folder = _folder(name)
+        folder.mkdir(parents=True, exist_ok=True)
+        if relation and not (folder / "relation.txt").exists():
+            (folder / "relation.txt").write_text(relation.strip()[:60] + "\n")
+        kept, most = 0, 0
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        for i, jpeg in enumerate(jpegs):
+            img = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
+            if img is None:
+                continue
+            f, n = faces.biggest(img)
+            most = max(most, n)
+            if f is None:
+                continue
+            (folder / f"rocky-{stamp}-{i}.jpg").write_bytes(jpeg)
+            if self.gallery is not None:
+                self.gallery.add(folder.name, f)
+            kept += 1
+        if kept:
+            self.seen[folder.name] = time.time()   # just met: no "welcome back" a second later
+        return kept, most
+
+
+recognizer = Recognizer()
+
+
+# ── The `remember_face` ability ─────────────────────────────────────────────
+
+TOOL = {
+    "type": "function",
+    "function": {
+        "name": "remember_face",
+        "description": (
+            "Learn the face of the person in front of your camera, so you know them next time. Use it when someone "
+            "introduces themselves or is introduced to you (\"this is Harsh\", \"Rocky, meet my mom\"), or asks you "
+            "to remember their face. Only for a person who is in view now. Say one short line first (\"Hold still, "
+            "I look.\"): it takes about two seconds."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "description": "Their first name, as they'd like to be called."},
+                "relation": {"type": "string", "description": (
+                    "Optional: who they are to your human, in a few words (\"mom\", \"friend from work\").")},
+            },
+            "required": ["name"],
+        },
+    },
+}
+
+
+# ── Command line: enroll and test without the robot ─────────────────────────
+
+def _webcam():
+    import cv2
+    cam = cv2.VideoCapture(0)
+    if not cam.isOpened():
+        sys.exit("No webcam (on a Mac, allow the Terminal to use the camera in System Settings > Privacy).")
+    for _ in range(10):   # the first frames are often dark while it adjusts
+        cam.read()
+    return cam
+
+
+def _cli(argv: list[str]) -> None:
+    import shutil
+
+    import cv2
+    cmd, args = (argv[0], argv[1:]) if argv else ("list", [])
+    if cmd == "list":
+        faces = Faces()
+        g = Gallery(faces)
+        g.load()
+        counts = g.counts()
+        people = roster()
+        for p in people.values():
+            if p["name"] not in counts and p["name"].lower() not in {n.lower() for n in counts}:
+                print(f"  {describe(p['name'], people)}: no photos yet")
+        for n, c in counts.items():
+            print(f"  {describe(n, people)}: {c} photo{'s' if c != 1 else ''}"
+                  + ("  (add a few more)" if c < 3 else ""))
+        for photo in g.skipped:
+            print(f"  no clear face found in {photo.relative_to(SERVER)} (it's ignored)")
+    elif cmd == "add" and len(args) >= 2:
+        folder = _folder(args[0])
+        folder.mkdir(parents=True, exist_ok=True)
+        for src in args[1:]:
+            shutil.copy2(src, folder / Path(src).name)
+        print(f"copied {len(args) - 1} photo(s) to {folder.relative_to(SERVER)}/")
+    elif cmd == "capture" and args:
+        n = int(args[1]) if len(args) > 1 else 5
+        folder = _folder(args[0])
+        folder.mkdir(parents=True, exist_ok=True)
+        faces, cam, got = Faces(), _webcam(), 0
+        print(f"Look at the camera, {args[0]}. Turn your head a little between shots.")
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        while got < n:
+            time.sleep(1.0)
+            ok, img = cam.read()
+            if not ok:
+                continue
+            f, count = faces.biggest(img)
+            if f is None:
+                print("  no face in view, trying again...")
+                continue
+            cv2.imwrite(str(folder / f"webcam-{stamp}-{got}.jpg"), img)
+            got += 1
+            print(f"  shot {got}/{n}" + ("  (more than one face: kept the biggest)" if count > 1 else ""))
+        cam.release()
+        print(f"saved to {folder.relative_to(SERVER)}/")
+    elif cmd == "test":
+        faces = Faces()
+        g = Gallery(faces)
+        g.load()
+        if not g.names:
+            sys.exit("No one to recognize yet: add photos to server/people/<name>/ first.")
+        if args:
+            for src in args:
+                img = _read(Path(src))
+                rows = faces.detect(img) if img is not None else []
+                found = [g.match(faces.feature(img, r)) for r in rows if min(r[2], r[3]) >= MIN_FACE_PX]
+                print(f"{src}: " + (", ".join(f"{n or 'someone new'} ({s:.2f})" for n, s in found) or "no faces"))
+            return
+        cam, last = _webcam(), None
+        print("Watching the webcam (Ctrl-C to stop)...")
+        try:
+            while True:
+                ok, img = cam.read()
+                if not ok:
+                    continue
+                found = [g.match(faces.feature(img, r)) for r in faces.detect(img) if min(r[2], r[3]) >= MIN_FACE_PX]
+                now = ", ".join(f"{n or 'someone new'} ({s:.2f})" for n, s in found) or "no one"
+                if now.split(" (")[0] != (last or "").split(" (")[0]:
+                    print(f"  {time.strftime('%H:%M:%S')}  {now}")
+                    last = now
+                time.sleep(0.3)
+        except KeyboardInterrupt:
+            pass
+        finally:
+            cam.release()
+    else:
+        print(__doc__)
+
+
+if __name__ == "__main__":
+    _cli(sys.argv[1:])

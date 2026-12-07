@@ -20,6 +20,10 @@ server/settings.json
 server/models/*.task
 server/models/rfdetr_*.onnx
 server/models/siglip_*
+server/models/face_recognition_sface_*.onnx
+
+# Face recognition: photos of your people and their face numbers (brain/people.py). Private: never committed
+server/people/
 
 # Face packs made in the dashboard (export one to share it)
 server/faces/custom/
