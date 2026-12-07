@@ -14,6 +14,16 @@ class CharacterTests(unittest.TestCase):
         self.assertIn("[neutral]", personality.ROCKY_PROMPT)
         self.assertIn(config.HUMAN_NAME, personality.SYSTEM_PROMPT)   # whoever is active
 
+    def test_household_is_crew(self):
+        saved = config.HOUSEHOLD
+        try:
+            config.HOUSEHOLD = ["Sonia"]
+            self.assertIn("Sonia also lives here and is crew", personality._household())
+            config.HOUSEHOLD = []
+            self.assertIn("they are a guest", personality._household())
+        finally:
+            config.HOUSEHOLD = saved
+
     def test_every_canned_line_exists(self):
         for lines in (personality.ROCKY_LINES, personality.LINES):
             for key in ("wake", "sleep", "track_on", "track_off"):
