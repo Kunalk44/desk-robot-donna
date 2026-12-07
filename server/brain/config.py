@@ -32,6 +32,10 @@ ROBOT_NAME = CHARACTER["name"] if CHARACTER else "Rocky"
 # HUMAN_NAME in server/.env; "friend" until you do. Read once at start: the character prompt is built from it.
 HUMAN_NAME = _settings.load()["rocky"]["human_name"] or os.environ.get("HUMAN_NAME", "friend")
 
+# Other people who live with you (comma-separated, e.g. "Sonia"), as HOUSEHOLD in server/.env. Rocky treats them as
+# crew he knows by name, not as guests. He can't tell voices apart yet, so he asks when it matters who is talking.
+HOUSEHOLD = [n.strip() for n in os.environ.get("HOUSEHOLD", "").split(",") if n.strip()]
+
 # Language model. The brain speaks the OpenAI-style chat API, which
 # OpenRouter, Anthropic and OpenAI all serve, so pick a provider and put its
 # key in server/.env as LLM_API_KEY. OpenRouter is the default because one key
