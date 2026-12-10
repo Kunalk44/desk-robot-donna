@@ -673,7 +673,7 @@
   <!-- ══ SETTINGS ═════════════════════════════════════════════════════ -->
   <section role="tabpanel" id="p-settings" aria-labelledby="t-settings" hidden>
     <p class="notice" id="nolauncher" hidden>Settings are edited through the launcher: run <code>server/launcher.py</code> and open its dashboard (port 8766).</p>
-    <p class="notice" id="restartnote" hidden>Your name changes when the server restarts. <button type="button" id="restartbtn2">Restart now</button></p>
+    <p class="notice" id="restartnote" hidden>That change applies when the server restarts. <button type="button" id="restartbtn2">Restart now</button></p>
     <form id="settingsform" class="grid2" novalidate>
       <div class="stack">
         <fieldset class="card">
@@ -774,6 +774,10 @@
           <div class="set"><label class="k" for="rot">Camera picture turned</label>
             <select id="rot" name="rocky.camera_rotate"><option value="0">0°</option><option value="90">90° clockwise</option>
               <option value="180">180°</option><option value="270">270° clockwise (V2 head)</option></select></div>
+          <fieldset class="set"><legend class="k">Languages <span class="badge">restart</span></legend>
+            <div class="choices"><label><input type="radio" name="rocky.languages" value="en" aria-describedby="langhint"> English</label>
+              <label><input type="radio" name="rocky.languages" value="en_hi_pa" aria-describedby="langhint"> English, Hindi and Punjabi</label></div>
+            <p class="hint" id="langhint">With Hindi and Punjabi he answers in whichever you spoke, still as himself. He takes about a second to hear you instead of a third of one, and the first start downloads a bigger speech model (about 500 MB).</p></fieldset>
           <div class="set"><label class="check"><input type="checkbox" name="rocky.body_language" aria-describedby="bodyhint"> Body language</label>
             <p class="hint" id="bodyhint">Small head moves that go with how he feels while he talks, and a glance up while he thinks. He keeps still while asleep, while following your face, and while he takes a picture.</p></div>
         </fieldset>
@@ -1862,7 +1866,7 @@ const FaceKit = (() => {
       fill(j.settings);
       if (tag) { tag.textContent = j.applied_live || !server.running ? "saved" : "saved · applies when the server runs"; tag.classList.add("ok");
         clearTimeout(savedTimers[section]); savedTimers[section] = setTimeout(() => { tag.textContent = ""; tag.classList.remove("ok"); }, 2500); }
-      if (changes.rocky && "human_name" in changes.rocky && server.running) $("restartnote").hidden = false;
+      if (changes.rocky && ("human_name" in changes.rocky || "languages" in changes.rocky) && server.running) $("restartnote").hidden = false;
     } catch (e) { toast(e.message, true); loadSettings(); }
   }
   const debounce = {};

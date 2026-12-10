@@ -19,6 +19,7 @@ from __future__ import annotations
 import contextlib
 import queue
 import re
+import sys
 import threading
 import time
 from collections import deque
@@ -214,22 +215,55 @@ class Transcriber:
     def __init__(self, model_name: str = config.STT_MODEL) -> None:
         from faster_whisper import WhisperModel  # slow import, keep it lazy
 
-        self.model = WhisperModel(
-            model_name, device="cpu", compute_type="int8", cpu_threads=config.STT_THREADS,
-            revision=config.STT_REVISION if model_name == config.STT_MODEL else None,
-        )
+        self.multilingual = not model_name.endswith(".en")
+        revision = config.STT_REVISIONS.get(model_name)
+        self.model = None
+        if self.multilingual and sys.platform == "darwin":
+            # The multilingual model is about three times slower than base.en on the CPU; an Apple Silicon GPU
+            # brings it back near a second. The library calls that backend experimental, so the CPU is the fallback.
+            try:
+                self.model = WhisperModel(model_name, device="mps", compute_type="float16", revision=revision)
+            except Exception as e:
+                print(f"(speech model: the Mac's GPU didn't work, using the CPU: {e})")
+        if self.model is None:
+            self.model = WhisperModel(
+                model_name, device="cpu", compute_type="int8", cpu_threads=config.STT_THREADS, revision=revision,
+            )
+        self.language = "en"   # what the last utterance was in: "en" or "hi" (Hindi, and Punjabi written like it)
 
     def transcribe(self, audio: np.ndarray) -> str:
+        language = self.detect(audio) if self.multilingual else "en"
+        self.language = language
         segments, _ = self.model.transcribe(
             audio,
-            language="en",
+            language=language,
             beam_size=1,
             vad_filter=True,
             # Tells the model the name to expect; without this "Rocky" comes
             # out as "right" / "righty" about half the time.
-            initial_prompt=config.STT_PROMPT,
+            initial_prompt=config.STT_PROMPT if language == "en" else config.STT_PROMPT_HI,
+            max_new_tokens=160,   # a backstop: a model stuck repeating itself stops here
         )
         return " ".join(s.text.strip() for s in segments).strip()
+
+    def detect(self, audio: np.ndarray) -> str:
+        """English, or Hindi / Punjabi ("hi")? Judged on what comes after the first second, because an English "hey
+        Rocky" at the start would otherwise make every sentence look English. Only these languages count: Hindi
+        is often taken for Urdu (the same spoken language), and Punjabi is written down best as Hindi."""
+        tail = audio[SAMPLE_RATE:] if len(audio) > 2.5 * SAMPLE_RATE else audio
+        try:
+            _, _, probs = self.model.detect_language(tail)
+        except Exception as e:  # never lose the utterance over this
+            print(f"(language detection failed, hearing English: {e})")
+            return "en"
+        return pick_language(dict(probs))
+
+
+def pick_language(probs: dict[str, float]) -> str:
+    """The speech model's guess, narrowed to what he speaks: "en", or "hi" for Hindi (Urdu is the same spoken
+    language) and Punjabi."""
+    indic = probs.get("hi", 0.0) + probs.get("ur", 0.0) + probs.get("pa", 0.0)
+    return "hi" if indic > probs.get("en", 0.0) else "en"
 
 
 _WAKE_CLEAN = re.compile(r"[^a-z' ]+")
@@ -243,7 +277,13 @@ def _wake_pattern() -> re.Pattern:
     # "hey rocky" -> matches "Hey, Rocky!" etc.: any punctuation/space between
     # the words, case-insensitive, and swallows the punctuation after it.
     alts = "|".join(r"\W+".join(map(re.escape, p.split())) for p in config.WAKE_PHRASES)
-    return re.compile(rf"\b(?:{alts})\b[\s,.!?:;-]*", re.IGNORECASE)
+    pattern = rf"\b(?:{alts})\b"
+    if config.MULTILINGUAL and config.WAKE_PHRASES_HI:
+        # The same in Devanagari / Gurmukhi. \b doesn't work there (vowel signs aren't word characters to it), so
+        # the name just mustn't run on into more letters.
+        hi = "|".join(r"[\s,.!?।]+".join(map(re.escape, p.split())) for p in config.WAKE_PHRASES_HI)
+        pattern = rf"(?:{pattern}|(?<![\w\u0900-\u0963\u0966-\u0a7f])(?:{hi})(?![\w\u0900-\u0963\u0966-\u0a7f]))"
+    return re.compile(rf"{pattern}[\s,.!?:;।-]*", re.IGNORECASE)
 
 
 _WAKE_RE = _wake_pattern()
@@ -445,6 +485,7 @@ class Ears:
                 text = self.transcriber.transcribe(utterance)
             finally:
                 self.transcribing = False
-            print(f"  (turn: {segmenter.last_decision}; transcribed in {time.time() - t0:.2f}s)")
+            heard_in = " in Hindi/Punjabi" if self.transcriber.language != "en" else ""
+            print(f"  (turn: {segmenter.last_decision}; transcribed{heard_in} in {time.time() - t0:.2f}s)")
             if text:
                 self.on_utterance(text, segmenter.started_at, segmenter.ended_at)
