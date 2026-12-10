@@ -46,7 +46,13 @@ class LanguageTests(unittest.TestCase):
             text = personality._languages()
         self.assertIn("Hindi gets Hindi, written in Devanagari", text)
         self.assertIn("Punjabi gets Punjabi, written in Gurmukhi", text)
-        self.assertIn('"Amaze!" stays "Amaze!"', text)
+        self.assertIn('"Amaze!", "Fist my bump!"', text)             # his own words stay English
+        self.assertIn("हाँ हाँ हाँ", text)                               # tripled for feeling, as in English
+        self.assertIn("never आप", text)
+        with mock.patch.object(config, "MULTILINGUAL", True):
+            other = personality._languages(rocky=False)            # a dashboard character keeps its own voice
+        self.assertIn("Punjabi gets Punjabi", other)
+        self.assertNotIn("Hindi example replies", other)
 
     def test_language_note(self):
         with mock.patch.object(config, "MULTILINGUAL", True):
