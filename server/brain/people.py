@@ -26,6 +26,9 @@ webcam:
 How it works, all on this computer: OpenCV's YuNet finds each face (the model the tracker already uses), and OpenCV's
 SFace model (Apache-2.0, downloaded once into server/models/, pinned and checksummed) turns it into 128 numbers that
 come out alike for the same person. A face in the camera is whoever's photos it is most alike, if alike enough.
+He keeps learning on his own: now and then, when he's sure who is in front of him (and they're alone in the picture),
+he saves that picture as server/people/<name>/auto-*.jpg, keeping the newest 20, so he keeps up with how people look
+now (LEARN_FACES=off in server/.env turns this off).
 Photos and those numbers stay in server/people/. Only names ever go to the language model ("Sonia is in view"), never
 a face. (The camera pictures that go with questions about seeing are a separate, existing feature.)
 """
@@ -61,6 +64,14 @@ MATCH = 0.40         # cosine similarity that counts as "same person" (SFace's o
 LOOK_EVERY = 0.5     # s between looks at the camera to see who's there
 RECENT = 4.0         # s a sighting counts as "here now"
 MIN_FACE_PX = 40     # smaller faces (far away) aren't worth guessing at
+
+# Learning as he goes (config.LEARN_FACES): a sighting becomes a new photo only when it's safe and useful.
+LEARN_SURE = 0.55    # sure it's them (well above MATCH) ...
+LEARN_MARGIN = 0.15  # ... and clearly not anyone else he knows
+LEARN_SAME = 0.85    # more alike than this, the photo teaches him nothing new
+LEARN_MIN_PX = 60    # a face big enough to be a good photo (the robot streams 320x240)
+LEARN_EVERY = 6 * 3600   # at most one new photo per person this often
+LEARN_KEEP = 20      # auto photos kept per person; the oldest go, so he follows how they look now
 
 
 # ── Names and relationships ─────────────────────────────────────────────────
@@ -261,6 +272,12 @@ class Gallery:
             self.names.append(name)
             self.features = np.vstack([self.features, feature[None, :]])
 
+    def second_best(self, feature: np.ndarray, name: str) -> float:
+        """How alike this face is to the closest person who isn't `name` (-1 if there's no one else)."""
+        with self.lock:
+            sims = [float(s) for n, s in zip(self.names, self.features @ feature) if n != name]
+        return max(sims, default=-1.0)
+
     def counts(self) -> dict[str, int]:
         out: dict[str, int] = {}
         for n in self.names:
@@ -295,6 +312,7 @@ class Recognizer:
         self.on_arrival: Callable[[str], None] | None = None   # someone known shows up after a while away
         self._last_look = 0.0
         self._away_since: dict[str, float] = {}
+        self._learned: dict[str, float] = {}    # name -> when he last saved a photo of them by himself
 
     def start(self) -> None:
         """Load the model and photos (in its own thread: first run downloads the model)."""
@@ -323,10 +341,10 @@ class Recognizer:
         now = now or time.time()
         self._last_look = now
         labels, strangers = [], 0
-        for row in rows if rows is not None else []:
-            if min(row[2], row[3]) < MIN_FACE_PX:
-                continue
-            name, score = self.gallery.match(self.faces.feature(img, row))
+        rows = [r for r in (rows if rows is not None else []) if min(r[2], r[3]) >= MIN_FACE_PX]
+        for row in rows:
+            feature = self.faces.feature(img, row)
+            name, score = self.gallery.match(feature)
             box = tuple(int(v) for v in row[:4])
             if name is None:
                 strangers += 1
@@ -335,9 +353,42 @@ class Recognizer:
             labels.append((box, name))
             self._arrived(name, now)
             self.seen[name] = now
+            if len(rows) == 1:       # only learn from a frame with one face in it: no chance of saving the wrong one
+                self._learn(img, row, name, score, feature, now)
         self.labels = labels
         if strangers:
             self.strangers, self.strangers_at = strangers, now
+
+    def _learn(self, img, row, name: str, score: float, feature: np.ndarray, now: float) -> bool:
+        """Save this frame as a new photo of `name` if he's sure it's them and it would teach him something."""
+        if not config.LEARN_FACES or img is None or min(row[2], row[3]) < LEARN_MIN_PX:
+            return False
+        if not LEARN_SURE <= score < LEARN_SAME:
+            return False
+        folder = _folder(name)
+        if name not in self._learned:            # after a restart: when the newest auto photo was saved
+            autos = list(folder.glob("auto-*.jpg"))
+            self._learned[name] = max((a.stat().st_mtime for a in autos), default=0.0)
+        if now - self._learned[name] < LEARN_EVERY:
+            return False
+        if score - self.gallery.second_best(feature, name) < LEARN_MARGIN:
+            return False
+        self._learned[name] = now
+        try:
+            import cv2
+            ok, jpeg = cv2.imencode(".jpg", img)
+            if not ok:
+                return False
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / f"auto-{time.strftime('%Y%m%d-%H%M%S', time.localtime(now))}.jpg").write_bytes(jpeg.tobytes())
+            for old in sorted(folder.glob("auto-*.jpg"))[:-LEARN_KEEP]:
+                old.unlink()
+        except OSError as e:
+            print(f"face recognition: couldn't save a photo of {name}: {e}")
+            return False
+        self.gallery.add(folder.name, feature)
+        print(f"face recognition: saved a fresh photo of {name} (sure: {score:.2f})")
+        return True
 
     def _arrived(self, name: str, now: float) -> None:
         last = self.seen.get(name, 0.0)

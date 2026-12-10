@@ -19,6 +19,12 @@ class FakeGallery:
     def match(self, feature):
         return self.answers.pop(0)
 
+    def second_best(self, feature, name):
+        return -1.0
+
+    def add(self, name, feature):
+        self.added = getattr(self, "added", []) + [name]
+
 
 class FakeFaces:
     def feature(self, img, row):
@@ -85,6 +91,59 @@ class NameTests(unittest.TestCase):
         r.enabled = False
         self.assertEqual(r.note(), "")
         self.assertFalse(r.wants_look(time.time()))
+
+
+class LearnTests(unittest.TestCase):
+    """He saves a fresh photo only when he's sure, the face is alone and big, it isn't a near copy, and not too often."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.patch = mock.patch.object(people, "PEOPLE_DIR", Path(self.dir.name))
+        self.patch.start()
+        self.saved = config.LEARN_FACES
+        config.LEARN_FACES = True
+        self.r = people.Recognizer()
+        self.r.enabled = self.r.ready = True
+        self.r.faces = FakeFaces()
+        self.img = np.full((240, 320, 3), 128, np.uint8)
+
+    def tearDown(self):
+        config.LEARN_FACES = self.saved
+        self.patch.stop()
+        self.dir.cleanup()
+
+    def look(self, answers, rows, now):
+        self.r.gallery = FakeGallery(answers)
+        with mock.patch("builtins.print"):
+            self.r.see(self.img, rows, now)
+        return sorted(p.name for p in (Path(self.dir.name) / "Kunal").glob("auto-*.jpg"))
+
+    def test_learns_when_sure_and_alone(self):
+        now = 1_800_000_000.0
+        self.assertEqual(len(self.look([("Kunal", 0.65)], [row(100)], now)), 1)
+        self.assertEqual(self.r.gallery.added, ["Kunal"])
+        self.assertEqual(len(self.look([("Kunal", 0.65)], [row(100)], now + 60)), 1)       # not again so soon
+        self.assertEqual(len(self.look([("Kunal", 0.65)], [row(100)], now + people.LEARN_EVERY + 1)), 2)
+
+    def test_skips_unsure_crowded_small_or_same(self):
+        now = 1_800_000_000.0
+        self.assertEqual(self.look([("Kunal", 0.45)], [row(100)], now), [])                # not sure enough
+        self.assertEqual(self.look([("Kunal", 0.95)], [row(100)], now), [])                # nothing new in it
+        self.assertEqual(self.look([("Kunal", 0.65)], [row(50)], now), [])                 # too small
+        self.assertEqual(self.look([("Kunal", 0.65), ("Kunal", 0.65)], [row(100), row(100)], now), [])  # two faces
+        config.LEARN_FACES = False
+        self.assertEqual(self.look([("Kunal", 0.65)], [row(100)], now), [])                # turned off
+
+    def test_keeps_only_the_newest(self):
+        folder = Path(self.dir.name) / "Kunal"
+        folder.mkdir()
+        for i in range(people.LEARN_KEEP):
+            (folder / f"auto-20260101-0000{i:02d}.jpg").write_bytes(b"x")
+        (folder / "mine.jpg").write_bytes(b"x")                                           # his own photos stay
+        autos = self.look([("Kunal", 0.65)], [row(100)], 1_800_000_000.0)
+        self.assertEqual(len(autos), people.LEARN_KEEP)
+        self.assertNotIn("auto-20260101-000000.jpg", autos)
+        self.assertTrue((folder / "mine.jpg").exists())
 
 
 @unittest.skipUnless((people.MODELS / people.SFACE[0]).exists(), "face model not downloaded")
