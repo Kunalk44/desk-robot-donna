@@ -30,10 +30,10 @@ from . import config
 from . import personality
 
 _EMOTION_TAG = re.compile(r"^\s*\[(\w+)\]\s*", re.S)
-# A sentence ends at . ! or ? followed by a space — but not at an ellipsis
+# A sentence ends at . ! ? or a Hindi/Punjabi danda (। ॥) followed by a space — but not at an ellipsis
 # ("just... clear answer." is one sentence, not two) or a title like "Mr."
 # ("play Mr. Blue Sky" is one sentence too).
-_SENTENCE_END = re.compile(r"(?<=[!?])\s+|(?<=[^.]\.)(?<!\bMr\.)(?<!\bMrs\.)(?<!\bMs\.)(?<!\bDr\.)(?<!\bSt\.)"
+_SENTENCE_END = re.compile(r"(?<=[!?\u0964\u0965])\s+|(?<=[^.]\.)(?<!\bMr\.)(?<!\bMrs\.)(?<!\bMs\.)(?<!\bDr\.)(?<!\bSt\.)"
                            r"(?<!\bJr\.)(?<!\bSr\.)(?<!\bvs\.)\s+", re.IGNORECASE)
 
 # The model thinking out loud about its instructions instead of talking to its human ("The question is 'what is
