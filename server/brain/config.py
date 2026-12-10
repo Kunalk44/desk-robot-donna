@@ -165,7 +165,12 @@ STT_MODEL = "base.en"    # faster-whisper model: base.en ~0.3 s per utterance on
 # Pinned so a changed upload can't be loaded unnoticed; set to None to take the latest.
 STT_REVISION = "3d3d5dee26484f91867d81cb899cfcf72b96be6c"
 STT_THREADS = 8          # CPU threads for transcription (0 = library default of 4)
-STT_PROMPT = f"Hey {ROBOT_NAME}. {ROBOT_NAME} is a robot."  # name hint for the model
+# Name hint for the speech model: the robot's name, and the people in your life (HUMAN_NAME, HOUSEHOLD, FAMILY), so
+# "Sonia" doesn't come out as "Sony" or "Ashwani" as "a swanny".
+_STT_NAMES = [n for n in dict.fromkeys(
+    [HUMAN_NAME if HUMAN_NAME != "friend" else ""] + HOUSEHOLD
+    + [re.sub(r"\s*\(.*", "", n).strip() for n in re.split(r",(?![^()]*\))", FAMILY_RAW)]) if n]
+STT_PROMPT = f"Hey {ROBOT_NAME}. {ROBOT_NAME} is a robot." + (f" {', '.join(_STT_NAMES)}." if _STT_NAMES else "")
 MIC_SOURCE = "auto"      # "robot" = the robot's mic, "mac" = MIC_DEVICE below,
                          # "auto" = robot when it's connected, else this computer
                          # (the dashboard's "He listens through" sets both: settings rocky.mic / mic_device)
