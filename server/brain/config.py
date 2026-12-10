@@ -47,6 +47,10 @@ FAMILY_RAW = os.environ.get("FAMILY", "")
 # GREET_AFTER_S away (only while he's awake and not busy).
 FACE_RECOGNITION = os.environ.get("FACE_RECOGNITION", "on").strip().lower() not in ("off", "0", "false", "no")
 GREET_AFTER_S = 30 * 60
+# Rocky keeps learning faces: now and then, when he's sure who he's looking at, he saves that camera picture to their
+# folder (server/people/<name>/auto-*.jpg, the newest 20 kept), so he keeps up with haircuts, glasses and light.
+# LEARN_FACES=off in server/.env turns it off.
+LEARN_FACES = os.environ.get("LEARN_FACES", "on").strip().lower() not in ("off", "0", "false", "no")
 
 # Language model. The brain speaks the OpenAI-style chat API, which
 # OpenRouter, Anthropic and OpenAI all serve, so pick a provider and put its
