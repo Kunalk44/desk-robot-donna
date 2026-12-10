@@ -37,6 +37,9 @@ SCHEMA: dict[str, dict[str, tuple]] = {
         "mic_device":    ("", "str", 120),
         "camera_rotate": (270, "choice", (0, 90, 180, 270)),
         "body_language": (True, "bool", None),           # small head moves while he talks (body.py)
+        # which languages he hears and answers in: English only (fastest), or English, Hindi and Punjabi (a
+        # multilingual speech model: a little slower to hear you). Restart.
+        "languages":     ("en", "choice", ("en", "en_hi_pa")),
     },
     "clock": {
         "hour_format":   (12, "choice", (12, 24)),

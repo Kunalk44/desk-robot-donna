@@ -1377,7 +1377,7 @@ async def converse(question: str, ended_at: float | None = None, heard_at: float
     notes = perception.describe() \
         if perception is not None and config.PERCEPTION and (camera_wanted or jpeg is not None) else ""
     who = people.recognizer.note()   # names only (never a face), with every question: who he's talking to
-    notes = " ".join(n for n in (who, notes) if n)
+    notes = " ".join(n for n in (who, personality.language_note(question), notes) if n)
     if notes:
         print("  " + notes)
     reply = SpokenReply(loop, tl)
@@ -1686,7 +1686,8 @@ async def mic_meter() -> None:
 async def start_listening() -> None:
     global ears
     loop = asyncio.get_running_loop()
-    print(f"loading speech model {config.STT_MODEL} and the turn-taking models (first run downloads them)...")
+    langs = "English, Hindi and Punjabi" if config.MULTILINGUAL else "English"
+    print(f"loading speech model {config.STT_MODEL} ({langs}) and the turn-taking models (first run downloads them)...")
     try:
         ears = await loop.run_in_executor(
             None,

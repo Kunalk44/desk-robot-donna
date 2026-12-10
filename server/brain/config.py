@@ -158,16 +158,27 @@ WAKE_PHRASES = [  # what speech-to-text tends to hear for "hey Rocky"
     "a rocky",
     "hey ricky",
 ]
+# "hey Rocky" as the speech model writes it in a Hindi or Punjabi sentence (only with LANGUAGES "en_hi_pa").
+WAKE_PHRASES_HI = ["हे रॉकी", "हे राकी", "हे रोकी", "हेय रॉकी", "हाय रॉकी", "ऐ रॉकी", "ए रॉकी", "हे रॉकि",
+                   "ਹੇ ਰੌਕੀ", "ਹੇ ਰਾਕੀ"]
 if CHARACTER:
     TTS_VOICE_ID = CHARACTER["voice_id"]
     TTS_MODEL = CHARACTER["tts_model"]
     TTS_ACTING = TTS_MODEL in _characters.ACTING_MODELS
     WAKE_PHRASES = CHARACTER["wake_words"]
-STT_MODEL = "base.en"    # faster-whisper model: base.en ~0.3 s per utterance on an Apple
-                         # Silicon Mac, small.en hears a little better but takes ~1 s
+    WAKE_PHRASES_HI = []
+# Languages (dashboard: Settings > Rocky > Languages; restart): "en" = English only, "en_hi_pa" = he also hears
+# and answers Hindi and Punjabi. English only uses a small English model; the multilingual one is bigger and hears
+# which language you spoke first, so it is a little slower (about 1 s on an Apple Silicon Mac, using its GPU).
+LANGUAGES = _settings.load()["rocky"]["languages"]
+MULTILINGUAL = LANGUAGES != "en"
+STT_MODEL = "small" if MULTILINGUAL else "base.en"   # faster-whisper model: base.en ~0.3 s per utterance on an
+                         # Apple Silicon Mac; small (multilingual) ~1 s there with the GPU, ~2.5 s without
 # The Hugging Face commit of that model to download (Systran/faster-whisper-<STT_MODEL>).
 # Pinned so a changed upload can't be loaded unnoticed; set to None to take the latest.
-STT_REVISION = "3d3d5dee26484f91867d81cb899cfcf72b96be6c"
+STT_REVISIONS = {"base.en": "3d3d5dee26484f91867d81cb899cfcf72b96be6c",
+                 "small": "536b0662742c02347bc0e980a01041f333bce120"}
+STT_REVISION = STT_REVISIONS.get(STT_MODEL)
 STT_THREADS = 8          # CPU threads for transcription (0 = library default of 4)
 # Name hint for the speech model: the robot's name, and the people in your life (HUMAN_NAME, HOUSEHOLD, FAMILY), so
 # "Sonia" doesn't come out as "Sony" or "Ashwani" as "a swanny".
@@ -175,6 +186,9 @@ _STT_NAMES = [n for n in dict.fromkeys(
     [HUMAN_NAME if HUMAN_NAME != "friend" else ""] + HOUSEHOLD
     + [re.sub(r"\s*\(.*", "", n).strip() for n in re.split(r",(?![^()]*\))", FAMILY_RAW)]) if n]
 STT_PROMPT = f"Hey {ROBOT_NAME}. {ROBOT_NAME} is a robot." + (f" {', '.join(_STT_NAMES)}." if _STT_NAMES else "")
+# The same hint for Hindi and Punjabi speech (written in Devanagari: without it the model drops "hey Rocky" from a
+# Hindi sentence, and he would never hear his name).
+STT_PROMPT_HI = "हे रॉकी। रॉकी एक रोबोट है।" if ROBOT_NAME == "Rocky" else f"Hey {ROBOT_NAME}."
 MIC_SOURCE = "auto"      # "robot" = the robot's mic, "mac" = MIC_DEVICE below,
                          # "auto" = robot when it's connected, else this computer
                          # (the dashboard's "He listens through" sets both: settings rocky.mic / mic_device)

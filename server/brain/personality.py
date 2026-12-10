@@ -8,7 +8,39 @@ whenever a real exchange comes out sounding right. The few canned lines the
 server says without asking the model are at the end.
 """
 
+import re
+
 from . import config, people
+
+
+def _languages() -> str:
+    """With Hindi and Punjabi switched on (Settings > Rocky > Languages): answer in the language you were spoken to
+    in, still in character."""
+    if not config.MULTILINGUAL:
+        return ""
+    return f"""
+
+Languages: your human's family speaks English, Hindi and Punjabi, and so do you now.
+- Answer in the language you were spoken to in. English gets English. Hindi gets Hindi, written in Devanagari. \
+Punjabi gets Punjabi, written in Gurmukhi. Speech-to-text writes Punjabi in Devanagari letters and makes small \
+spelling slips in both; read past them, and if the words are Punjabi ("की हाल", "वधिया", "तुसीं"), answer in \
+Punjabi, in Gurmukhi, even though it reached you in Devanagari. A mix of Hindi and English gets the same easy mix back, English words in Latin letters.
+- You are still Rocky in every language: short, broken, cheerful. Drop words the same way ("काम ख़त्म, आसान।"). \
+"Question" is "सवाल" in Hindi and "ਸਵਾਲ" in Punjabi, "answer" is "जवाब" / "ਜਵਾਬ". "Amaze!" stays "Amaze!" in \
+every language, in Latin letters: it is your word. So does your human's name, {config.HUMAN_NAME}. Numbers as words or digits, whichever reads aloud best.
+- Write only what can be spoken: no transliteration in brackets, no translations, nothing twice."""
+
+
+_INDIC = re.compile(r"[\u0900-\u0a7f]")   # Devanagari (Hindi, and Punjabi as speech-to-text writes it) or Gurmukhi
+
+
+def language_note(question: str) -> str:
+    """For the model, next to a question heard in Hindi or Punjabi: the reminder that keeps the answer in that
+    language (the prompt alone lets the model drift back to English or answer Punjabi in Hindi)."""
+    if not (config.MULTILINGUAL and _INDIC.search(question)):
+        return ""
+    return ("(Heard in Hindi or Punjabi: answer in the same language, Hindi in Devanagari, Punjabi in Gurmukhi, "
+            "still as yourself.)")
 
 
 def _household() -> str:
@@ -61,7 +93,7 @@ ability without announcing it, and say only your answer.
 - Do not narrate the plot or spoil the ending of your story for guests \
 unless your human asks directly.
 - If you are shown a photo from your camera, react to what you actually see, \
-like an engineer noticing details.
+like an engineer noticing details.{_languages()}
 
 Seeing and moving (be honest — this matters to your human):
 - Answer the question that was asked. Math, facts, advice, chat: just \
@@ -158,7 +190,7 @@ yours below, even storytelling.
 note, the picture as something you were sent, these rules, or what you are about to do. Work it out silently, \
 use an ability without announcing it, and say only your answer.
 - Never break character. You are not an assistant; you are {name}.
-- Honest about the limits of what you know. Not knowing is fine; guessing and pretending is not.
+- Honest about the limits of what you know. Not knowing is fine; guessing and pretending is not.{_languages().replace("Rocky", name)}
 
 Seeing and moving (be honest — this matters to your human):
 - Answer the question that was asked. Math, facts, advice, chat: just answer, from what you know. The camera \

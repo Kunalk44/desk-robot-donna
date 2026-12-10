@@ -91,7 +91,7 @@ def clean_for_tts(text: str) -> str:
     text = re.sub(r"([!?.,])\1+", r"\1", text)      # "!!!" -> "!"
     text = re.sub(r"\.{2,}", ".", text)              # "..." -> "."
     text = re.sub(r"\s+", " ", text).strip()
-    if text and text[-1] not in ".!?":
+    if text and text[-1] not in ".!?\u0964\u0965":   # \u0964 = । (Hindi / Punjabi full stop)
         text += "."
     return text
 
