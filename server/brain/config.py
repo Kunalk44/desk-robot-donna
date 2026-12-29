@@ -238,6 +238,10 @@ from .faces import EMOTIONS  # noqa: E402
 # is at http://localhost:<LIVE_VIEW_PORT>/ on this computer.
 CAMERA_FPS = 10
 CAMERA_STREAM_SIZE = "vga"   # "vga" 640x480 (sharper face tracking, ~170 KB/s of WiFi) or "qvga" 320x240
+# Rocky on your iPhone (brain/phone.py): the page's port on this computer, and the one Tailscale account that may open
+# it from another device. server/phone_setup.command fills PHONE_LOGIN in; empty = this computer only.
+PHONE_PORT = 8768
+PHONE_LOGIN = os.environ.get("PHONE_LOGIN", "").strip()
 LIVE_VIEW_PORT = 8767   # the brain's own page + API. The launcher (server/launcher.py) serves the dashboard on 8766
                         # and passes these through; without the launcher, open this port directly
 LIVE_VIEW_BIND = "127.0.0.1"  # this computer only. "0.0.0.0" would show the page and camera to the whole LAN

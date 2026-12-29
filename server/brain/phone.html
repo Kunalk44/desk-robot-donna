@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<meta name="apple-mobile-web-app-title" content="{name}">
+<meta name="theme-color" content="#0a0d14">
+<link rel="apple-touch-icon" href="/icon.png">
+<link rel="icon" href="/icon.png">
+<title>{name}</title>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  [hidden] { display: none !important; }
+  html, body { margin: 0; height: 100%; background: #0a0d14; color: #e9e4da;
+    font: 17px/1.4 -apple-system, system-ui, sans-serif; overscroll-behavior: none; }
+  body { display: flex; flex-direction: column; min-height: 100dvh;
+    padding: max(14px, env(safe-area-inset-top)) max(18px, env(safe-area-inset-right))
+             max(18px, env(safe-area-inset-bottom)) max(18px, env(safe-area-inset-left)); }
+  #status { text-align: center; color: #b3aa9b; min-height: 1.4em; }
+  #status.bad { color: #ffb08a; }
+  #face { flex: 1; min-height: 120px; width: 100%; background: none; border: 0; padding: 0; display: flex;
+    align-items: center; justify-content: center; }
+  #face canvas { width: 100%; max-width: 620px; max-height: 100%; aspect-ratio: 2; object-fit: contain;
+    image-rendering: pixelated; }
+  #words { min-height: 7.5em; max-width: 620px; width: 100%; margin: 0 auto 14px; }
+  #words p { margin: 0 0 8px; overflow-wrap: anywhere; }
+  #heard { color: #b3aa9b; }
+  #said { color: #f2b45c; font-size: 1.15em; }
+  #start { align-self: center; width: 100%; max-width: 420px; }
+  #start p { color: #b3aa9b; margin: 12px 4px 0; font-size: 15px; text-align: center; }
+  button.big { width: 100%; min-height: 58px; border: 0; border-radius: 16px; background: #f2b45c; color: #1b1306;
+    font: 600 19px/1 -apple-system, system-ui, sans-serif; }
+  #bar { display: flex; gap: 10px; align-items: stretch; max-width: 620px; width: 100%; margin: 0 auto; }
+  #bar button { flex: 1; min-height: 54px; border: 1px solid #333a49; border-radius: 14px; background: #171c27;
+    color: #e9e4da; font: 500 15px/1.2 -apple-system, system-ui, sans-serif; }
+  #bar button[aria-pressed="false"] { color: #ffb08a; border-color: #7a4a35; }
+  #bar video { width: 54px; height: 54px; object-fit: cover; border-radius: 14px; background: #171c27; }
+  #bar video.selfie { transform: scaleX(-1); }
+  button:focus-visible { outline: 3px solid #fff; outline-offset: 2px; }
+  @media (orientation: landscape) and (max-height: 500px) { #words { min-height: 3.4em; } #words p { margin: 0 0 2px; } }
+</style>
+</head>
+<body>
+<div id="status" role="status" aria-live="polite"></div>
+<button id="face" aria-label="Wake {name}"><canvas width="128" height="64"></canvas></button>
+<div id="words"><p id="heard"></p><p id="said" aria-live="polite"></p></div>
+<div id="start">
+  <button class="big" id="go">Talk to {name}</button>
+  <p>Your iPhone will ask for the microphone and camera. Allow both. Without the camera he can hear you but not see you.</p>
+</div>
+<div id="bar" hidden>
+  <video id="video" class="selfie" playsinline muted autoplay></video>
+  <button id="mic" aria-pressed="true">Mic on</button>
+  <button id="cam" aria-pressed="true">Camera on</button>
+  <button id="flip">Flip camera</button>
+</div>
+<script>
+/*FACEKIT*/
+</script>
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  const NAME = "{name}", EMOTIONS = {emotions};
+  const canvas = document.querySelector("#face canvas"), video = $("video");
+
+  // ── his face ──
+  const plain = FaceKit.resolve({}, EMOTIONS);
+  let sim = new FaceKit.Sim(plain), pose = { pan: 0, tilt: 0 }, lean = { x: 0, y: 0 };
+  let picture = null, pictureUntil = 0, lastStep = 0;
+  sim.setAsleep(true);
+  function drawFace(now) {
+    requestAnimationFrame(drawFace);
+    if (now - lastStep < 33) return;      // 30 a second, like the robot
+    lastStep = now;
+    sim.step(now);
+    FaceKit.paint(canvas, picture && now < pictureUntil ? picture : sim.render(now));
+    // No neck: where he'd turn his head, his face leans a little that way instead.
+    lean.x += (pose.pan - lean.x) * 0.2; lean.y += (pose.tilt - lean.y) * 0.2;
+    canvas.style.transform = `translate(${(lean.x / 95 * 14).toFixed(2)}%, ${(-lean.y / 85 * 14).toFixed(2)}%)`;
+  }
+  requestAnimationFrame(drawFace);
+  function unpackXbm(b64) {     // 64 rows of 16 bytes, leftmost pixel in the lowest bit
+    const raw = atob(b64), out = new Uint8Array(128 * 64);
+    for (let i = 0; i < out.length; ++i) out[i] = raw.charCodeAt(i >> 3) >> (i & 7) & 1;
+    return out;
+  }
+
+  // ── what the line at the top says ──
+  const st = { started: false, linked: false, asleep: true, speaking: false, thinking: false, hearing: false, note: "" };
+  function show() {
+    const s = $("status");
+    s.className = st.note ? "bad" : "";
+    s.textContent = st.note ? st.note : !st.started ? "" : !st.linked ? "Connecting…"
+      : st.speaking ? `${NAME} is talking` : st.asleep ? `Asleep. Tap his face or say "hey ${NAME}"`
+      : !micOn ? "Mic off: he can't hear you" : st.thinking ? "Thinking…" : st.hearing ? "Listening to you…" : "Go ahead, he's listening";
+  }
+
+  // ── sound ──
+  let ctx, player, micStream = null, micSource = null, micTap, camStream = null, facing = "user", micOn = true, camOn = true;
+  async function startAudio() {
+    ctx = new (window.AudioContext || window.webkitAudioContext)();
+    ctx.resume();                         // now, inside the tap: iPhones refuse it later
+    await ctx.audioWorklet.addModule("/audio.js");
+    const low = freq => { const f = ctx.createBiquadFilter(); f.type = "lowpass"; f.frequency.value = freq; return f; };
+    // microphone -> low-pass (twice) -> 16 kHz frames
+    micTap = low(7000); const second = low(7000), mic = new AudioWorkletNode(ctx, "mic", { numberOfOutputs: 1 });
+    micTap.connect(second).connect(mic).connect(ctx.destination);   // (silent output; connected so it keeps running)
+    mic.port.onmessage = e => { if (micOn && !st.speaking) sendBinary(1, e.data); };
+    // his voice -> low-pass -> louder (it's levelled for the robot's little speaker) -> a limiter
+    player = new AudioWorkletNode(ctx, "player", { numberOfInputs: 0, outputChannelCount: [1] });
+    const gain = ctx.createGain(), limit = ctx.createDynamicsCompressor();
+    gain.gain.value = 2.5; limit.threshold.value = -6; limit.ratio.value = 12; limit.attack.value = 0.003;
+    player.connect(low(7500)).connect(gain).connect(limit).connect(ctx.destination);
+    player.port.onmessage = e => {
+      if (e.data.level !== undefined) { sim.talking = true; sim.mouthLevel = e.data.level; return; }
+      // done: a moment for the sound to leave the speaker, so he doesn't hear his own last word
+      const from = link;
+      setTimeout(() => { quiet(); if (link === from) send({ type: "speak_done", dry_ms: e.data.dry }); }, 200);
+    };
+  }
+  function quiet() { st.speaking = false; sim.talking = false; sim.mouthLevel = 0; show(); }
+
+  const AUDIO = { echoCancellation: false, noiseSuppression: false, autoGainControl: true };  // iPhones turn his voice
+  // down while echo cancelling, and the page never listens while he talks, so there is no echo to cancel
+  const VIDEO = () => ({ facingMode: facing, width: { ideal: 1280 }, height: { ideal: 960 } });
+  async function openMicAndCamera() {
+    try { if (navigator.audioSession) navigator.audioSession.type = "play-and-record"; } catch {}
+    let all;
+    try { all = await navigator.mediaDevices.getUserMedia({ audio: AUDIO, video: camOn ? VIDEO() : false }); }
+    catch (e) {
+      if (!camOn) throw e;
+      all = await navigator.mediaDevices.getUserMedia({ audio: AUDIO });    // no camera: he can still hear you
+      camOn = false;
+    }
+    useMic(new MediaStream(all.getAudioTracks()));
+    if (camOn) await useCamera(new MediaStream(all.getVideoTracks()));
+    showButtons();
+  }
+  function useMic(stream) {
+    if (micSource) micSource.disconnect();
+    if (micStream) micStream.getTracks().forEach(t => t.stop());
+    micStream = stream;
+    micSource = ctx.createMediaStreamSource(stream); micSource.connect(micTap);
+  }
+  async function useCamera(stream) {
+    camStream = stream; video.srcObject = stream;
+    video.className = facing === "user" ? "selfie" : "";
+    try { await video.play(); } catch {}
+  }
+  function stopCamera() { if (camStream) camStream.getTracks().forEach(t => t.stop()); camStream = null; video.srcObject = null; }
+  async function openCamera() {
+    stopCamera();
+    try { await useCamera(await navigator.mediaDevices.getUserMedia({ video: VIDEO() })); camOn = true; }
+    catch { camOn = false; say("The camera is blocked. In Safari tap the page menu by the address, then Website Settings, and allow Camera."); }
+    showButtons();
+  }
+  function showButtons() {
+    $("mic").textContent = micOn ? "Mic on" : "Mic off"; $("mic").setAttribute("aria-pressed", micOn);
+    $("cam").textContent = camOn ? "Camera on" : "Camera off"; $("cam").setAttribute("aria-pressed", camOn);
+    $("flip").disabled = !camOn; video.hidden = !camOn;
+    show();
+  }
+  let noteTimer;
+  function say(note, ms = 9000) { st.note = note; show(); clearTimeout(noteTimer); if (ms) noteTimer = setTimeout(() => { st.note = ""; show(); }, ms); }
+
+  // ── pictures ──
+  const shot = document.createElement("canvas");
+  let grabbing = false, camFps = 4;
+  const SIZES = { qvga: 320, vga: 640, svga: 800, xga: 1024, sxga: 1280, uxga: 1600 };
+  function grab(kind, longest, quality) {
+    if (!camOn || !camStream || !video.videoWidth || !link || link.readyState !== 1) return;
+    if (kind === 2 && (grabbing || link.bufferedAmount > 60000)) return;   // a slow connection: words before pictures
+    const k = Math.min(1, longest / Math.max(video.videoWidth, video.videoHeight));
+    shot.width = Math.round(video.videoWidth * k); shot.height = Math.round(video.videoHeight * k);
+    shot.getContext("2d").drawImage(video, 0, 0, shot.width, shot.height);
+    grabbing = true;
+    shot.toBlob(async b => { grabbing = false; if (b) sendBinary(kind, await b.arrayBuffer()); }, "image/jpeg", quality);
+  }
+  (function pictures() { grab(2, 640, 0.6); setTimeout(pictures, 1000 / camFps); })();
+
+  // ── the link to the brain (docs/protocol.md) ──
+  let link = null, wakeNext = true, retry = 0, retryTimer, tries = 0;
+  const send = m => { if (link && link.readyState === 1) link.send(JSON.stringify(m)); };
+  function sendBinary(kind, buf) {
+    if (!link || link.readyState !== 1) return;
+    const out = new Uint8Array(buf.byteLength + 1);
+    out[0] = kind; out.set(new Uint8Array(buf), 1); link.send(out);
+  }
+  function connect() {
+    clearTimeout(retryTimer);
+    if (link && link.readyState < 2) return;
+    const ws = new WebSocket(location.origin.replace(/^http/, "ws") + "/ws");
+    ws.binaryType = "arraybuffer"; link = ws;
+    ws.onopen = () => { tries = 0; st.linked = true; if (st.note) say("", 0); show(); if (wakeNext) { wakeNext = false; send({ type: "wake" }); } };
+    ws.onmessage = e => { if (link === ws) typeof e.data === "string" ? onMessage(JSON.parse(e.data)) : onAudio(e.data); };
+    ws.onclose = e => {
+      if (link !== ws) return;
+      st.linked = false; st.hearing = st.thinking = false; player.port.postMessage("stop"); quiet();
+      if (e.code === 4001) return ended(`${NAME} is open on another screen.`);
+      if (e.code === 4002) return ended(`${NAME} is in his robot body right now.`);
+      if (++tries >= 2) say(`Can't reach ${NAME}. Is your Mac awake, with his server started, and Tailscale on?`, 0);
+      show();
+      if (!document.hidden) retryTimer = setTimeout(connect, Math.min(1000 * tries, 5000));
+    };
+  }
+  function ended(why) { st.started = false; $("start").hidden = false; $("bar").hidden = true; stopCamera();
+    if (micStream) micStream.getTracks().forEach(t => t.stop()); micStream = null; $("go").textContent = "Bring him here"; say(why, 0); }
+  function onAudio(buf) {
+    const b = new Uint8Array(buf);
+    if (b[0] === 1) player.port.postMessage(new Int16Array(buf.slice(1)));
+  }
+  function onMessage(m) {
+    switch (m.type) {
+      case "emotion": if (EMOTIONS.includes(m.name)) sim.setEmotion(m.name); break;
+      case "asleep": st.asleep = m.on; sim.setAsleep(m.on); break;
+      case "face": sim.setPack(FaceKit.resolve(m.pack, EMOTIONS)); break;
+      case "pan": case "tilt": pose[m.type] = m.deg; break;
+      case "drawing": picture = m.xbm ? unpackXbm(m.xbm) : null; pictureUntil = performance.now() + m.ms; break;
+      case "snapshot": grab(3, SIZES[m.size] || 1024, 0.8); break;
+      case "speak_begin": st.speaking = true; ctx.resume(); player.port.postMessage("begin"); break;
+      case "speak_end": player.port.postMessage("end"); break;
+      case "talk":     // what he heard, what he's saying, and what he's doing
+        if (m.heard !== undefined) $("heard").textContent = m.heard && "You: " + m.heard;
+        if (m.said !== undefined) $("said").textContent = m.said;
+        st.thinking = m.thinking; st.hearing = m.hearing; break;
+    }
+    show();
+  }
+
+  // ── buttons ──
+  let lock = null;
+  async function keepScreenOn() { try { lock = await navigator.wakeLock.request("screen"); } catch {} }
+  $("go").onclick = async () => {
+    if (!window.isSecureContext || !navigator.mediaDevices) return say("Open the https:// link from the setup: iPhones only share the microphone on a secure page.", 0);
+    $("go").disabled = true;
+    try {
+      if (!ctx) await startAudio(); else ctx.resume();
+      camOn = true;
+      await openMicAndCamera();
+    } catch (e) {
+      $("go").disabled = false;
+      return say(e.name === "NotAllowedError" ? `${NAME} needs the microphone. Reload the page and tap Allow.` : `Couldn't start: ${e.message}`, 0);
+    }
+    $("go").disabled = false; st.started = true; wakeNext = true; say("", 0);
+    $("start").hidden = true; $("bar").hidden = false;
+    keepScreenOn(); connect();
+  };
+  $("face").onclick = () => { if (st.started) { ctx.resume(); send({ type: "wake" }); } };
+  $("mic").onclick = () => { micOn = !micOn; showButtons(); };
+  $("cam").onclick = () => { if (camOn) { camOn = false; stopCamera(); showButtons(); } else openCamera(); };
+  $("flip").onclick = () => { facing = facing === "user" ? "environment" : "user"; openCamera(); };
+  // Locked or in another app, an iPhone stops the page. Let go cleanly, and pick up where we were on the way back.
+  document.addEventListener("visibilitychange", async () => {
+    if (!st.started) return;
+    if (document.hidden) { clearTimeout(retryTimer); if (link) link.close(); return; }
+    keepScreenOn(); ctx.resume();
+    const dead = s => !s || s.getTracks().some(t => t.readyState === "ended");
+    if (dead(micStream) || (camOn && dead(camStream))) { try { await openMicAndCamera(); } catch { say("Tap reload: the microphone went away.", 0); } }
+    else if (camOn) video.play().catch(() => {});
+    tries = 0; connect();
+  });
+  show();
+})();
+</script>
+</body>
+</html>

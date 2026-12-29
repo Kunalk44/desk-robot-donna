@@ -264,6 +264,8 @@ Open `server/.env` and fill in:
 - `ROBOT_TOKEN`: any random string. The robot will need the same one. Make
   one with `python3 -c "import secrets; print(secrets.token_hex(16))"`.
 - `FISH_AUDIO_API_KEY`: optional, for the cloned voice.
+- `PHONE_LOGIN`: leave it empty; the [iPhone setup](#talk-to-rocky-on-your-iphone)
+  fills it in.
 - `OPENAI_API_KEY`: optional, for [focus mode](#focus-mode) and ["tell me when"](#tell-me-when).
 
 Then start the dashboard, from the `server` folder:
@@ -326,6 +328,30 @@ To have the dashboard there whenever you log in, run
 
 The brain also serves the Live part on <http://localhost:8767/> by itself,
 without settings or server buttons.
+
+## Talk to Rocky on your iPhone
+
+While his body is being built (or when you're away from the desk), Rocky can
+live on your phone's screen: his face, his voice, and the phone's microphone
+and camera in place of the robot's. It is the same Rocky, running on your
+Mac, so the Mac has to be awake with the server started.
+
+1. Install [Tailscale](https://tailscale.com/download) on the Mac and on the
+   iPhone, and sign in on both with the **same personal account** (not a
+   work one: a company account can put you on your company's network). It
+   makes a private network of your own devices.
+2. In Finder, open the `server` folder and double-click
+   **phone_setup.command**. It makes the link, copies it, and starts Rocky.
+   The first time, Tailscale may ask you to switch on HTTPS; say yes, then
+   double-click the file again.
+3. Open the link on the iPhone in Safari, tap **Talk to Rocky**, and allow
+   the microphone and camera. To keep him handy: Share > Add to Home Screen.
+
+Talk straight away; after a minute of quiet he dozes off, and "hey Rocky" or
+a tap on his face wakes him. He can't turn his head there, so point the
+phone at things. The page works only while it's open on the screen. When the
+real robot connects, the phone lets go by itself. To take the link away:
+`server/phone_setup.command --off`.
 
 ## Connect the robot to the brain
 
@@ -870,6 +896,12 @@ photos help.
   the LAN (`LIVE_VIEW_BIND` in `config.py`) would let anyone on your WiFi
   watch the camera and read transcripts; its controls still answer this
   computer only. Other user accounts on this computer can open it too.
+- **The phone page is yours only.** It listens on this computer alone, and
+  Tailscale Serve passes your phone through over HTTPS inside your private
+  network, never the internet. Only the account in `PHONE_LOGIN`
+  (`server/.env`) gets in, and only our own page may connect. While it's
+  open, the phone streams its microphone and (unless you turn it off)
+  camera to your Mac.
 - **Voice is unauthenticated by design.** Anyone in earshot can say "hey
   Rocky". All he can do is move his head and spend a fraction of a cent,
   plus, if you switch on computer control, open the sites, apps, music and

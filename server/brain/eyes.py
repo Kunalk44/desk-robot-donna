@@ -60,6 +60,7 @@ class Eyes:
         self.frame_seq = 0
         self.display: bytes = b""       # what the browser shows (annotated if a tracker runs)
         self.display_seq = 0
+        self.upright = False             # the phone's pictures are the right way up already (brain/phone.py)
         self.has_annotator = False       # set by the tracker; then it publishes frames
         self.tracking_info: dict = {}
         self.frames = 0
@@ -73,8 +74,12 @@ class Eyes:
         self._cond = threading.Condition()
 
     # ── robot → server ──────────────────────────────────────────────────────
+    def turn(self, jpeg: bytes) -> bytes:
+        """The picture the right way up, however the camera sending it is mounted."""
+        return jpeg if self.upright else rotate_jpeg(jpeg, config.CAMERA_ROTATE, config.CAMERA_MIRROR)
+
     def push_frame(self, jpeg: bytes) -> None:
-        jpeg = rotate_jpeg(jpeg, config.CAMERA_ROTATE, config.CAMERA_MIRROR)
+        jpeg = self.turn(jpeg)
         now = time.time()
         with self._cond:
             self.jpeg = jpeg

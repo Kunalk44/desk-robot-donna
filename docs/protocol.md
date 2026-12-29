@@ -98,3 +98,19 @@ paths behave identically. The robot sends `state` every 5 s.
 
 Keep this file in sync with `firmware/src/link.cpp` and `server/brain/main.py`
 whenever a message type is added.
+
+## The phone page
+
+`server/brain/phone.html` is a second client of this protocol, on its own
+port (8768, `/ws`, this computer only; Tailscale Serve brings the phone in).
+It has no `hello` or token: `phone.py` checks who is asking before the
+connection opens. Its pictures are upright already, so the brain doesn't turn
+them. It ignores `pan` / `tilt` except to lean the face, and adds:
+
+```json
+{"type": "wake"}      // phone → server: the page was opened, or his face tapped
+{"type": "talk", "heard": "...", "said": "...", "thinking": false, "hearing": true}   // server → phone: the words on screen
+```
+
+The brain closes the page with 4001 when another phone or tab takes over and
+4002 when the robot connects.

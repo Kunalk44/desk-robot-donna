@@ -3,6 +3,12 @@
 Each version of the robot is a git tag and a GitHub Release. `main` is the
 latest work. A video matches the tagged version it was made with.
 
+## Unreleased
+
+- Rocky on your iPhone: a page with his face that uses the phone's
+  microphone, camera and speaker in place of the robot's, over a private
+  Tailscale link (`server/phone_setup.command`).
+
 ## v2.2 - 2026-11-24
 
 Software:

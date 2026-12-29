@@ -45,20 +45,21 @@ import time
 
 import websockets
 
-from . import computer, config, decisions, drawing, faces, mouth, people, personality, pictionary, settings
+from . import computer, config, decisions, drawing, faces, mouth, people, personality, phone, pictionary, settings
 from . import focus as focus_mode
 from . import watch as watch_mode
 from .body import Body
 from .dance import Dancer, length as dance_length
 from .thinking import Interrupted, RobotBrain
 from .ears import Ears, normalize, strip_wake_word
-from .eyes import Eyes, rotate_jpeg
+from .eyes import Eyes
 from .perception import Perception
 from .tracker import Tracker
 
 robot_socket: websockets.ServerConnection | None = None
 robot_peer: str | None = None      # the connected robot's address, and when it last sent anything (it sends a
 robot_heard_at = 0.0               # heartbeat every 5 s, and mic audio and camera frames far more often)
+phone_body = False                 # the "robot" connected is the page on your phone (phone.py): no neck
 robot_fw = ""                      # its firmware version, from its hello
 _greeting = 0                      # connections still saying hello (each may hold a message for up to 2 s)
 MAX_GREETING = 8
@@ -135,7 +136,7 @@ def pick_mic_source() -> None:
     counts as auto until it is (Ears has the system default open meanwhile)."""
     if ears is None:
         return
-    mode = config.MIC_SOURCE
+    mode = "robot" if phone_body else config.MIC_SOURCE   # on the phone he listens there, whatever the setting
     if mode == "mac" and ears.device_missing:
         mode = "auto"
     if mode == "auto":
@@ -189,7 +190,7 @@ def robot_health(hello: dict) -> str:
 
 
 async def handle_robot(websocket: websockets.ServerConnection) -> None:
-    global robot_socket, roam_moving_until, robot_peer, robot_heard_at, robot_fw, _greeting
+    global _greeting
     peer = websocket.remote_address[0] if websocket.remote_address else "?"
     # Anyone on the WiFi can reach this port, so the first message must be a
     # hello carrying the shared token from server/.env. Anything else is
@@ -228,18 +229,75 @@ async def handle_robot(websocket: websockets.ServerConnection) -> None:
         # ~40 s of missed pings). Refusing it left the robot retrying until then, so it takes over: if it comes from
         # the same address, or the old link has gone quiet (a live robot sends something every few seconds).
         # Anything else is a second robot (or someone else with the token) and is refused, as before.
-        if peer != robot_peer and time.time() - robot_heard_at < 8:
+        # The phone page only stands in for him: it always makes way.
+        if not phone_body and peer != robot_peer and time.time() - robot_heard_at < 8:
             print(f"(refused a second robot from {peer}: one is already connected)")
             await websocket.close(1013)
             return
-        old = robot_socket
-        print(f"(robot reconnected from {peer}: dropping its old connection)")
-        robot_socket = None
-        asyncio.create_task(old.close(1012))
+        print("(the robot is here: the phone lets go)" if phone_body else
+              f"(robot reconnected from {peer}: dropping its old connection)")
+        drop_body(phone.REPLACED_BY_ROBOT if phone_body else 1012)
+    print(f"robot connected! (fw {hello.get('fw', '?')}, {peer}{robot_health(hello)})")
+    await serve_body(websocket, peer, str(hello.get("fw", "")))
+
+
+def drop_body(code: int) -> None:
+    """Let go of the connected body (another one is taking over)."""
+    global robot_socket
+    old, robot_socket = robot_socket, None
+    asyncio.create_task(old.close(code))
+
+
+async def handle_phone(websocket: websockets.ServerConnection) -> None:
+    """Your phone's page (phone.py), standing in for the robot. phone.on_request has checked who it is."""
+    if robot_socket is not None:
+        if not phone_body and time.time() - robot_heard_at < 8:
+            await websocket.close(phone.REPLACED_BY_ROBOT)
+            return
+        drop_body(phone.REPLACED_BY_PHONE if phone_body else 1012)
+    print(f"phone connected! {config.ROBOT_NAME} is on its screen")
+    if tracker is not None and tracker.enabled:
+        await set_tracking(False)
+    telling = asyncio.create_task(tell_phone(websocket))
+    try:
+        await serve_body(websocket, "phone", PHONE_FW, is_phone=True)
+    finally:
+        telling.cancel()
+
+
+PHONE_FW = "0.4.4"   # the firmware whose messages phone.html understands (0.4.4: drawings)
+
+
+async def tell_phone(websocket: websockets.ServerConnection) -> None:
+    """The page shows the words too: what he heard, what he's saying, and what he's doing."""
+    heard_before, said_before, last = eyes.last_heard, eyes.last_said, None
+    try:
+        while True:
+            await asyncio.sleep(0.15)
+            track = speech_now
+            said = " ".join(line[0] for line in track.snapshot()["lines"]) if track is not None else eyes.last_said
+            state = {"type": "talk", "thinking": thinking and not speaking_now(),
+                     "hearing": ears is not None and ears.hearing}
+            if eyes.last_heard != heard_before:     # (nothing from before the page was opened)
+                heard_before = None
+                state["heard"] = eyes.last_heard
+            if said != said_before:
+                said_before = None
+                state["said"] = said
+            if state != last:
+                last = state
+                await websocket.send(json.dumps(state))
+    except websockets.ConnectionClosed:
+        pass
+
+
+async def serve_body(websocket: websockets.ServerConnection, peer: str, fw: str, is_phone: bool = False) -> None:
+    """His body is connected, the robot or your phone: set it up, then take what it sends until it goes."""
+    global robot_socket, robot_peer, robot_heard_at, robot_fw, phone_body, roam_moving_until, awake_until
     robot_socket = websocket
     robot_peer, robot_heard_at = peer, time.time()
-    robot_fw = str(hello.get("fw", ""))
-    print(f"robot connected! (fw {hello.get('fw', '?')}, {peer}{robot_health(hello)})")
+    robot_fw = fw
+    phone_body = eyes.upright = is_phone
     pick_mic_source()
     await update_robot_mic()
     await send_to_robot({"type": "stream", "on": True, "fps": config.CAMERA_FPS, "size": config.CAMERA_STREAM_SIZE})
@@ -269,6 +327,10 @@ async def handle_robot(websocket: websockets.ServerConnection) -> None:
             except json.JSONDecodeError:
                 continue
             if not isinstance(event, dict):
+                continue
+            if is_phone and event.get("type") == "wake":   # the page was opened, or his face tapped
+                awake_until = max(awake_until, time.time() + config.AWAKE_SECONDS)
+                await wake_up()
                 continue
             if event.get("type") == "state":
                 continue  # heartbeat every 5 s; not worth the console space
@@ -301,8 +363,9 @@ async def handle_robot(websocket: websockets.ServerConnection) -> None:
         # new connection can arrive before the old one is noticed as dead.
         if robot_socket is websocket:
             robot_socket = None
+            phone_body = False
             quiet = time.time() - robot_heard_at
-            print("robot disconnected" + (f" (nothing from it for {quiet:.0f} s first)" if quiet >= 3 else ""))
+            print(("phone" if is_phone else "robot") + " disconnected" + (f" (nothing from it for {quiet:.0f} s first)" if quiet >= 3 else ""))
             pick_mic_source()
 
 
@@ -378,6 +441,11 @@ async def look(args: dict) -> tuple:
     Only the axis that was asked for moves: "left"/"right" pan, "up"/
     "down"/"level" tilt, "center" both. see = false ("turn your head left", nothing asked about what's there): just
     the move, no picture, and the reply ends with his line (he described the room after every head turn)."""
+    if phone_body:
+        jpeg = await best_picture(since=time.time() - 0.05, wait=1.5)
+        return ("You're on a phone: no neck, so nothing moved. " + (
+            "What its camera sees now is attached." if jpeg else "No camera image available.") +
+            " To see something else, your human has to point the phone at it.", jpeg)
     see = args.get("see", True)
     see = see.strip().lower() != "false" if isinstance(see, str) else bool(see)
     pan = tracker.pan if tracker else 0.0
@@ -465,6 +533,8 @@ async def set_head_held(held: bool) -> None:
 async def set_tracking(on: bool, announce: bool = True) -> tuple[str, bytes | None]:
     if tracker is None:
         return ("no tracker running", None)
+    if on and phone_body:
+        return ("You're on a phone: no neck to follow anyone with. Say so.", None)
     tracker.enabled = on
     if on and body is not None:
         body.stop()   # the tracker owns the head now
@@ -1140,7 +1210,7 @@ class SpokenReply:
         if body is not None:
             body.speaking(current_emotion)   # the reply's emotion is on his face by now
         try:
-            if robot_socket is not None and speaker_out == "robot":
+            if robot_socket is not None and (speaker_out == "robot" or phone_body):
                 await self._play_robot(first)
             else:
                 await self._play_mac(first)
@@ -1269,7 +1339,7 @@ async def request_snapshot(force: bool = False) -> None:
 
 def on_snapshot(jpeg: bytes) -> None:
     global snapshot
-    snapshot = (rotate_jpeg(jpeg, config.CAMERA_ROTATE, config.CAMERA_MIRROR), time.time())
+    snapshot = (eyes.turn(jpeg), time.time())
     snapshot_arrived.set()
 
 
@@ -1377,7 +1447,7 @@ async def converse(question: str, ended_at: float | None = None, heard_at: float
     notes = perception.describe() \
         if perception is not None and config.PERCEPTION and (camera_wanted or jpeg is not None) else ""
     who = people.recognizer.note()   # names only (never a face), with every question: who he's talking to
-    notes = " ".join(n for n in (who, personality.language_note(question), notes) if n)
+    notes = " ".join(n for n in (phone.NOTE if phone_body else "", who, personality.language_note(question), notes) if n)
     if notes:
         print("  " + notes)
     reply = SpokenReply(loop, tl)
@@ -1889,6 +1959,24 @@ async def console_loop() -> None:
             break
 
 
+@contextlib.asynccontextmanager
+async def phone_server():
+    """The page for your phone. Something else on its port must not keep the robot from working."""
+    try:
+        server = await phone.serve(handle_phone)
+    except OSError as e:
+        print(f"(no phone page: {e})")
+        yield
+        return
+    print(f"phone page: http://localhost:{config.PHONE_PORT}/" + (
+        " and your phone, through Tailscale" if config.PHONE_LOGIN else
+        "  (this computer only; run server/phone_setup.command to use it on your iPhone)"))
+    try:
+        yield
+    finally:
+        server.close()
+
+
 async def main() -> None:
     print(f"{config.ROBOT_NAME} brain server — model {config.MODEL}")
     print(f"listening for the robot on ws://0.0.0.0:{config.PORT}")
@@ -1945,7 +2033,7 @@ async def main() -> None:
     # The robot's WebSocket library always sends "Origin: file://"; a browser always sends its page's origin.
     # Accepting only that (or none) keeps web pages from connecting and posing as the robot.
     async with websockets.serve(handle_robot, "0.0.0.0", config.PORT, max_size=1024 * 1024,  # snapshots ~40-300 KB
-                                origins=["file://", None]):
+                                origins=["file://", None]), phone_server():
         voice_task = asyncio.create_task(voice_loop())
         doze_task = asyncio.create_task(doze_loop())
         head_task = asyncio.create_task(head_loop())
