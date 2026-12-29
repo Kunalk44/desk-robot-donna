@@ -67,7 +67,9 @@ constexpr float PAN_GEAR_RATIO = 38.0f / 30.0f;  // head degrees per servo degre
 constexpr bool PAN_INVERT = false;      // flip if `pan 30` turns Rocky's LEFT (your right)
 constexpr float PAN_MAX_SPEED = 150.0f; // head deg/sec ceiling (the servo itself does ~120 servo deg/sec)
 constexpr float PAN_ACCEL = 450.0f;     // head deg/sec^2: how gently it speeds up and slows down
-constexpr float PAN_TRIM_DEG = 0.0f;    // SERVO degrees; 1 here moves the head 1.27. Keep it small: to
+// Both servos were centred with 1500 us pulses before assembly; this firmware's centre is 1450 us (500-2400 us over
+// 180 deg). 50 us = 50 / 1900 * 180 = 4.74 servo degrees, so the trims below put 0 back at 1500 us.
+constexpr float PAN_TRIM_DEG = 4.74f;   // SERVO degrees; 1 here moves the head 1.27. Keep it small: to
                                         // move home a long way, re-mesh the gears with the servo
                                         // centred instead
 
@@ -90,7 +92,7 @@ constexpr uint32_t TILT_REFRESH_MS = 0;
 constexpr uint32_t TILT_REFRESH_BURST_MS = 300;
 constexpr float TILT_MAX_SPEED = 160.0f;
 constexpr float TILT_ACCEL = 600.0f;
-constexpr float TILT_TRIM_DEG = 0.0f;   // tweak so the head sits level at 0
+constexpr float TILT_TRIM_DEG = 4.74f;  // tweak so the head sits level at 0
 constexpr bool TILT_INVERT = true;      // flip if `tilt 15` looks DOWN instead of up
 
 // First time on new hardware: try small moves (`pan 20`, `tilt 15`) before big
