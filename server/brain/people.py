@@ -310,6 +310,9 @@ class Recognizer:
         self.strangers = 0
         self.labels: list[tuple[tuple[int, int, int, int], str]] = []   # for the live view
         self.on_arrival: Callable[[str], None] | None = None   # someone known shows up after a while away
+        self.on_look: Callable[[list[tuple[str | None, float, float]], float], None] | None = None   # every look:
+        # (name, how alike, how alike to the next person he knows) per face (first_hello.py)
+        self.hides: Callable[[str], bool] = lambda name: False   # who note() keeps quiet about (first_hello.py)
         self._last_look = 0.0
         self._away_since: dict[str, float] = {}
         self._learned: dict[str, float] = {}    # name -> when he last saved a photo of them by himself
@@ -340,11 +343,13 @@ class Recognizer:
         """One frame and its YuNet face rows (from the tracker's detector): note who's there."""
         now = now or time.time()
         self._last_look = now
-        labels, strangers = [], 0
+        labels, strangers, found = [], 0, []
         rows = [r for r in (rows if rows is not None else []) if min(r[2], r[3]) >= MIN_FACE_PX]
         for row in rows:
             feature = self.faces.feature(img, row)
             name, score = self.gallery.match(feature)
+            if self.on_look is not None:
+                found.append((name, score, self.gallery.second_best(feature, name) if name else -1.0))
             box = tuple(int(v) for v in row[:4])
             if name is None:
                 strangers += 1
@@ -356,6 +361,8 @@ class Recognizer:
             if len(rows) == 1:       # only learn from a frame with one face in it: no chance of saving the wrong one
                 self._learn(img, row, name, score, feature, now)
         self.labels = labels
+        if self.on_look is not None and found:
+            self.on_look(found, now)
         if strangers:
             self.strangers, self.strangers_at = strangers, now
 
@@ -405,7 +412,7 @@ class Recognizer:
             return ""
         now = now or time.time()
         people = roster()
-        names = [describe(n, people) for n in self.here(now)]
+        names = [describe(n, people) for n in self.here(now) if not self.hides(n)]
         strangers = self.strangers if now - self.strangers_at <= RECENT else 0
         if not names and not strangers:
             return ""

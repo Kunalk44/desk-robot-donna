@@ -47,6 +47,13 @@ FAMILY_RAW = os.environ.get("FAMILY", "")
 # GREET_AFTER_S away (only while he's awake and not busy).
 FACE_RECOGNITION = os.environ.get("FACE_RECOGNITION", "on").strip().lower() not in ("off", "0", "false", "no")
 GREET_AFTER_S = 30 * 60
+# The first hello (brain/first_hello.py): FIRST_HELLO=<name> in server/.env gives that person (their folder's name in
+# server/people/) one special greeting, once, when you say you're ready. FIRST_HELLO_SCRIPT picks the words.
+FIRST_HELLO = os.environ.get("FIRST_HELLO", "").strip()
+FIRST_HELLO_SCRIPT = os.environ.get("FIRST_HELLO_SCRIPT", "eyes").strip().lower()
+FIRST_HELLO_MINUTES = 60    # how long he watches for them once you've said so
+FIRST_HELLO_FPS = 2         # pictures a second meanwhile: he's asleep, so he stays cool
+FIRST_HELLO_SIZE = "vga"    # bigger pictures than the everyday stream: he knows a face from about twice as far
 # Rocky keeps learning faces: now and then, when he's sure who he's looking at, he saves that camera picture to their
 # folder (server/people/<name>/auto-*.jpg, the newest 20 kept), so he keeps up with haircuts, glasses and light.
 # LEARN_FACES=off in server/.env turns it off.

@@ -653,6 +653,14 @@
           </div>
           <p class="hint">Asleep, his screen shows the clock and weather.</p>
         </div>
+        <div class="card" id="hellocard" hidden>
+          <h2 class="label"><span>First hello</span><span class="sonar-state" id="hellostate">—</span></h2>
+          <div class="row">
+            <button type="button" class="primary" id="hellobtn">Get ready</button>
+            <button type="button" id="hellotry">Practice out loud</button>
+          </div>
+          <p class="hint" id="hellonote"></p>
+        </div>
         <div class="card">
           <h2 class="label"><span>Focus</span><span class="sonar-state" id="focusstate">—</span></h2>
           <div class="row">
@@ -1627,6 +1635,22 @@ const FaceKit = (() => {
   $("focusbtn").onclick = () => status.focus?.active ? act("focus", { on: false }, "Focus session ended")
     : act("focus", { on: true, minutes: +$("focusmin").value }, "Focus session started");
 
+  // ── the first hello ────────────────────────────────────────────────────
+  $("hellobtn").onclick = () => act("first_hello", { do: status.first_hello?.armed ? "cancel" : "arm" },
+    status.first_hello?.armed ? "Called off" : NAME + " is watching");
+  $("hellotry").onclick = () => act("first_hello", { do: "practice" }, "Practicing");
+  function renderHello(h) {
+    $("hellocard").hidden = !h;
+    if (!h) return;
+    const st = $("hellostate");
+    st.textContent = h.armed ? mmss(h.left_s) + " left" : h.done ? "done" : "not yet";
+    st.className = "sonar-state" + (h.armed ? " hot" : "");
+    $("hellobtn").textContent = h.armed ? "Call it off" : h.done ? "Set it up again" : "Get ready";
+    $("hellonote").textContent = h.armed ? `He looks asleep, and watches for ${h.name}. If he doesn't notice, say "hey ${NAME}, meet ${h.name}".`
+      : h.done ? `He has met ${h.name}.`
+      : (h.stopped ? `Stopped watching: ${h.stopped}. ` : "") + `One special greeting for ${h.name}, once. Practicing doesn't use it up.`;
+  }
+
   // ── focus mode ─────────────────────────────────────────────────────────
   const mmss = s => Math.floor(s / 60) + ":" + String(Math.floor(s % 60)).padStart(2, "0");
   const focusHint = $("focusnote").innerHTML;
@@ -1718,7 +1742,7 @@ const FaceKit = (() => {
     const pc = s.computer?.last;
     if (pc && pcSeen !== undefined && pc[1] !== pcSeen) toast(`${NAME} on your computer: ${pc[0]}`);
     pcSeen = pc ? pc[1] : null;
-    renderFocus(s.focus);
+    renderFocus(s.focus); renderHello(s.first_hello);
     const linked = !!s.robot, fresh = s.frame_age_s != null && s.frame_age_s < 3;
     $("link").textContent = linked ? "on WiFi" : "not connected"; $("link").className = "v" + (linked ? " good" : " warn");
     $("fps").textContent = fresh ? s.fps + " fps" : "no signal"; $("fps").className = "v" + (fresh ? "" : " warn");

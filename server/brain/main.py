@@ -53,6 +53,7 @@ from .dance import Dancer, length as dance_length
 from .thinking import Interrupted, RobotBrain
 from .ears import Ears, normalize, strip_wake_word
 from .eyes import Eyes, rotate_jpeg
+from .first_hello import FirstHello
 from .pace import CameraPace
 from .perception import Perception
 from .tracker import Tracker
@@ -79,6 +80,7 @@ perception: Perception | None = None
 body: Body | None = None   # small head moves while he talks (body.py)
 focus = focus_mode.Focus()   # focus sessions: he keeps you off your phone (focus.py)
 watcher = watch_mode.Watcher()   # "tell me when the water boils" (watch.py)
+first_hello = FirstHello()   # one special greeting for one person, once (first_hello.py)
 watch_pose: tuple[float, float] | None = None   # where his head pointed when he started watching
 # The newest sharp still from the robot (rotated like the stream) and when it arrived; asked for as soon as you
 # start talking, so it's ready by the time the question is.
@@ -1318,6 +1320,8 @@ async def person_arrived(name: str) -> None:
     free. Asleep, busy, or someone was just greeted: no hello, but the note with the next question still names them."""
     global _greeted_at
     now = time.time()
+    if first_hello.hides(name) or first_hello.armed or first_hello.delivering:
+        return   # the special one comes first, and nothing gets in its way
     if (robot_socket is None or now >= awake_until or thinking or speaking_now() or focus.active or watcher.active
             or game.playing or (dancer is not None and dancer.dancing) or (ears is not None and ears.hearing)
             or now - _greeted_at < 60):
@@ -1328,11 +1332,94 @@ async def person_arrived(name: str) -> None:
                    "by name in one short line, warmly, in your own way. Don't ask a question unless it's natural.)")
 
 
+async def say_first_hello(practice: bool = False) -> bool:
+    """The special greeting (first_hello.py), start to end; talk nearby doesn't cut it off. It counts as said once
+    its first line has been heard. False if his voice or the robot failed before that: he'll try again."""
+    global awake_until
+    if first_hello.delivering:
+        return True
+    if robot_socket is None:
+        print("(first hello: no robot connected)")
+        return False
+    first_hello.began()
+    print(f"(first hello for {first_hello.name}{': practice' if practice else ''})")
+    lines = first_hello.lines()
+    said = 0
+    try:
+        awake_until = max(awake_until, time.time() + 60 + config.AWAKE_SECONDS)
+        await clear_drawing()
+        if tracker is not None and tracker.enabled:
+            await set_tracking(False, announce=False)   # so his body language can play
+        await wake_up()
+        for face, line in lines:
+            await send_to_robot({"type": "emotion", "name": face})
+            print(f"{config.ROBOT_NAME} [{face}]: {line}")
+            robot_speak_done.clear()
+            pcm = await say(line)
+            if not pcm or robot_socket is None or (speaker_out == "robot" and not robot_speak_done.is_set()):
+                print("(first hello: his voice or the robot failed)")
+                break
+            said += 1
+            if said == 1 and not practice:
+                first_hello.happened()
+        if said and not practice and brain is not None:   # so he knows they've met when they answer him
+            brain.history += [
+                {"role": "user", "content": f"({people.describe(first_hello.name)}, is in front of you for the very "
+                                            "first time. Greet them.)"},
+                {"role": "assistant", "content": f"[{lines[0][0]}] " + " ".join(line for _, line in lines[:said])}]
+    except websockets.ConnectionClosed:
+        print("(first hello: the robot dropped off)")
+    finally:
+        if not said and not practice:
+            first_hello.failed()
+        first_hello.ended()
+        awake_until = time.time() + config.AWAKE_SECONDS
+    return said > 0
+
+
+async def first_hello_loop() -> None:
+    """While he watches for them: says it as soon as he's sure and free."""
+    while True:
+        await asyncio.sleep(0.25)
+        try:
+            if why := first_hello.tick(eyes.temperature):
+                print(f"(first hello: stopped watching for {first_hello.name}: {why})")
+            if (first_hello.sure() and robot_socket is not None and not first_hello.delivering and not thinking
+                    and not speaking_now() and not (dancer is not None and dancer.dancing)):
+                await say_first_hello()
+        except Exception as e:   # one bad moment mustn't end the watch
+            print(f"(first hello: {e})")
+
+
+async def first_hello_asked(what: str) -> None:
+    """What you said about it after "hey Rocky" (first_hello.asked)."""
+    global awake_until
+    if what == "meet":
+        await say_first_hello()
+        return
+    if what == "practice":
+        await say_first_hello(practice=True)
+        return
+    if what == "arm":
+        first_hello.arm()
+        print(f"(first hello: watching for {first_hello.name} for {config.FIRST_HELLO_MINUTES} minutes)")
+    else:
+        first_hello.disarm()
+        print("(first hello: called off)")
+    await wake_up()
+    await send_to_robot({"type": "emotion", "name": "happy" if what == "arm" else "neutral"})
+    await say(personality.HELLO_LINES[what])
+    if what == "arm":
+        awake_until = 0.0   # back to sleep (doze_loop), so he doesn't answer talk nearby before he has met them
+        await fall_asleep()
+
+
 async def gesture_seen(name: str) -> None:
     """A wave from perception, while he's asleep, wakes him (the only gesture that does anything)."""
     global awake_until
     if (not config.GESTURE_REACTIONS or name != "wave" or robot_socket is None or thinking or speaking_now()
-            or focus.active):   # a focus session: he only speaks up about the phone
+            or focus.active   # a focus session: he only speaks up about the phone
+            or first_hello.armed or first_hello.delivering):   # (waving at him mustn't get a plain "Question?" first)
         return
     if time.time() < awake_until:
         return   # awake already: nothing to do
@@ -1488,6 +1575,7 @@ def console_state() -> dict:
         "speech": speech_now.snapshot() if speech_now is not None else None,   # his words as he says them
         "computer": computer.controller.status(),
         "focus": focus.status(),
+        "first_hello": first_hello.status(),
     }
 
 
@@ -1650,6 +1738,25 @@ async def _console_command(action: str, payload: dict) -> dict:
             note = focus.note("stopped")
             focus.stop()
             asyncio.create_task(converse(note, interruptible=False))
+    elif action == "first_hello":
+        # the dashboard's First hello card: {"do": "arm" | "cancel" | "practice"}. Arming is silent, unlike by voice.
+        do = payload.get("do")
+        if not first_hello.name:
+            raise ValueError("set FIRST_HELLO in server/.env first (then restart the server)")
+        if do == "arm":
+            if robot_socket is None:
+                raise ValueError("the robot isn't connected")
+            first_hello.arm()
+            awake_until = 0.0
+            await fall_asleep()
+        elif do == "cancel":
+            first_hello.disarm()
+        elif do == "practice":
+            if robot_socket is None:
+                raise ValueError("the robot isn't connected")
+            asyncio.create_task(say_first_hello(practice=True))
+        else:
+            raise ValueError("do must be arm, cancel or practice")
     elif action == "settings_reload":
         await reload_settings()
     else:
@@ -1746,22 +1853,25 @@ async def head_loop() -> None:
 
 
 camera_pace = CameraPace()
-camera_fps = 0.0   # what the robot was last asked for
+camera_rate = (0.0, "")   # what the robot was last asked for: pictures a second, and their size
 
 
 async def send_camera_rate(only_if_changed: bool = False) -> None:
     """Ask the robot for the pictures a second he needs right now (pace.py)."""
-    global camera_fps
+    global camera_rate
     busy = (tracker is not None and tracker.enabled) or watcher.active or focus.active
     was_hot = camera_pace.hot
     fps = camera_pace.fps(time.time() < awake_until, busy, eyes.temperature)
     if camera_pace.hot != was_hot:
         print(f"camera: chip at {eyes.temperature:.0f} C, " + ("fewer pictures until he cools down" if camera_pace.hot
                                                                else "cooled down, back to the normal rate"))
-    if only_if_changed and fps == camera_fps:
+    size = config.CAMERA_STREAM_SIZE
+    if first_hello.armed:   # watching for someone in his sleep: a few pictures, but bigger ones
+        fps, size = fps or config.FIRST_HELLO_FPS, config.FIRST_HELLO_SIZE
+    if only_if_changed and (fps, size) == camera_rate:
         return
-    camera_fps = fps
-    await send_to_robot({"type": "stream", "on": fps > 0, "fps": fps, "size": config.CAMERA_STREAM_SIZE})
+    camera_rate = (fps, size)
+    await send_to_robot({"type": "stream", "on": fps > 0, "fps": fps, "size": size})
 
 
 async def camera_rate_loop() -> None:
@@ -1818,6 +1928,9 @@ async def _handle_heard(item: tuple[str, float, float, float]) -> None:
     global awake_until
     text, started_at, ended_at, heard_at = item
     woke, question = strip_wake_word(text)
+    if first_hello.during(started_at):
+        print(f"(heard during the first hello, not answering: {text})")
+        return
     if focus.active:
         # A focus session: he answers nothing (talk to people, or to yourself), only "hey Rocky, stop focus".
         if woke and any(p in normalize(question) for p in config.FOCUS_STOP_PHRASES):
@@ -1838,6 +1951,9 @@ async def _handle_heard(item: tuple[str, float, float, float]) -> None:
     watcher.heard()   # your answer to "the water is boiling!": no more reminders
     awake_until = time.time() + config.AWAKE_SECONDS  # anything you say keeps him up
     norm = normalize(text)
+    if woke and (what := first_hello.asked(normalize(question))):
+        await first_hello_asked(what)
+        return
     lines = personality.LINES
     if (watcher.active or watcher.reminding) and any(p in norm for p in config.WATCH_STOP_PHRASES) \
             and not any(p in norm for p in config.TRACK_ON_PHRASES):
@@ -1957,6 +2073,8 @@ async def main() -> None:
     tracker.perception = perception   # its boxes go on the live view
     tracker.people = people.recognizer   # who each face is: notes for the model, names on the live view
     people.recognizer.on_arrival = lambda name: asyncio.run_coroutine_threadsafe(person_arrived(name), loop)
+    people.recognizer.on_look = first_hello.look if first_hello.name else None
+    people.recognizer.hides = first_hello.hides
     people.recognizer.start()
     focus.frame = eyes.latest
     focus.busy = focus_busy
@@ -1979,6 +2097,7 @@ async def main() -> None:
         head_task = asyncio.create_task(head_loop())
         rate_task = asyncio.create_task(camera_rate_loop())
         mic_task = asyncio.create_task(mic_watch())
+        hello_task = asyncio.create_task(first_hello_loop()) if first_hello.name else None
         if config.LISTEN_ON_START:
             await start_listening()
         try:
@@ -1989,6 +2108,8 @@ async def main() -> None:
             head_task.cancel()
             rate_task.cancel()
             mic_task.cancel()
+            if hello_task is not None:
+                hello_task.cancel()
             if ears is not None:
                 stop_listening()
 

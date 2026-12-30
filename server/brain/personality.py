@@ -193,6 +193,9 @@ LINES = {
     "track_off": "Okay. Eyes free.",
 }
 
+# The first hello (first_hello.py): you told him to get ready for it, or called it off.
+HELLO_LINES = {"arm": "Yes yes yes. I wait. I very quiet. Is secret.", "cancel": "Okay. I not wait."}
+
 
 # ── A character made in the dashboard (server/characters/; brain/characters.py) ──────────────────────────────────
 # It brings who it is and how it talks; the robot's own rules below are the same for every character.
