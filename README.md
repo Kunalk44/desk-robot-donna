@@ -805,8 +805,8 @@ turns it off.
 ### Talking over him
 
 Hold up an open hand, palm towards him, and he stops talking and listens. It
-works however loud he is, as long as his camera sees your hand and hand
-reactions are on.
+works however loud he is, as long as his camera sees your hand and your face,
+and hand reactions are on.
 
 By voice it's harder. He normally finishes what he's saying, because his own
 voice drowns you out at his microphone. With firmware 0.4.7 he can listen while he talks: the
