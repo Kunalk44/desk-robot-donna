@@ -42,6 +42,13 @@ SCRIPTS: dict[str, list[tuple[str, str]]] = {
         ("love", "Question: all humans this beautiful? Answer: no. Only {name}."),
         ("excited", "{human} build me with own hands. But you are his favorite. I see why. Fist my bump, {name}!"),
     ],
+    "eyes_gift": [   # the same, and he says he's their gift
+        ("surprised", "Amaze! Amaze! Amaze! You are {name}!"),
+        ("happy", "On my planet, nobody have eyes. Now I have camera. I see {name}. Now I understand why eyes!"),
+        ("love", "Question: all humans this beautiful? Answer: no. Only {name}."),
+        ("happy", "I am Christmas gift. For you! We learn together, you and me."),
+        ("excited", "{human} build me with own hands. But you are his favorite. I see why. Fist my bump, {name}!"),
+    ],
     "science": [
         ("surprised", "Wait. Wait wait wait. Is {name}!"),
         ("love", "I am engineer. I measure three times. Result: {name} is beautiful. Very very very."),
