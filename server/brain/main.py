@@ -53,6 +53,7 @@ from .dance import Dancer, length as dance_length
 from .thinking import Interrupted, RobotBrain
 from .ears import Ears, normalize, strip_wake_word
 from .eyes import Eyes, rotate_jpeg
+from .pace import CameraPace
 from .perception import Perception
 from .tracker import Tracker
 
@@ -242,7 +243,7 @@ async def handle_robot(websocket: websockets.ServerConnection) -> None:
     print(f"robot connected! (fw {hello.get('fw', '?')}, {peer}{robot_health(hello)})")
     pick_mic_source()
     await update_robot_mic()
-    await send_to_robot({"type": "stream", "on": True, "fps": config.CAMERA_FPS, "size": config.CAMERA_STREAM_SIZE})
+    await send_camera_rate()
     # No idle head glances: they fight deliberate looks. The eyes still move.
     await send_to_robot({"type": "glance", "on": False})
     # Its clock / weather / screen settings (it keeps a copy in flash), its volume, and whether he's awake: it
@@ -877,7 +878,7 @@ async def reload_settings() -> None:
     await send_to_robot(settings.robot_payload(current_settings))
     await send_face_pack()
     await send_to_robot({"type": "volume", "level": speaker_volume})
-    await send_to_robot({"type": "stream", "on": True, "fps": config.CAMERA_FPS, "size": config.CAMERA_STREAM_SIZE})
+    await send_camera_rate()
     print("settings: reloaded from settings.json")
 
 
@@ -1744,6 +1745,33 @@ async def head_loop() -> None:
         eyes.tracking_info["tracking"] = tracking
 
 
+camera_pace = CameraPace()
+camera_fps = 0.0   # what the robot was last asked for
+
+
+async def send_camera_rate(only_if_changed: bool = False) -> None:
+    """Ask the robot for the pictures a second he needs right now (pace.py)."""
+    global camera_fps
+    busy = (tracker is not None and tracker.enabled) or watcher.active or focus.active
+    was_hot = camera_pace.hot
+    fps = camera_pace.fps(time.time() < awake_until, busy, eyes.temperature)
+    if camera_pace.hot != was_hot:
+        print(f"camera: chip at {eyes.temperature:.0f} C, " + ("fewer pictures until he cools down" if camera_pace.hot
+                                                               else "cooled down, back to the normal rate"))
+    if only_if_changed and fps == camera_fps:
+        return
+    camera_fps = fps
+    await send_to_robot({"type": "stream", "on": True, "fps": fps, "size": config.CAMERA_STREAM_SIZE})
+
+
+async def camera_rate_loop() -> None:
+    """Change the camera rate when he wakes, dozes off, starts following a face, or gets hot."""
+    while True:
+        await asyncio.sleep(0.5)
+        if robot_socket is not None:
+            await send_camera_rate(only_if_changed=True)
+
+
 async def doze_loop() -> None:
     """When the awake clock runs out, he nods off on his own (sleepy face,
     no announcement). Saying "hey Rocky" wakes him again. Not during a focus
@@ -1949,6 +1977,7 @@ async def main() -> None:
         voice_task = asyncio.create_task(voice_loop())
         doze_task = asyncio.create_task(doze_loop())
         head_task = asyncio.create_task(head_loop())
+        rate_task = asyncio.create_task(camera_rate_loop())
         mic_task = asyncio.create_task(mic_watch())
         if config.LISTEN_ON_START:
             await start_listening()
@@ -1958,6 +1987,7 @@ async def main() -> None:
             voice_task.cancel()
             doze_task.cancel()
             head_task.cancel()
+            rate_task.cancel()
             mic_task.cancel()
             if ears is not None:
                 stop_listening()

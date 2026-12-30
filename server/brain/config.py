@@ -236,7 +236,14 @@ from .faces import EMOTIONS  # noqa: E402
 
 # Camera. The robot streams JPEGs while connected; the live view
 # is at http://localhost:<LIVE_VIEW_PORT>/ on this computer.
-CAMERA_FPS = 10
+CAMERA_FPS = 10             # pictures a second while the head follows a face, he watches for something, or focus mode
+# The rest of the time he sends fewer: sending them is what heats the chip most (it reached 84 C in the closed head
+# at a steady 10). See pace.py. Below ~5 a second asleep he may miss a wave; "hey Rocky" always wakes him.
+CAMERA_FPS_AWAKE = 5
+CAMERA_FPS_ASLEEP = 2
+CAMERA_FPS_HOT = 2          # from CAMERA_HOT_C up, whatever he's doing, until he's down to CAMERA_COOL_C
+CAMERA_HOT_C = 75.0
+CAMERA_COOL_C = 70.0
 CAMERA_STREAM_SIZE = "vga"   # "vga" 640x480 (sharper face tracking, ~170 KB/s of WiFi) or "qvga" 320x240
 LIVE_VIEW_PORT = 8767   # the brain's own page + API. The launcher (server/launcher.py) serves the dashboard on 8766
                         # and passes these through; without the launcher, open this port directly
