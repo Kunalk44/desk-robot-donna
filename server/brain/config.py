@@ -231,7 +231,7 @@ AWAKE_SECONDS = 60.0     # after "hey Rocky" he stays awake; each thing you say
 _NAME = ROBOT_NAME.lower()
 # Openers (opener.py): look at him for a couple of seconds and he starts talking. Dashboard: Rocky card.
 OPENERS = True
-OPENERS_ASLEEP = False   # also while he's asleep: his camera then comes on briefly every few seconds (some heat)
+OPENERS_ASLEEP = True   # also while he's asleep: his camera then comes on briefly every few seconds (some heat)
 OPENERS_OFF_PHRASES = ["stop starting conversations", "don't start conversations", "do not start conversations",
                        "only talk when i talk to you", "only speak when i speak to you"]
 OPENERS_ON_PHRASES = ["start conversations again", "you can start conversations", "you may start conversations"]

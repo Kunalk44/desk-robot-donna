@@ -429,9 +429,9 @@ also watch the stream a few times a second:
   minutes, less often when nobody answers, and not while people talk, at
   night, or for an hour after "be quiet". "Hey Rocky, stop starting
   conversations" turns it off, "you can start conversations" back on. While
-  he sleeps his camera is off, so he only notices if you also turn on
-  Settings > Vision > Also while he sleeps: it then comes on for a few
-  seconds about 5 times a minute, which warms him.
+  he sleeps his camera comes on for a few seconds about 5 times a minute to
+  check, which warms him; Settings > Vision > Also while he sleeps turns
+  that off, and then he only notices while awake.
 
 The dashboard's Live tab shows what they notice (with boxes on the camera
 view), and Settings > Vision turns them on or off. The models (about 12 MB)
@@ -907,7 +907,7 @@ photos help.
 - **Camera and microphone:** while the brain is connected the robot streams
   both to it, also while he sleeps on the clock (the camera at 5 frames a
   second, so a wave can wake him, unless `CAMERA_FPS_ASLEEP` is 0: then it
-  is off, apart from short peeks if you turned those on; the mic, so his name can). They stop when
+  is off, apart from short peeks for someone looking at him; the mic, so his name can). They stop when
   the brain disconnects. There is no light that shows it.
 - **What is stored:** the in-memory conversation and your dashboard
   settings (`server/settings.json`, and the clock part in the robot's
