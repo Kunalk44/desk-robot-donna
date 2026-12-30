@@ -45,8 +45,8 @@ import time
 
 import websockets
 
-from . import computer, config, decisions, drawing, faces, mouth, music, people, personality, pictionary, settings, \
-    updates, weather
+from . import bodies, computer, config, decisions, drawing, faces, mouth, music, neck, people, personality, pictionary, \
+    settings, updates, weather
 from . import focus as focus_mode
 from . import watch as watch_mode
 from .body import Body
@@ -54,6 +54,7 @@ from .dance import Dancer, length as dance_length
 from .thinking import Interrupted, RobotBrain
 from .ears import Ears, normalize, strip_wake_word
 from .eyes import Eyes, rotate_jpeg
+from .finder import Finder
 from .first_hello import FirstHello
 from .pace import CameraPace
 from .perception import Perception
@@ -78,6 +79,7 @@ robot_speak_done = asyncio.Event()  # robot finished playing the last reply
 eyes = Eyes()
 head_moves: asyncio.Queue[tuple[float | None, float | None, bool]] = asyncio.Queue()
 tracker: Tracker | None = None
+finder: Finder | None = None   # turns him to whoever is talking to him (finder.py)
 perception: Perception | None = None
 body: Body | None = None   # small head moves while he talks (body.py)
 focus = focus_mode.Focus()   # focus sessions: he keeps you off your phone (focus.py)
@@ -422,6 +424,7 @@ async def look(args: dict) -> tuple:
     pan = max(-config.TRACK_PAN_LIMIT, min(config.TRACK_PAN_LIMIT, pan))
     tilt = max(config.TRACK_TILT_MIN, min(config.TRACK_TILT_MAX, tilt))
 
+    let_go()
     if tracker is not None and tracker.enabled:
         await set_tracking(False, announce=False)  # tracking would drag the head back
     await set_head_held(d != "center")
@@ -474,6 +477,52 @@ async def set_head_held(held: bool) -> None:
     head_held = held
 
 
+def let_go() -> None:
+    """Something else needs the head: he stops looking round for whoever is talking, or staying on them."""
+    if finder is not None:
+        finder.stop()
+
+
+async def neck_check(reach: float) -> None:
+    """Turn a little each way and say how far the head really went (neck.py). Someone should be watching him."""
+    global awake_until
+    awake_until = max(awake_until, time.time() + 60 + config.AWAKE_SECONDS)
+    await wake_up()
+    let_go()
+    if tracker.enabled:
+        await set_tracking(False)
+    if body is not None:
+        body.stop()
+
+    async def go(pan: float):
+        await send_to_robot({"type": "pan", "deg": pan})
+        tracker.note_pose(pan=pan)
+        tracker._check = None        # this check does its own judging
+        sent = time.time()
+        while time.time() - sent < 5.0:
+            await asyncio.sleep(0.05)
+            if tracker.view.still and tracker.view.at > sent + 0.2:
+                return tracker.view.gray
+        return None
+
+    async with (body.hold() if body is not None else _no_hold()):
+        result = await neck.measure(go, reach)
+    for s in result["steps"]:
+        print(f"neck check: {s['from']:+.0f} to {s['to']:+.0f}: turned {s['turned']}")
+    print(f"neck check: play {result['play']} deg, picture {result['fov']:.0f} deg wide (config says "
+          f"{result['fov_now']:.0f})" if result["ok"] else f"neck check stopped: {result['why']}")
+    eyes.tracking_info["neck_check"] = result
+
+
+async def set_face_talker(on: bool) -> None:
+    config.FACE_TALKER = on
+    persist("vision", "face_talker", on)
+    if on:
+        bodies.bodies.start()
+    else:
+        let_go()
+
+
 async def set_tracking(on: bool, announce: bool = True) -> tuple[str, bytes | None]:
     if tracker is None:
         return ("no tracker running", None)
@@ -497,6 +546,7 @@ async def fall_asleep() -> None:
     if watcher.active or watcher.reminding:
         watcher.stop()   # "Rocky, sleep" (he doesn't doze off while watching)
     await clear_drawing()
+    let_go()
     if body is not None:
         body.stop()
     if tracker is not None and tracker.enabled:
@@ -692,6 +742,7 @@ async def pictionary_ability(args: dict) -> tuple:
 
 async def _before_dancing() -> None:
     """The dance has the head: body language stops, face tracking goes off, no held pose."""
+    let_go()
     if body is not None:
         body.stop()
     if tracker is not None and tracker.enabled:
@@ -708,6 +759,7 @@ async def start_focus(minutes: float | None, announce: bool) -> str:
         await wake_up()
     if watcher.active or watcher.reminding:
         watcher.stop()   # focus mode has the camera (and his attention) now
+    let_go()
     text = focus.start(minutes)
     if announce:
         asyncio.create_task(converse(focus.note("start"), interruptible=False))
@@ -757,6 +809,7 @@ async def watch_ability(args: dict) -> tuple:
         return ("Say what to watch for: event and question.", None)
     if eyes.latest() is None:
         return ("Your camera has no picture right now, so you can't watch anything.", None)
+    let_go()
     if tracker is not None:
         if tracker.enabled:
             await set_tracking(False, announce=False)   # following a face would turn him away from it
@@ -867,6 +920,11 @@ def apply_settings(s: dict) -> None:
     computer.controller.configure(s["computer"])
     weather.configure(s["weather"])
     config.CAMERA_STREAM_SIZE = v["stream"]
+    config.FACE_TALKER = v["face_talker"]
+    if config.FACE_TALKER:
+        bodies.bodies.start()
+    else:
+        let_go()
     if perception is not None:
         perception.enabled = config.PERCEPTION
     for sec in ("listening", "voice"):
@@ -1363,6 +1421,7 @@ async def say_first_hello(practice: bool = False) -> bool:
     try:
         awake_until = max(awake_until, time.time() + 60 + config.AWAKE_SECONDS)
         await clear_drawing()
+        let_go()
         if tracker is not None and tracker.enabled:
             await set_tracking(False, announce=False)   # so his body language can play
         await wake_up()
@@ -1689,6 +1748,9 @@ def console_state() -> dict:
         "voice": {k: getattr(config, k) for k in VOICE_TUNABLE},
         "head_held": head_held,
         "tracking_enabled": tracker.enabled if tracker is not None else False,
+        "finder": {"on": config.FACE_TALKER, "looking": finder.active, "last": finder.last,
+                   "facing": tracker.who if tracker.attending else None,
+                   "neck_resting_s": round(max(0.0, tracker.stuck_until - now))} if finder is not None else None,
         "volume": speaker_volume,
         "speaker_out": speaker_out,
         "camera_rotate": config.CAMERA_ROTATE,
@@ -1745,6 +1807,7 @@ async def _console_command(action: str, payload: dict) -> dict:
     elif action == "head":
         pan = _number(payload, "pan", -config.TRACK_PAN_LIMIT, config.TRACK_PAN_LIMIT)
         tilt = _number(payload, "tilt", config.TRACK_TILT_MIN, config.TRACK_TILT_MAX)
+        let_go()
         if body is not None:
             body.stop()
         if tracker is not None and tracker.enabled:
@@ -1757,6 +1820,7 @@ async def _console_command(action: str, payload: dict) -> dict:
         if watcher.active:
             watch_here(pan, tilt)
     elif action == "center":
+        let_go()
         if body is not None:
             body.stop()
         if tracker is not None and tracker.enabled:
@@ -1811,7 +1875,17 @@ async def _console_command(action: str, payload: dict) -> dict:
             awake_until = time.time() + config.AWAKE_SECONDS
             await wake_up()
             await send_to_robot({"type": "emotion", "name": "neutral"})
+        if not on:
+            let_go()
         await set_tracking(on)
+    elif action == "neck_check":
+        # {"reach": 20}: measure how far the head really turns, up to that many degrees each way (neck.py). The answer
+        # is in the log and in /status (neck_check)
+        reach = _number(payload, "reach", 15, config.TRACK_PAN_LIMIT)
+        if robot_socket is None or tracker is None:
+            raise ValueError("the robot isn't connected")
+        eyes.tracking_info.pop("neck_check", None)
+        asyncio.create_task(neck_check(reach))
     elif action == "sleep":
         if payload.get("on", True):
             awake_until = 0.0
@@ -1966,7 +2040,7 @@ async def head_loop() -> None:
     was_tracking = False
     while True:
         pan, tilt, tracking = await head_moves.get()
-        if tracker is not None and not tracker.enabled:
+        if tracker is not None and not (tracker.enabled or tracker.attending):
             continue
         if tracking != was_tracking:
             print("tracking: face found — head follows" if tracking else "tracking: face lost — head stays put")
@@ -1985,7 +2059,9 @@ camera_rate = (0.0, "")   # what the robot was last asked for: pictures a second
 async def send_camera_rate(only_if_changed: bool = False) -> None:
     """Ask the robot for the pictures a second he needs right now (pace.py)."""
     global camera_rate
-    busy = (tracker is not None and tracker.enabled) or watcher.active or focus.active
+    # (staying on whoever is talking doesn't need the full rate: it only looks now and then whether they've moved)
+    busy = (tracker is not None and tracker.enabled) or watcher.active or focus.active or (
+        finder is not None and finder.active)
     was_hot = camera_pace.hot
     fps = camera_pace.fps(time.time() < awake_until, busy, eyes.temperature)
     if camera_pace.hot != was_hot:
@@ -2067,6 +2143,24 @@ async def _next_heard() -> tuple[str, float, float, float, float] | None:
                 return None
 
 
+def look_for_talker(called: bool, question: str = "") -> bool:
+    """Someone is talking to him: turn to them (finder.py), unless they're asking about what he sees now, or he was
+    told where to look. True if his head is on its way, or on someone already."""
+    if finder is None or not config.FACE_TALKER or head_held or (question and wants_camera(question)):
+        return False
+    if finder.active or ((tracker.attending or tracker.enabled) and time.time() - tracker.last_seen < 1.5
+                         and finder.speaker() in (None, tracker.who)):
+        return True          # looking already, or facing them
+    finder.spoken_to(called)
+    return finder.active
+
+
+def _may_look_round() -> bool:
+    return (robot_socket is not None and time.time() < awake_until and not watcher.active and not focus.active
+            and not first_hello.armed and not first_hello.delivering
+            and not (dancer is not None and dancer.dancing))
+
+
 async def voice_loop() -> None:
     """Turns what the ears hear into conversations. A bug in one turn must
     not kill the loop (then nothing you say would get through), so each turn
@@ -2134,6 +2228,14 @@ async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
         await converse(f"({config.HUMAN_NAME} asked you to stop watching for {event}, so you have stopped. Say so in "
                        "one short line, in character. Use no abilities.)", interruptible=False)
         return
+    if any(p in norm for p in config.FACE_TALKER_ON_PHRASES) and not any(p in norm for p in config.TRACK_OFF_PHRASES):
+        if woke:
+            await wake_up()
+        await set_face_talker(True)
+        look_for_talker(True)
+        await send_to_robot({"type": "emotion", "name": "happy"})
+        await say(lines["track_on"])
+        return
     if any(p in norm for p in config.TRACK_ON_PHRASES) and not any(p in norm for p in config.TRACK_OFF_PHRASES):
         if woke:
             await wake_up()
@@ -2143,6 +2245,8 @@ async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
         await say(lines["track_on"])
         return
     if any(p in norm for p in config.TRACK_OFF_PHRASES):
+        if config.FACE_TALKER:
+            await set_face_talker(False)
         await set_tracking(False)
         print(f"{config.ROBOT_NAME} [neutral]: {lines['track_off']}")
         await send_to_robot({"type": "emotion", "name": "neutral"})
@@ -2165,10 +2269,13 @@ async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
         # watching something: "hey Rocky, tell me when this pot boils" mustn't lift his eyes off the pot.
         await wake_up()
         await send_to_robot({"type": "emotion", "name": "surprised"})
-        if (tracker is None or not tracker.tracking) and not head_held and not watcher.active:
+        if not look_for_talker(True, question) and (tracker is None or not tracker.tracking) and not head_held \
+                and not watcher.active:
             await send_to_robot({"type": "tilt", "deg": 0})
             if tracker is not None:
                 tracker.note_pose(tilt=0)
+    else:
+        look_for_talker(False, question)
     if woke and not question:
         # Just "hey Rocky" — wait for the actual question. Without a word: he can't hear while he talks, so a spoken
         # "Question?" here swallowed the start of yours. His wide-open eyes and raised head say he's listening.
@@ -2214,7 +2321,7 @@ async def main() -> None:
           f"dashboard on :8766 adds settings and a Start button)")
     if not os.environ.get("ROBOT_TOKEN"):
         print("WARNING: ROBOT_TOKEN is not set in server/.env — the robot will be refused")
-    global tracker, brain, main_loop, perception, body, dancer
+    global tracker, brain, main_loop, perception, body, dancer, finder
     apply_settings(settings.load())
     loop = asyncio.get_running_loop()
     main_loop = loop
@@ -2230,6 +2337,15 @@ async def main() -> None:
         extra_prompt=first_hello.persona)
     tracker = Tracker(eyes, lambda p, t, on: loop.call_soon_threadsafe(head_moves.put_nowait, (p, t, on)))
     body = Body(send_to_robot, tracker)
+    tracker.free = lambda: (robot_socket is not None and not body.moving() and not body.talking and not thinking
+                            and not finder.active and not (ears is not None and ears.hearing))   # (the servos hum)
+    tracker.bodies = bodies.bodies.people
+    finder = Finder(tracker, send_to_robot)
+    finder.hold = body.hold
+    finder.allowed = _may_look_round
+    finder.knows = lambda: people.recognizer.ready and bool(people.recognizer.gallery.names)
+    finder.hot = lambda: camera_pace.hot
+    finder.started = lambda: send_camera_rate(only_if_changed=True)
     dancer = Dancer(send_to_robot, tracker)
     dancer.ready = lambda: not thinking and not speaking_now()
     dancer.before = _before_dancing

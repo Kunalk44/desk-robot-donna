@@ -371,11 +371,12 @@ TRACK_ON_PHRASES = ["track me", "follow me", "watch me", "keep your eyes on me",
 TRACK_OFF_PHRASES = ["stop tracking", "stop following", "stop watching", "stop looking at me"]
 # What he says when tracking starts/stops: personality.py, LINES.
 # Camera field of view in HEAD degrees (how far the head turns to move something edge to edge), along the sensor's
-# long and short sides; the tracker swaps them itself when CAMERA_ROTATE turns the picture 90 degrees. Measured on
-# the V2 head by moving the head and matching the room between frames (the lens is much wider than its data sheet's
-# 62 / 48).
-TRACK_HFOV = 104.0
-TRACK_VFOV = 92.0
+# long and short sides; the brain swaps them itself when CAMERA_ROTATE turns the picture 90 degrees. Measured on this
+# robot on 2026-12-30 by turning the head and matching the room between pictures: 5.8 to 6.6 pixels a degree at the
+# middle of a 480 pixel wide picture. (The template's 104 / 92 is another lens: with it, every turn onto a face went
+# half as far again as it should.) neck.py measures it.
+TRACK_HFOV = 86.0
+TRACK_VFOV = 70.0
 # The V2 head holds the camera on its side, so the brain turns every frame upright as it arrives (before the
 # live view, face tracking and Rocky's own look at the camera use it). Degrees clockwise: 0, 90, 180 or 270.
 # The live view's Rotate button changes it until restart.
@@ -384,8 +385,11 @@ CAMERA_ROTATE = 270
 # a true view moves it left). Mirroring it back keeps Rocky's left and right true, for face tracking and for what
 # he says he sees. To check a new head: `pan 15` must shift the room LEFT in the picture, `tilt 15` DOWN.
 CAMERA_MIRROR = True
-TRACK_GAIN = 0.5           # fraction of the way to the face the head is sent per frame (lower = calmer)
-TRACK_DEADBAND = 0.05      # ignore errors smaller than this fraction of half-frame (~3 deg with the wide lens)
+TRACK_START = 9.0          # a face this many degrees off the middle is close enough: the head only turns beyond it.
+                           # Must be more than TRACK_PAN_PLAY is wrong by, or the head hunts from side to side.
+TRACK_PAN_PLAY = 8.0       # deg the pan gear turns before the head follows, after a change of direction. Kept below the
+                           # ~15 measured on 2026-12-30, so tightening the neck doesn't upset it (0 to 16 all work).
+                           # brain/neck.py measures it
 TRACK_PAN_SIGN = 1         # flip to -1 if the head turns AWAY from you
 TRACK_TILT_SIGN = 1        # flip to -1 if it nods the wrong way
 # The head's range, used everywhere the brain moves it (tracking, `look`, the dashboard's sliders, what the model
@@ -396,13 +400,21 @@ TRACK_TILT_MAX = 85.0
 TRACK_LOST_SECONDS = 4.0   # no face this long → he stops following and the head stays where it is
 # Face tracking's own tilt range, inside the head's +-85: plenty to follow a face without nodding right down.
 TRACK_FOLLOW_TILT = (-30.0, 60.0)
-# A frame shows where the head was a moment ago (exposure, JPEG, WiFi), and the head is still moving to where it
-# was last sent. The tracker keeps a copy of the firmware's motion (speed + acceleration limits, firmware config.h)
-# to know where the head pointed when each frame was taken, so it aims at where the face really is instead of
-# piling fresh moves on top of ones the camera hasn't seen yet (that overshoots and oscillates).
-TRACK_LATENCY_S = 0.3      # camera → brain delay plus servo lag, seconds (measured 0.18-0.38)
+# A frame shows where the head was a moment ago (exposure, JPEG, WiFi). The tracker keeps a copy of the firmware's
+# motion (speed + acceleration limits, firmware config.h), and only believes frames that arrive at least this long
+# after the head came to rest.
+TRACK_LATENCY_S = 0.4      # camera -> brain delay plus servo lag, seconds (measured 0.18-0.38)
 TRACK_PAN_SPEED, TRACK_PAN_ACCEL = 150.0, 450.0     # = PAN_MAX_SPEED, PAN_ACCEL
 TRACK_TILT_SPEED, TRACK_TILT_ACCEL = 160.0, 600.0   # = TILT_MAX_SPEED, TILT_ACCEL
+NECK_REST_S = 600.0        # the camera says a turn didn't happen: no following or looking round for this long
+
+# Facing whoever talks to him (finder.py): spoken to and no one he knows in view, he looks round until he finds them,
+# then stays on them. Off until switched on: Settings > Vision, or "look at us when we talk".
+FACE_TALKER = False
+FACE_TALKER_ON_PHRASES = ["look at me when i talk", "look at us when we talk", "look at whoever"]
+FIND_MAX_S = 15.0          # the longest he looks round, once per time he's spoken to
+FIND_AGAIN_S = 20.0        # found no one: not again for this long, unless you say his name
+FIND_TILT = 15.0           # looks a little up: he sits on a desk, faces are above him
 
 # How many conversation turns to remember before forgetting the oldest.
 MAX_HISTORY_TURNS = 20
