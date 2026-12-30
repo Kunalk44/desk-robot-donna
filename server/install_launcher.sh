@@ -39,12 +39,23 @@ if ! launchctl print "gui/$(id -u)/$LABEL" >/dev/null 2>&1 && curl -s -o /dev/nu
 fi
 
 # Rocky's updates need a git that really runs. Apple's own refuses until the Xcode license is accepted, and a login
-# item doesn't look in Homebrew's folders unless told to.
+# item doesn't look in Homebrew's folders (or anywhere else, like Miniconda) unless told to. Looked for where the login
+# item has it now, then on this shell's PATH, then in the usual places; its folder goes on the login item's PATH.
 AGENT_PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+OLD_PATH="$("$PY" -c 'import plistlib, sys
+print(plistlib.load(open(sys.argv[1], "rb"))["EnvironmentVariables"]["PATH"])' "$PLIST" 2>/dev/null || true)"
 GIT_OK=0
-for g in /opt/homebrew/bin/git /usr/local/bin/git /usr/bin/git; do
-  if [ -x "$g" ] && "$g" --version >/dev/null 2>&1; then GIT_OK=1; break; fi
+OLD_IFS="$IFS"; IFS=:
+for d in ${OLD_PATH#"$AGENT_PATH"}:$PATH:$AGENT_PATH; do   # (a folder added earlier comes first)
+  case "$d" in /*) ;; *) continue ;; esac
+  if [ -x "$d/git" ] && "$d/git" --version >/dev/null 2>&1; then
+    GIT_OK=1
+    case ":$AGENT_PATH:" in *":$d:"*) ;; *) AGENT_PATH="$AGENT_PATH:$d" ;; esac
+    break
+  fi
 done
+IFS="$OLD_IFS"
+AGENT_PATH="$(printf '%s' "$AGENT_PATH" | sed 's/&/\&amp;/g; s/</\&lt;/g')"   # it goes into XML
 if [ "$GIT_OK" = 0 ]; then
   echo "Note: no working git on this Mac, so voice updates won't work (everything else will)."
   echo "Install one with 'brew install git', or accept Apple's license with 'sudo xcodebuild -license'."

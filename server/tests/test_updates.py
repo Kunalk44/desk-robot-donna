@@ -4,6 +4,7 @@ repositories in a temporary folder, with a small stand-in for the brain."""
 import asyncio
 import json
 import os
+import plistlib
 import subprocess
 import sys
 import tempfile
@@ -96,6 +97,10 @@ class ConversationTests(unittest.TestCase):
                                     (main, "send_to_robot", nothing), (updates, "launcher", launcher),
                                     (main, "current_settings", settings), (main, "update_offer", updates.Offer()),
                                     (people, "roster", lambda: roster), (main, "awake_until", 0.0),
+                                    # nothing left over from other tests: a game still on makes "restart" mean the game
+                                    (main, "game", main.pictionary.Game()), (main, "focus", main.focus_mode.Focus()),
+                                    (main, "watcher", main.watch_mode.Watcher()), (main, "_called_at", 0.0),
+                                    (main, "first_hello", main.FirstHello("")),
                                     (people.recognizer, "here", lambda: self.here)):
             p = mock.patch.object(target, name, value)
             p.start()
@@ -204,6 +209,47 @@ class FakeBrain:
         if not self.running():
             return None
         return {**GOOD, "robot_mic_ago": None} if self.kind == "deaf" else dict(GOOD)
+
+
+@unittest.skipIf(os.name == "nt", "a shell script")
+class InstallerTests(unittest.TestCase):
+    """install_launcher.sh, with stand-ins for the Mac's own commands."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        self.home, self.stubs, server = self.dir / "home", self.dir / "stubs", self.dir / "server"
+        (server / ".venv/bin").mkdir(parents=True)
+        self.home.mkdir()
+        (server / ".venv/bin/python").symlink_to(sys.executable)
+        self.script = server / "install_launcher.sh"
+        self.script.write_text((Path(updater.__file__).parent / "install_launcher.sh").read_text())
+        for name, body in (("uname", "echo Darwin"), ("launchctl", "exit 0"), ("curl", "exit 0")):
+            self.command(self.stubs, name, body)
+        self.plist = self.home / "Library/LaunchAgents/com.desk-robot.launcher.plist"
+
+    def command(self, folder, name, body):
+        folder.mkdir(exist_ok=True)
+        (folder / name).write_text(f"#!/bin/sh\n{body}\n")
+        (folder / name).chmod(0o755)
+        return folder
+
+    def run_it(self, *extra_path):
+        out = subprocess.run(["sh", str(self.script), "--start-brain"], capture_output=True, text=True, check=True,
+                             env={"HOME": str(self.home), "PATH": ":".join([str(self.stubs), *map(str, extra_path),
+                                                                              "/usr/bin", "/bin"])}).stdout
+        return out, plistlib.loads(self.plist.read_bytes())["EnvironmentVariables"]["PATH"].split(":")
+
+    def test_the_git_of_your_shell_is_kept_when_run_again_without_it(self):
+        refuses = self.command(self.dir / "apple", "git", "exit 69")
+        works = self.command(self.dir / "mini & conda", "git", "echo git version 2")
+        _, path = self.run_it(refuses, works)
+        self.assertIn(str(works), path)
+        self.assertNotIn(str(refuses), path)
+        _, path = self.run_it()                 # from another shell: it's still in the login item
+        self.assertIn(str(works), path)
+        self.assertEqual(path.count(str(works)), 1)
 
 
 class UpdateTests(unittest.TestCase):
@@ -383,12 +429,15 @@ class UpdateTests(unittest.TestCase):
 
     def test_a_git_that_is_there_but_refuses_is_passed_over(self):
         refuses = self.fake_git("apple-git", "echo 'You have not agreed to the Xcode license' >&2; exit 69\n")
-        real = updater.shutil.which("git")
-        with mock.patch.object(updater, "_git", ""), mock.patch.object(updater.shutil, "which", lambda n: refuses):
-            with mock.patch.object(updater, "GITS", (real,)):
-                self.assertEqual(updater.find_git(), real)
-        with mock.patch.object(updater, "_git", ""), mock.patch.object(updater.shutil, "which", lambda n: refuses):
-            with mock.patch.object(updater, "GITS", ()):
+        bad, good = self.live.parent / "bad", self.live.parent / "good"
+        for folder, target in ((bad, refuses), (good, updater.shutil.which("git"))):
+            folder.mkdir()
+            (folder / "git").symlink_to(target)
+        with mock.patch.object(updater, "_git", ""), mock.patch.object(updater, "GITS", ()):
+            with mock.patch.dict(os.environ, {"PATH": f"{bad}:{good}"}):    # further along the PATH counts too
+                self.assertEqual(updater.find_git(), str(good / "git"))
+        with mock.patch.object(updater, "_git", ""), mock.patch.object(updater, "GITS", ()):
+            with mock.patch.dict(os.environ, {"PATH": str(bad)}):
                 found = self.up.check()
         self.assertEqual(found["result"], "broken")
         self.assertIn("Xcode license", found["why"])
