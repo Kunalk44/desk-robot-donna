@@ -193,7 +193,7 @@ class BodyTests(unittest.TestCase):
             await asyncio.sleep(0.3)
             n = len(robot.sent)
             b.feel("sad")
-            await asyncio.sleep(0.5)
+            await asyncio.sleep(1.5)        # (a small move already under way ends first: up to 1.1 s)
             later = robot.sent[n:]
             b.quiet()
             await asyncio.sleep(0.2)
