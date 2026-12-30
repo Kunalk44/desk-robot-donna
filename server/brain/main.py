@@ -1124,6 +1124,12 @@ class SpeechTrack:
             with self.lock:
                 self.levels.extend(rms.tolist())
 
+    def quiet_end(self) -> float:
+        """Seconds of quiet at the end of what has been voiced."""
+        with self.lock:
+            loud = next((i for i, x in enumerate(reversed(self.levels)) if x > 0.005), len(self.levels))
+        return loud * self.STEP / self.RATE
+
     def end(self) -> None:
         with self.lock:
             if self.lines and self.lines[-1][2] is None:
@@ -1243,6 +1249,7 @@ class SpokenReply:
             while (sentence := self.sentences.get()) is not None:
                 if self.cancel.is_set():
                     continue
+                self._pause()
                 self.track.begin(mouth.without_cues(sentence))
                 for chunk in mouth.stream(sentence, self.leveler):
                     if self.cancel.is_set():
@@ -1258,6 +1265,17 @@ class SpokenReply:
             print(f"(voice error: {e})")
         finally:
             self.audio.put(None)
+
+    def _pause(self) -> None:
+        """Between two sentences: enough quiet to hear whether someone wants to come in (interrupt.py), counting the
+        quiet his last one ended with."""
+        if not self.pcm or not self.interruptible or not can_be_interrupted() or speaker_out != "robot":
+            return
+        quiet = self.track.quiet_end()
+        if n := int(max(0.0, config.INTERRUPT_PAUSE_S - quiet) * 16000) * 2:
+            self.pcm.append(bytes(n))
+            self.track.voiced(bytes(n))
+            self.audio.put(bytes(n))
 
     async def _next(self) -> bytes | None:
         return await self.loop.run_in_executor(None, self.audio.get)
@@ -1316,7 +1334,7 @@ class SpokenReply:
         self.audio.put(None)
 
     async def stop_talking(self, words: np.ndarray) -> None:
-        """Someone is talking over him: quiet at once, and `words` (what they've said so far) go to the ears."""
+        """Someone is talking over him, or held up a hand: quiet at once, and `words` (what they've said so far) go to the ears."""
         global awake_until, _called_at, _stopped_him_at
         if self.stopped:
             return
@@ -1940,8 +1958,15 @@ async def update_result(result: str, says: list) -> None:
 
 
 async def gesture_seen(name: str) -> None:
-    """A wave from perception, while he's asleep, wakes him (the only gesture that does anything)."""
+    """From perception: a wave, while he's asleep, wakes him; an open hand held up at him while he talks stops him,
+    which works however loud he is."""
     global awake_until
+    if name == "stop":
+        reply = talking_reply
+        if config.GESTURE_REACTIONS and reply is not None and reply.interruptible and not reply.stopped:
+            print(f"(saw a hand held up — {config.ROBOT_NAME} stops)")
+            await reply.stop_talking(np.zeros(0, dtype=np.float32))
+        return
     if (not config.GESTURE_REACTIONS or name != "wave" or robot_socket is None or thinking or speaking_now()
             or focus.active   # a focus session: he only speaks up about the phone
             or first_hello.armed or first_hello.delivering):   # (waving at him mustn't get a plain "Question?" first)
@@ -2852,7 +2877,9 @@ async def main() -> None:
     eyes.has_annotator = True
     perception = Perception(eyes, lambda name: asyncio.run_coroutine_threadsafe(gesture_seen(name), loop))
     perception.awake = lambda: time.time() < awake_until
-    perception.paused = lambda: ((ears is not None and ears.transcribing) or body.moving()   # (moving: blur, fake waves)
+    perception.talking = lambda: talking_reply is not None and talking_reply.interruptible
+    perception.paused = lambda: ((ears is not None and ears.transcribing)
+                                 or (body.moving() and not perception.talking())   # (moving: blur, fake waves)
                                  or time.time() < roam_moving_until or dancer.dancing)
     perception.enabled = config.PERCEPTION
     tracker.perception = perception   # its boxes go on the live view

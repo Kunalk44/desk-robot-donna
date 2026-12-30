@@ -74,6 +74,21 @@ class ListenerTests(unittest.TestCase):
         self.assertIsNone(listen(*conversation(tv=0.015), tv=0.015)[0])
         self.assertIsNotNone(listen(*conversation(over_at=4, tv=0.015), tv=0.015)[0])
 
+    def test_between_his_sentences_a_quiet_voice_is_enough(self):
+        """His voice too loud and distorted to take away (as on the real robot), and half a second of quiet."""
+        voice, _ = conversation()
+        voice[4 * SR:int(4.5 * SR)] = 0
+        echo = np.tanh(np.convolve(voice / 32768.0, HEAD)[:len(voice)] * 3)
+        echo *= 0.57 / np.sqrt(np.mean(echo ** 2))
+        mic = np.concatenate([np.zeros(1700), echo]) + RNG.standard_normal(len(voice) + 1700) * 0.0005
+        to16 = lambda x: (np.clip(x / config.MIC_GAIN, -1, 1) * 32767).astype(np.int16)
+        self.assertIsNone(listen(voice, to16(mic))[0])
+        them = mic.copy()
+        them[int(2.5 * SR):5 * SR] += babble(2.5, 9)[:int(2.5 * SR)] * 0.05
+        at, heard = listen(voice, to16(them))
+        self.assertTrue(at and 4 < at < 4.8, at)
+        self.assertLess(interrupt.rms(heard.words()), 0.1)       # theirs, not his
+
     def test_his_voice_running_dry_for_a_moment(self):
         voice, mic = conversation()
         cut = 3 * SR
@@ -125,6 +140,29 @@ class StoppingTests(unittest.TestCase):
             self.assertGreater(main.awake_until, time.time())
         self.assertEqual(len(got), 1)
         self.assertLess(robot.audio, 100 * 3200 / 2)
+
+    def test_a_hand_held_up_stops_him(self):
+        for may, stopped in ((True, 1), (False, 0)):
+            reply = SimpleNamespace(interruptible=may, stopped=False, stop_talking=mock.AsyncMock())
+            with mock.patch.object(main, "talking_reply", reply), mock.patch("builtins.print"):
+                asyncio.run(main.gesture_seen("stop"))
+            self.assertEqual(reply.stop_talking.await_count, stopped)
+
+    def test_quiet_between_his_sentences(self):
+        def pause(tail):
+            reply = main.SpokenReply(mock.Mock(), main.Timeline(time.time()))
+            reply.interruptible = True
+            sound = np.full(16000, 3000, np.int16).tobytes() + bytes(int(tail * 32000))
+            reply.pcm.append(sound)
+            reply.track.voiced(sound)
+            reply._pause()
+            return sum(map(len, reply.pcm[1:])) / 32000
+        with mock.patch.object(main, "can_be_interrupted", return_value=True), \
+                mock.patch.object(main, "speaker_out", "robot"):
+            self.assertAlmostEqual(pause(0), 0.5, places=1)
+            self.assertAlmostEqual(pause(0.32), 0.18, places=1)      # his voice left some already
+            self.assertEqual(pause(0.8), 0)
+        self.assertEqual(pause(0), 0)                                 # nobody can interrupt him: no pauses
 
     def test_only_asking_him_to_stop(self):
         for text, just in (("stop", True), ("okay rocky stop", True), ("that's enough", True), ("no wait", True),

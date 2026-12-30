@@ -247,6 +247,9 @@ NAME_IN_NOISE = True
 # `python -m brain.interrupt` shows how well his own voice could be taken out of what he hears) or "on".
 INTERRUPT = os.environ.get("INTERRUPT", "off").strip().lower()
 INTERRUPT_S = 0.35            # talk over him this long stops him
+INTERRUPT_PAUSE_S = 0.5       # he leaves this much quiet between his sentences: his own voice hides yours otherwise ...
+INTERRUPT_PAUSE_TALK_S = 0.22 # ... and this much talk in such a quiet moment stops him,
+INTERRUPT_PAUSE_MIN = 0.006   # at least this loud (and INTERRUPT_OVER_ROOM)
 INTERRUPT_OVER_SELF = 2.5     # it has to be this many times as loud as what's usually left of his own voice,
 INTERRUPT_OVER_ROOM = 2.2     # ...as the TV or music was before he began,
 INTERRUPT_MIN = 0.012         # ...and at least this loud (the ears' levels, as in the log)
@@ -295,7 +298,7 @@ SEND_CAMERA_TO_BRAIN = True  # let Rocky see the camera at all (False = no pictu
 #                          stream frame: a sharp one makes every answer ~0.4 s slower
 #   PERCEPTION             watch the stream with two small local models (brain/perception.py): faces (a short
 #                          note next to the picture with questions about seeing) and hands (for a wave)
-#   GESTURE_REACTIONS      a wave wakes him (objects and what you hold come from the picture, read by the model)
+#   GESTURE_REACTIONS      a wave wakes him, an open hand held up while he talks stops him (objects and what you hold come from the picture, read by the model)
 VISION_EVERY_QUESTION = False
 SNAPSHOT_SIZE = "xga"
 PERCEPTION = True
