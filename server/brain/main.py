@@ -1810,7 +1810,8 @@ async def converse(question: str, ended_at: float | None = None, heard_at: float
         print(f"  (who: {speaker.name or 'not sure'}, {speaker.confidence:.0%}"
               f"{f', maybe {speaker.maybe}' if speaker.maybe else ''}; {speaker.how or 'nothing to go by'})")
         who.asker.learn(turn, speaker)
-    memory.context.speaker = sure_speaker(spoken_at)   # whose memories he may use in this reply
+    asked_by = sure_speaker(spoken_at)      # a name only when he's sure, else None (typed: always None)
+    memory.context.speaker = asked_by       # whose memories he may use in this reply
     memory.context.in_view = [n for n in people.recognizer.here() if not people.recognizer.hides(n)]
     notes = " ".join(n for n in (faces_note, voice_note, personality.language_note(question), notes) if n)
     if notes:
@@ -1836,7 +1837,7 @@ async def converse(question: str, ended_at: float | None = None, heard_at: float
         return False
     if reply.text:
         eyes.last_said = reply.text
-        memory.notebook.heard(speaker, question, reply.text)   # in RAM until the conversation is summarized
+        memory.notebook.heard(asked_by, question, reply.text)   # in RAM until the conversation is summarized
         if config.DEBUG_TTS_CHECK and reply.pcm:
             loop.run_in_executor(None, check_tts, reply.text, b"".join(reply.pcm))
     awake_until = max(awake_until, time.time() + config.AWAKE_SECONDS)   # a drawing may keep him up longer
