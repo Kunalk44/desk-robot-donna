@@ -151,9 +151,9 @@ def _relation_file(name: str) -> str:
 
 # ── Models ──────────────────────────────────────────────────────────────────
 
-def ensure_model() -> Path:
-    """Download SFace (once, ~37 MB), checking its SHA-256."""
-    name, url, sha = SFACE
+def ensure_model(model: tuple[str, str, str] = SFACE) -> Path:
+    """Download a model (SFace, or bodies.py's; once, ~37 MB), checking its SHA-256."""
+    name, url, sha = model
     path = MODELS / name
     if path.exists():
         return path

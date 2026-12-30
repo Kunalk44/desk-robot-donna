@@ -366,6 +366,7 @@ away from the computer.
 | "Rocky, let's play Pictionary" | He draws something secret (picked at random from about 150 easy things) and you say what you think it is. One guess per drawing: he tells you right or wrong (and what it was), then draws the next. You can ask for a hint or say "I give up". "I don't want to play anymore" ends it with your score. The drawing stays up to 60 seconds while you guess, and he answers guesses without his name. He doesn't know what he drew until you guess or give up (the game checks your guess), so chatting mid-game can't give it away. Needs firmware 0.4.4. |
 | "what do you see?" | He describes the current camera frame, and only what is actually in it. |
 | "track me" / "stop tracking" | His head follows your face, or stops. |
+| "look at us when we talk" / "stop looking at me" | Spoken to with no one he knows in view, he looks round until he finds a face he recognizes, and stays on it; or stops doing that. Off at first; also in Settings > Vision. |
 | "Rocky, sleep" / "goodnight" | He says goodnight and stops listening until you say his name. His screen shows the sleep face for a few seconds, then the clock. |
 | "Rocky, help me focus for 25 minutes" | A [focus session](#focus-mode): he answers nothing until it ends, and only speaks up when you pick up your phone. "Hey Rocky, stop focus" ends it early. |
 | "Rocky, tell me when the cat comes back" | He [watches](#tell-me-when) where his head points and tells you when it happens, reminding you if you don't answer. "Rocky, stop watching" stops it. Needs the OpenAI key. |
@@ -848,7 +849,10 @@ what Rocky is told he can do. A different screen driver goes near the top of
   model, streams the reply sentence by sentence, and gives the model two
   tools: `look` (move the head, take a picture) and `track_face`.
   `mouth.py` turns text into audio with Fish Audio and levels it for the
-  small speaker. `tracker.py` follows faces with OpenCV. `perception.py`
+  small speaker. `tracker.py` follows faces with OpenCV, `finder.py` looks round
+  for whoever is talking, `bodies.py` works out where someone's head is from
+  the part of them in view, and `neck.py` checks from the pictures that the
+  head really turned. `perception.py`
   notices faces and a wave. `focus.py` runs focus sessions, asking OpenAI's
   Decisions API about the camera frame through `decisions.py`, and `watch.py`
   watches for whatever you asked ("tell me when") the same way. `drawing.py`
@@ -984,6 +988,10 @@ photos help.
 
 - Face detection is [YuNet](https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet)
   (`server/models/`), Apache 2.0, by Shiqi Yu and the OpenCV Zoo
+  contributors.
+- Finding people whose face is out of view is
+  [YOLOX-S](https://github.com/opencv/opencv_zoo/tree/main/models/object_detection_yolox)
+  (about 36 MB, downloaded once), Apache 2.0, by Megvii and the OpenCV Zoo
   contributors.
 - Speech detection is [Silero VAD](https://github.com/snakers4/silero-vad)
   (MIT) and end-of-turn detection is
