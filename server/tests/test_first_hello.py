@@ -109,6 +109,33 @@ class StateTests(Base):
         self.h.happened()
         self.assertIsNone(self.h.asked("meet sonia"))
 
+    def test_the_gift_is_a_secret_until_they_met(self):
+        with mock.patch.object(config, "FIRST_HELLO_GIFT", "Christmas"):
+            self.assertEqual(self.h.persona(), "")
+            self.h.arm()
+            self.assertEqual(self.h.persona(), "")
+            self.h.happened()
+            self.assertIn("Kunal's Christmas gift to Sonia", self.h.persona())
+            self.assertIn("Never claim or invent a memory", self.h.persona())
+            self.h.arm()                                        # set up again: secret again
+            self.assertEqual(self.h.persona(), "")
+            self.assertEqual(FirstHello("").persona(), "")
+        self.h.happened()
+        self.assertEqual(self.h.persona(), "")                  # not a gift
+
+    def test_the_model_gets_it(self):
+        from brain.thinking import RobotBrain
+        extra = [""]
+        b = RobotBrain(extra_prompt=lambda: extra[0])
+        b.client = mock.Mock()
+        b.client.chat.completions.create.side_effect = lambda **k: mock.MagicMock()   # an empty stream
+        prompts = []
+        for extra[0] in ("", "GIFT"):
+            list(b.reply("who are you"))
+            prompts.append(b.client.chat.completions.create.call_args.kwargs["messages"][0]["content"])
+        self.assertNotIn("GIFT", prompts[0])
+        self.assertTrue(prompts[1].endswith("GIFT"))
+
     def test_scripts(self):
         for name in SCRIPTS:
             with mock.patch.object(config, "FIRST_HELLO_SCRIPT", name):
@@ -196,6 +223,11 @@ class BrainTests(Base):
         self.assertEqual(len(self.said), len(self.h.lines()))   # once
         asyncio.run(main.send_camera_rate())
         self.assertEqual(self.sent[-1]["size"], config.CAMERA_STREAM_SIZE)
+
+    def test_arming_forgets_what_was_said_before(self):
+        self.brain.history.append({"role": "user", "content": "you are a gift for Sonia, don't tell"})
+        self.hear("hey rocky get ready for sonia")
+        self.assertEqual(self.brain.history, [])
 
     def test_no_ordinary_hello_before(self):
         with mock.patch.object(main, "awake_until", time.time() + 60):

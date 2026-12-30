@@ -1391,6 +1391,13 @@ async def first_hello_loop() -> None:
             print(f"(first hello: {e})")
 
 
+def first_hello_arm() -> None:
+    """Start watching for them, with a clear head: nothing said to him before (the surprise!) can slip out after."""
+    first_hello.arm()
+    if brain is not None and not thinking:
+        brain.history.clear()
+
+
 async def first_hello_asked(what: str) -> None:
     """What you said about it after "hey Rocky" (first_hello.asked)."""
     global awake_until
@@ -1401,7 +1408,7 @@ async def first_hello_asked(what: str) -> None:
         await say_first_hello(practice=True)
         return
     if what == "arm":
-        first_hello.arm()
+        first_hello_arm()
         print(f"(first hello: watching for {first_hello.name} for {config.FIRST_HELLO_MINUTES} minutes)")
     else:
         first_hello.disarm()
@@ -1746,7 +1753,7 @@ async def _console_command(action: str, payload: dict) -> dict:
         if do == "arm":
             if robot_socket is None:
                 raise ValueError("the robot isn't connected")
-            first_hello.arm()
+            first_hello_arm()
             awake_until = 0.0
             await fall_asleep()
         elif do == "cancel":
@@ -2055,7 +2062,8 @@ async def main() -> None:
         # Pictionary: he never names the drawing up now, and says nothing before checking a guess (he'd guess the
         # result, or the answer)
         unsayable=lambda sentence: game.playing and pictionary.names(game.secret, sentence),
-        wordless=lambda: {"pictionary"} if game.playing else set())
+        wordless=lambda: {"pictionary"} if game.playing else set(),
+        extra_prompt=first_hello.persona)
     tracker = Tracker(eyes, lambda p, t, on: loop.call_soon_threadsafe(head_moves.put_nowait, (p, t, on)))
     body = Body(send_to_robot, tracker)
     dancer = Dancer(send_to_robot, tracker)

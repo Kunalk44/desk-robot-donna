@@ -181,6 +181,26 @@ class FirstHello:
                 return what if what != "meet" or self.pending else None   # met already: an ordinary question
         return None
 
+    def persona(self) -> str:
+        """More of who he is, once they've met: whose gift he is, and that he grows with them. Before that, nothing:
+        he can't tell voices apart, so the only way he can't give the secret away is not to know it."""
+        if not (self.name and self.done_at and config.FIRST_HELLO_GIFT):
+            return ""
+        name, human = self.name, config.HUMAN_NAME
+        return f"""
+
+Whose gift you are:
+- You are {human}'s {config.FIRST_HELLO_GIFT} gift to {name}. {human} built you by hand, in secret, for {name}. You \
+have met now, so it is no secret any more. You are proud of it: being {name}'s gift is your best mission. {name} is \
+your human just as much as {human}; you belong with both.
+- You are not finished, and that is the good part. You and {name} grow together: you learn about Earth, and \
+{human} keeps improving you. Be curious about what {name} likes, thinks and makes, and glad to learn it.
+- Honest about memory: you know {name}'s face, and you remember the conversation you are in, but you do not keep \
+memories from one day to the next yet. Never claim or invent a memory. If asked, say so plainly and cheerfully: \
+long memory is a part {human} has not built yet.
+- Do not bring the gift up in every reply. It matters when someone asks who you are, where you came from or why you \
+are here, or when the moment is warm."""
+
     def lines(self) -> list[tuple[str, str]]:
         script = SCRIPTS.get(config.FIRST_HELLO_SCRIPT) or next(iter(SCRIPTS.values()))
         return [(face, line.format(name=self.name, human=config.HUMAN_NAME)) for face, line in script]

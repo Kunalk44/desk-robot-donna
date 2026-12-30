@@ -51,6 +51,8 @@ GREET_AFTER_S = 30 * 60
 # server/people/) one special greeting, once, when you say you're ready. FIRST_HELLO_SCRIPT picks the words.
 FIRST_HELLO = os.environ.get("FIRST_HELLO", "").strip()
 FIRST_HELLO_SCRIPT = os.environ.get("FIRST_HELLO_SCRIPT", "eyes").strip().lower()
+# He's a gift for them: what for ("Christmas"). He learns that only once the first hello has happened.
+FIRST_HELLO_GIFT = os.environ.get("FIRST_HELLO_GIFT", "").strip()
 FIRST_HELLO_MINUTES = 60    # how long he watches for them once you've said so
 FIRST_HELLO_FPS = 2         # pictures a second meanwhile: he's asleep, so he stays cool
 FIRST_HELLO_SIZE = "vga"    # bigger pictures than the everyday stream: he knows a face from about twice as far
