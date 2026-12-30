@@ -988,6 +988,7 @@ photos help.
 
 - Face detection is [YuNet](https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet)
   (`server/models/`), Apache 2.0, by Shiqi Yu and the OpenCV Zoo
+  contributors.
 - Finding people whose face is out of view is
   [YOLOX-S](https://github.com/opencv/opencv_zoo/tree/main/models/object_detection_yolox)
   (about 36 MB, downloaded once), Apache 2.0, by Megvii and the OpenCV Zoo
