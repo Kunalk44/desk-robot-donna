@@ -1,5 +1,5 @@
 """Who is talking to him: one answer from the voice (voices.py), the faces in view (people.py), who spoke last and what
-people say about it themselves ("no, I'm Sonia"), with how sure he is.
+people say about it themselves ("no, I'm Sandra"), with how sure he is.
 
     speaker = asker.current()       # None, or: name, confidence, maybe, how, started_at
 
@@ -68,7 +68,7 @@ _SWAP = re.compile(rf"^(?:(?:no|nope|hey|wait|sorry|actually|rocky) )*(?:(?:i'?m
 
 def claimed(norm: str) -> tuple[str | None, str | None] | None:
     """(who they say they are, who they say they aren't) from a normalized sentence, or None. Only a whole sentence
-    about that counts, with a name he has: "I'm hungry" and "it's Sonia" (at the door) don't."""
+    about that counts, with a name he has: "I'm hungry" and "it's Sandra" (at the door) don't."""
     if m := _SWAP.match(norm):
         is_, isnt = m[2], m[1]
     elif m := _IM.match(norm):
@@ -155,7 +155,7 @@ class Asker:
         name, denied = claim
         sound = turn.print if turn else None
         if sound is None and self._voice and now - self._voice[1] <= 60:
-            sound = self._voice[0]      # "I'm Sonia" is short: it's about what they said just before
+            sound = self._voice[0]      # "I'm Sandra" is short: it's about what they said just before
         if sound is None:
             took = None
         else:

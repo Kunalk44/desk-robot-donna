@@ -33,12 +33,12 @@ ROBOT_NAME = CHARACTER["name"] if CHARACTER else "Rocky"
 # HUMAN_NAME in server/.env; "friend" until you do. Read once at start: the character prompt is built from it.
 HUMAN_NAME = _settings.load()["rocky"]["human_name"] or os.environ.get("HUMAN_NAME", "friend")
 
-# Other people who live with you (comma-separated, e.g. "Sonia"), as HOUSEHOLD in server/.env. Rocky treats them as
+# Other people who live with you (comma-separated, e.g. "Sandra"), as HOUSEHOLD in server/.env. Rocky treats them as
 # crew he knows by name, not as guests. He asks when it matters who is talking and he can't tell.
-# Each name can say who they are in brackets: "Sonia (wife)".
+# Each name can say who they are in brackets: "Sandra (wife)".
 HOUSEHOLD_RAW = os.environ.get("HOUSEHOLD", "")
 HOUSEHOLD = [re.sub(r"\s*\(.*", "", n).strip() for n in re.split(r",(?![^()]*\))", HOUSEHOLD_RAW) if n.strip()]
-# Family who don't live with you, same way: "Ashwani (dad), Anjana (mom)". Rocky knows them by name (and, with
+# Family who don't live with you, same way: "Walter (dad), Nora (mom)". Rocky knows them by name (and, with
 # photos in server/people/, by face: brain/people.py).
 FAMILY_RAW = os.environ.get("FAMILY", "")
 
@@ -198,7 +198,7 @@ STT_REVISIONS = {"base.en": "3d3d5dee26484f91867d81cb899cfcf72b96be6c",
 STT_REVISION = STT_REVISIONS.get(STT_MODEL)
 STT_THREADS = 8          # CPU threads for transcription (0 = library default of 4)
 # Name hint for the speech model: the robot's name, and the people in your life (HUMAN_NAME, HOUSEHOLD, FAMILY), so
-# "Sonia" doesn't come out as "Sony" or "Ashwani" as "a swanny".
+# "Sandra" doesn't come out as "Saundra" or "Nora" as "an aura".
 _STT_NAMES = [n for n in dict.fromkeys(
     [HUMAN_NAME if HUMAN_NAME != "friend" else ""] + HOUSEHOLD
     + [re.sub(r"\s*\(.*", "", n).strip() for n in re.split(r",(?![^()]*\))", FAMILY_RAW)]) if n]

@@ -2843,7 +2843,7 @@ async def main() -> None:
     main_loop = loop
     if memory.ENABLED:
         memory.store.load()
-        memory.store.seed(people.roster(), first_meetings())   # Kunal, the household and family; who he has met
+        memory.store.seed(people.roster(), first_meetings())   # you, the household and family; who he has met
         print(f"long memory ({memory.MODE}): {len(memory.store.notes)} notes, {len(memory.store.summaries)} summaries")
     brain = RobotBrain(
         ABILITIES, quick=computer.QUICK | music.QUICK,

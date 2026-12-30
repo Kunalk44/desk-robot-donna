@@ -259,7 +259,7 @@ Open `server/.env` and fill in:
   [Change the model or provider](#change-the-model-or-provider).)
 - `HUMAN_NAME`: what Rocky should call you.
 - `HOUSEHOLD` and `FAMILY`: optional, the people in your life, e.g.
-  `HOUSEHOLD=Sonia (wife)` and `FAMILY=Ashwani (dad), Anjana (mom)`. See
+  `HOUSEHOLD=Sandra (wife)` and `FAMILY=Walter (dad), Nora (mom)`. See
   [Who's who](#whos-who-family-by-name-and-face).
 - `ROBOT_TOKEN`: any random string. The robot will need the same one. Make
   one with `python3 -c "import secrets; print(secrets.token_hex(16))"`.
@@ -938,9 +938,9 @@ people you live with, `FAMILY` for family who visit, each with who they are
 to you in brackets:
 
 ```
-HUMAN_NAME=Kunal
-HOUSEHOLD=Sonia (wife)
-FAMILY=Ashwani (dad), Anjana (mom), Rahul (big brother), Harsh (little brother)
+HUMAN_NAME=Alex
+HOUSEHOLD=Sandra (wife)
+FAMILY=Walter (dad), Nora (mom), Leo (uncle), Felix (cousin)
 ```
 
 To know them **by face** too, give him a few photos of each person, in a
@@ -948,7 +948,7 @@ folder named after them in `server/people/` (git-ignored, it never leaves
 your computer):
 
 ```
-server/people/Kunal/   server/people/Sonia/   server/people/Harsh/   ...
+server/people/Alex/   server/people/Sandra/   server/people/Felix/   ...
 ```
 
 Three to ten photos each is plenty: face clearly visible, different days and
@@ -956,10 +956,10 @@ light, only one face per photo if you can (he takes the biggest). Three ways
 to fill them:
 
 - **Drop photos in** the folders (phone photos are fine), or
-  `python -m brain.people add Harsh ~/Desktop/harsh*.jpg`.
+  `python -m brain.people add Felix ~/Desktop/felix*.jpg`.
 - **Ask him**: with the person in front of the camera, "Rocky, this is
-  Harsh, my little brother. Remember his face." He takes a few frames.
-- **From the Mac's webcam**: `python -m brain.people capture Harsh` takes five
+  Felix, my cousin. Remember his face." He takes a few frames.
+- **From the Mac's webcam**: `python -m brain.people capture Felix` takes five
   shots a second apart.
 
 From the `server` folder, check with `python -m brain.people list` (who has how many usable photos)
@@ -968,7 +968,7 @@ no robot needed) or `python -m brain.people test some-photo.jpg`. Restart the
 brain after adding photos by hand; ones he takes himself count at once.
 
 Then each question goes to the model with a note like "Faces your camera
-recognizes right now: Sonia, Kunal's wife", the Live tab shows names under
+recognizes right now: Sandra, Alex's wife", the Live tab shows names under
 the faces, and when someone he knows shows up after half an hour away, he
 says hello by name (only while awake and not busy). Recognition runs on this
 computer (OpenCV's YuNet and SFace models, about 37 MB downloaded once); only
@@ -981,9 +981,9 @@ photos help.
 He can also tell who is talking by their voice, once they've recorded it. Each
 person does their own, near him, in a quiet room (TV and music off):
 
-- **"Hey Rocky, learn my voice, I'm Sonia."** Then talk about anything for about
+- **"Hey Rocky, learn my voice, I'm Sandra."** Then talk about anything for about
   twenty seconds. He only listens; "stop" ends it with nothing kept.
-- **"Hey Rocky, forget my voice"** deletes it, or "forget Sonia's voice".
+- **"Hey Rocky, forget my voice"** deletes it, or "forget Sandra's voice".
 
 The name has to be one he knows (`HUMAN_NAME`, `HOUSEHOLD`, `FAMILY`, or a
 folder in `server/people/`). With long memory on, he learns a guest's voice or
@@ -998,9 +998,9 @@ the faces in view and who spoke a moment ago (`brain/who.py`). A clear voice
 decides, also when two of you are in front of him. A likely one needs that
 person's face, or that they spoke just before. Anything else counts as unknown.
 Under about a second of speech ("yes") he doesn't try. The log shows it per
-question: `(who: Sonia, 95%; voice, face)`.
+question: `(who: Sandra, 95%; voice, face)`.
 
-Wrong? Say **"No, I'm Sonia"** or "I'm not Kunal". He goes by that for that voice
+Wrong? Say **"No, I'm Sandra"** or "I'm not Alex". He goes by that for that voice
 for a quarter of an hour. One correction doesn't change what he knows about
 anyone's voice, except that he drops examples that sounded like the person who
 corrected him. Said on three separate occasions, he learns from it.
@@ -1021,7 +1021,7 @@ speakers, a simulated room and two people enrolled, he named the right one in
 99% of sentences, 82% with TV talk not far below their own loudness (the rest
 were "not sure"), and took a stranger for one of them in under 1%. That is not
 your room, your voices or this robot's microphone: the log shows each turn's
-score (`voice: Sonia, 0.71 like Sonia`), and `SURE` in `brain/voices.py` sets
+score (`voice: Sandra, 0.71 like Sandra`), and `SURE` in `brain/voices.py` sets
 how alike is enough.
 
 A voice is not a password: a recording, an imitation or a relative can pass.
