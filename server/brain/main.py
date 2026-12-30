@@ -45,8 +45,8 @@ import time
 
 import websockets
 
-from . import computer, config, decisions, drawing, faces, mouth, people, personality, pictionary, settings, updates, \
-    weather
+from . import computer, config, decisions, drawing, faces, mouth, music, people, personality, pictionary, settings, \
+    updates, weather
 from . import focus as focus_mode
 from . import watch as watch_mode
 from .body import Body
@@ -833,6 +833,7 @@ ABILITIES = {
     "weather": lambda args: (weather.look_up(args), None),
     # the computer abilities (computer.py) are plain functions: no event loop, nothing sent to the robot
     **{name: (lambda fn: lambda args: (fn(args), None))(fn) for name, fn in computer.ACTIONS.items()},
+    **{name: (lambda fn: lambda args: (fn(args), None))(fn) for name, fn in music.ABILITIES.items()},
 }
 
 
@@ -2179,8 +2180,8 @@ async def main() -> None:
     loop = asyncio.get_running_loop()
     main_loop = loop
     brain = RobotBrain(
-        ABILITIES, quick=computer.QUICK,
-        extra_tools=lambda: [weather.tool()] + computer.tools(computer.controller) + (
+        ABILITIES, quick=computer.QUICK | music.QUICK,
+        extra_tools=lambda: [weather.tool()] + music.tools() + music.beside(computer.tools(computer.controller)) + (
             [focus_mode.TOOL, watch_mode.TOOL] if decisions.available() else []) + (
             [people.TOOL] if people.recognizer.enabled else []),   # both need the Decisions API
         # Pictionary: he never names the drawing up now, and says nothing before checking a guess (he'd guess the
@@ -2208,6 +2209,7 @@ async def main() -> None:
     people.recognizer.on_look = first_hello.look if first_hello.name else None
     people.recognizer.hides = first_hello.hides
     people.recognizer.start()
+    music.controller.start()
     focus.frame = eyes.latest
     focus.busy = focus_busy
     focus.react = focus_react

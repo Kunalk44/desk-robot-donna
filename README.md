@@ -458,6 +458,20 @@ still asleep (listening only for "hey Rocky", sending no pictures), and at
 night he centres his head and shows the clock instead. Looks near level last
 longer, because that is where the tilt servo can rest quietly.
 
+### Music on your Sonos
+
+Set `SONOS_SPEAKER=auto` in `server/.env` (or a room's name from the Sonos
+app) and restart the server. Then "play some jazz", "pause", "next song", "a
+bit quieter" and "what's playing?" work on that speaker. He plays your **Sonos
+Favorites**: save a Spotify playlist, album or station there in the Sonos app
+and ask for it by name. There is no key to set up; the computer and the
+speaker have to be on the same WiFi. He never sets it louder than 60%.
+`python -m brain.music` in `server/` lists the speakers and favorites he sees.
+
+He can't look up any song by name: that takes a Spotify developer key, and
+[Spotify's developer policy](https://developer.spotify.com/policy) doesn't
+allow those for voice control.
+
 ### Let him use your computer
 
 Off until you switch it on in Settings > Computer ("Let Rocky use my
@@ -921,6 +935,8 @@ photos help.
   Open-Meteo for the weather at the location you set (rounded to about
   1 km); the dashboard's town search sends what you type to Open-Meteo.
   With a Spotify key, "play ..." sends the search words to Spotify.
+  With a Sonos set up, the names of your Sonos Favorites go to the language
+  model with each question, so he can pick one.
   **During a focus session or a "tell me when" watch**, a camera picture
   goes to OpenAI every 3 seconds, and only then. It is the same picture you see on the Live tab,
   with you in it. OpenAI's API data policy covers what it keeps and for how

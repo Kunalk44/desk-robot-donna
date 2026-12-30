@@ -1,0 +1,279 @@
+"""Music on your Sonos, when you ask him: "play some jazz", "pause", "a bit quieter", "what's playing?"
+
+He plays your Sonos Favorites by name: whatever you saved in the Sonos app, like a Spotify playlist. He talks to the
+speaker straight over your WiFi (the SoCo library) and the speaker fetches the music with the account it's already
+signed in to, so there is no key here and nothing to log in to.
+
+Why not any song by name: that needs a Spotify developer key, and Spotify's developer policy (III.3) doesn't allow
+those for voice control or assistants. Sonos's own "Hey Sonos" is the way to ask for any song.
+
+Off until SONOS_SPEAKER is set in server/.env: "auto" (the first speaker found) or a room's name from the Sonos app.
+Try it: python -m brain.music               (the speakers and favorites he can see; plays nothing)
+        python -m brain.music play jazz
+"""
+
+from __future__ import annotations
+
+import difflib
+import os
+import re
+import threading
+import time
+
+TIMEOUT_S = 4.0
+FIND_S = 3.0           # how long to listen for speakers
+KEEP_S = 10 * 60.0     # favorites are read again after this long
+MAX_NAMES = 60
+STEP = 6               # "louder" / "quieter", of 100
+MAX_VOLUME = 60        # the loudest he sets it, however it's asked: anyone (or a TV) can talk to him
+ACTIONS = ("play", "resume", "pause", "next", "previous", "louder", "quieter", "volume")
+# Computer abilities that would also play music (on this computer): not offered while he has the Sonos.
+INSTEAD_OF = {"play_music", "now_playing", "media"}
+QUICK = {"music"}      # done once it succeeds and he has said his line
+
+
+class NotDone(Exception):
+    """It didn't work; the message goes back to the model."""
+
+
+def _words(name: str) -> str:
+    return " ".join(re.findall(r"\w+", name.casefold()))
+
+
+def pick(asked: str, names: list[str]) -> str | None:
+    """The favorite they mean: the same name, else one with all their words, else the nearest spelling."""
+    want = _words(asked)
+    if not want:
+        return None
+    by = {_words(n): n for n in reversed(names)}
+    if want in by:
+        return by[want]
+    small = {"some", "the", "a", "my", "music", "playlist", "please"}
+    said = [w for w in want.split() if w not in small]
+    if said:
+        for key, name in reversed(by.items()):
+            if set(said) <= set(key.split()):
+                return name
+    near = difflib.get_close_matches(want, list(by), n=1, cutoff=0.75)
+    return by[near[0]] if near else None
+
+
+class Sonos:
+    def __init__(self, discover=None) -> None:
+        self._discover = discover or _discover      # () -> speakers. Tests swap it.
+        self.lock = threading.RLock()
+        self._speaker = None
+        self._favorites: dict[str, object] = {}
+        self._read_at = 0.0
+
+    @staticmethod
+    def wanted() -> str:
+        name = os.environ.get("SONOS_SPEAKER", "").strip()
+        return "" if name.casefold() == "off" else name
+
+    def names(self) -> list[str]:
+        return list(self._favorites)
+
+    def start(self) -> None:
+        """Find the speaker in the background, so the first "play some jazz" doesn't wait for it."""
+        if self.wanted():
+            threading.Thread(target=self._warm_up, daemon=True, name="sonos").start()
+
+    def _warm_up(self) -> None:
+        try:
+            with self.lock:
+                self._read_favorites(self._find())
+                print(f"music: Sonos \"{self._speaker.player_name}\", {len(self._favorites)} favorite(s)")
+        except Exception as e:   # whatever it is, he works without music and looks again when asked
+            print(f"(music: {e})")
+
+    # ── the abilities (called from the brain's worker thread) ──
+
+    def music(self, args: dict) -> str:
+        action = str(args.get("action") or "")
+        if action not in ACTIONS:
+            raise NotDone(f"action must be one of {', '.join(ACTIONS)}")
+        return self._ask(lambda s: self._do(s, action, args))
+
+    def playing(self, args: dict) -> str:
+        return self._ask(self._what)
+
+    # ── helpers ──
+
+    def _ask(self, do) -> str:
+        """Do it on the speaker. One fresh search if it has moved to another address since."""
+        import requests
+        import soco
+        with self.lock:
+            for again in (False, True):
+                known = self._speaker is not None
+                try:
+                    s = self._find()
+                    group = s.group      # grouped with other rooms: the group's first speaker takes the commands
+                    return do(group.coordinator if group else s)
+                except requests.RequestException as e:
+                    print(f"(music: {e})")
+                    self._speaker = None
+                    if again or not known:
+                        raise NotDone("the Sonos did not answer. Say that") from e
+                except soco.exceptions.SoCoException as e:
+                    print(f"(music: {e})")
+                    raise NotDone("the Sonos would not do that right now (is something playing on it, and is Spotify "
+                                  "signed in in the Sonos app?). Say that, short") from e
+        raise NotDone("the Sonos did not answer")
+
+    def _find(self):
+        if self._speaker is not None:
+            return self._speaker
+        want = self.wanted()
+        if not want:
+            raise NotDone("no Sonos is set up")
+        found = sorted(self._discover(), key=lambda s: s.player_name)
+        if not found:
+            raise NotDone("no Sonos speaker found on the WiFi. Say that")
+        if want.casefold() == "auto":
+            self._speaker = found[0]
+        else:
+            self._speaker = next((s for s in found if _words(s.player_name) == _words(want)), None)
+            if self._speaker is None:
+                raise NotDone("the Sonos speaker you were given isn't on the WiFi. Say that")
+        return self._speaker
+
+    def _read_favorites(self, s) -> None:
+        self._favorites = {}
+        for f in s.music_library.get_sonos_favorites(complete_result=True):
+            name = re.sub(r"\s+", " ", re.sub(r"[\x00-\x1f\x7f]", " ", str(f.title))).strip()[:60]
+            if name and getattr(f, "resources", None) and len(self._favorites) < MAX_NAMES:
+                self._favorites.setdefault(name, f)
+        self._read_at = time.monotonic()
+
+    def _do(self, s, action: str, args: dict) -> str:
+        if action == "play" and str(args.get("name") or "").strip():
+            return self._play(s, str(args["name"])[:80])
+        if action in ("play", "resume"):
+            s.play()
+            return "The music is playing again."
+        if action == "pause":
+            s.pause()
+            return "The music is paused."
+        if action in ("next", "previous"):
+            getattr(s, action)()
+            return f"Done: {action} song."
+        now = s.group.volume if s.group else s.volume
+        if action == "volume":
+            try:
+                level = round(float(args.get("level")))
+            except (TypeError, ValueError, OverflowError):
+                raise NotDone("give a level from 0 to 100") from None
+        else:
+            level = now + (STEP if action == "louder" else -STEP)
+            if action == "louder" and now >= MAX_VOLUME:
+                raise NotDone(f"it's at {now}% already, as loud as you go; they can turn it up on the speaker")
+        level = max(0, min(MAX_VOLUME, level))
+        if s.group:
+            s.group.volume = level
+        else:
+            s.volume = level
+        return f"The music is at {level}% now."
+
+    def _play(self, s, asked: str) -> str:
+        name = pick(asked, self.names())
+        if name is None or time.monotonic() - self._read_at > KEEP_S:   # maybe they just saved it
+            self._read_favorites(s)
+            name = pick(asked, self.names())
+        if name is None:
+            have = ", ".join(self.names()[:8])
+            raise NotDone(f"\"{asked}\" isn't one of their Sonos Favorites, and those are all you can play. "
+                          + (f"You have: {have}. Offer one or two" if have else "They have none saved yet")
+                          + "; they can add more in the Sonos app")
+        favorite = self._favorites[name]
+        uri = favorite.resources[0].uri
+        if s.music_source_from_uri(uri) in ("RADIO", "LINE_IN"):
+            s.play_uri(uri, meta=getattr(favorite, "resource_meta_data", ""), title=name)
+            return f"Playing {name} on the Sonos."
+        item = favorite.reference      # before the queue is cleared: a favorite that can't play leaves it alone
+        s.clear_queue()
+        s.add_to_queue(item)
+        s.play_from_queue(0, start=False)
+        s.play_mode = "SHUFFLE" if "playlist" in str(getattr(item, "item_class", "")).casefold() else "NORMAL"
+        s.play()
+        return f"Playing {name} on the Sonos."
+
+    def _what(self, s) -> str:
+        state = s.get_current_transport_info().get("current_transport_state")
+        t = s.get_current_track_info()
+        title, artist = str(t.get("title") or "")[:100], str(t.get("artist") or "")[:100]
+        if not title or state == "STOPPED":
+            return "Nothing is playing on the Sonos."
+        return f"{'Paused' if state == 'PAUSED_PLAYBACK' else 'Playing'}: \"{title}\"" + (f" by {artist}." if artist else ".")
+
+
+def _discover() -> list:
+    import soco
+    soco.config.REQUEST_TIMEOUT = TIMEOUT_S
+    return list(soco.discover(timeout=FIND_S) or [])
+
+
+controller = Sonos()
+ABILITIES = {"music": controller.music, "music_playing": controller.playing}
+
+
+def tools(c: Sonos = controller) -> list[dict]:
+    """What the model sees; nothing while no speaker is set up."""
+    if not c.wanted():
+        return []
+    names = c.names()
+    have = ("Their favorites: " + "; ".join(names) + ".") if names else "You find out which they have when you try."
+    return [
+        {"type": "function", "function": {
+            "name": "music",
+            "description": "Play and control music on the Sonos speaker in the room. Use it whenever someone asks for "
+                           "music, to pause, skip, or make the music louder or quieter. You can do this yourself: it "
+                           "needs no computer and no switch. You can only play their saved favorites: pick the one that "
+                           "fits what they ask (\"some jazz\"). If none fits, don't pretend: say so and offer one. "
+                           + have + " \"Louder\" while music plays means the music, not your voice. Say one short line "
+                           "as you call it.",
+            "parameters": {"type": "object", "properties": {
+                "action": {"type": "string", "enum": list(ACTIONS)},
+                "name": {"type": "string", "description": "with play: the favorite's name; leave out to carry on"},
+                "level": {"type": "number", "description": "with volume: 0-100"}}, "required": ["action"]}}},
+        {"type": "function", "function": {
+            "name": "music_playing",
+            "description": "Find out which song is on the Sonos right now. Call it before you answer; never guess.",
+            "parameters": {"type": "object", "properties": {}, "required": []}}},
+    ]
+
+
+def beside(others: list[dict], c: Sonos = controller) -> list[dict]:
+    """The computer abilities, without the ones that would fight over the music while he has the Sonos."""
+    if not c.wanted():
+        return others
+    out = []
+    for t in others:
+        f = t["function"]
+        if f["name"] in INSTEAD_OF:
+            continue
+        if f["name"] == "use_computer":
+            t = {**t, "function": {**f, "description": f["description"] + " Not for music either: that is your music "
+                                                                          "ability."}}
+        out.append(t)
+    return out
+
+
+if __name__ == "__main__":
+    import sys
+
+    from . import config  # noqa: F401  (reads server/.env)
+    os.environ.setdefault("SONOS_SPEAKER", "auto")
+    try:
+        if sys.argv[1:]:
+            print(controller.music({"action": sys.argv[1], "name": " ".join(sys.argv[2:]),
+                                    "level": (sys.argv[2:] or [None])[0]}))
+        else:
+            rooms = sorted(s.player_name for s in _discover())
+            print("Speakers:", ", ".join(rooms) or "none found")
+            if rooms:
+                controller._read_favorites(controller._find())
+                print("Favorites:", ", ".join(controller.names()) or "none saved yet")
+    except NotDone as e:
+        print(e)
