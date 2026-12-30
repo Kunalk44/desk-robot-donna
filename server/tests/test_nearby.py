@@ -32,7 +32,7 @@ class ConversationTests(unittest.TestCase):
         for target, name, value in (
                 (main, "converse", self.model), (main, "say", self.say), (main, "send_to_robot", send),
                 (main, "ears", FakeEars()), (main, "awake_until", 0.0), (main, "_call_until", 0.0),
-                (main, "_call_floor", 0.0), (main, "_called_at", 0.0), (config, "NEARBY_LEVEL", FLOOR)):
+                (main, "_call_floor", 0.0), (main, "_called_at", 0.0), (main, "_greeted_at", 0.0), (config, "NEARBY_LEVEL", FLOOR)):
             p = mock.patch.object(target, name, value)
             p.start()
             self.addCleanup(p.stop)

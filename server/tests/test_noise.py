@@ -1,0 +1,271 @@
+"""Hearing "hey Rocky" over a TV or music, the music going down for it, and not staying up for the TV. No microphone,
+robot, speech model or Sonos."""
+
+import asyncio
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+import numpy as np
+
+from brain import config, ears, main
+from brain.ears import CHUNK_SECONDS, Ears, Segmenter, called_by_name, crowd_gate
+from brain.music import Sonos
+from brain.turn import VAD_CHUNK
+from tests.test_nearby import ConversationTests as Conversation
+
+TV, THEM = 0.015, 0.05
+
+
+def sound(level, seconds):
+    return [np.full(VAD_CHUNK, level, dtype=np.float32) for _ in range(int(seconds / CHUNK_SECONDS))]
+
+
+class NameInNoiseTests(unittest.TestCase):
+    """The ears' worker, with a VAD that calls every sound speech (a TV that never pauses)."""
+
+    def setUp(self):
+        e = self.ears = Ears.__new__(Ears)
+        self.names, self.turns, self.starts = [], [], []
+        e.on_name, e.on_turn_end, e.transcribing, e._look_at, e._maybe = self.names.append, None, False, 0.0, False
+        e._rooms = ears.deque(maxlen=8)
+        e.on_utterance = lambda text, t0, t1, level: self.turns.append((text, t0, level))
+        e._blocks = ears.queue.Queue()
+        e._segmenter = Segmenter(lambda c: 0.9 if c.any() else 0.0, None, lambda: self.starts.append(1))
+        self.said = []          # how long each transcribed turn was, in seconds
+        self.heard_name = lambda audio: 0.3 < (np.abs(audio) > audio.max() * 0.9).mean() < 0.7
+        self.glances = 0
+
+        self.unhinted = "hey Rocky what"
+
+        def glance(audio, hint=True):
+            if not hint:
+                return self.unhinted
+            self.glances += 1
+            return "hey Rocky, what" if self.heard_name(audio) else "and in other news"
+
+        def transcribe(audio):
+            self.said.append(len(audio) / ears.SAMPLE_RATE)
+            return "news hey Rocky what time is it"
+        e.transcriber = SimpleNamespace(glance=glance, transcribe=transcribe, language="en")
+        for p in (mock.patch.object(ears, "NAME_EVERY_S", 0.0), mock.patch.object(ears, "NAME_BUSY", 1e9),
+                  mock.patch("builtins.print")):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def play(self, *parts):
+        for block in (b for part in parts for b in part):
+            self.ears._blocks.put(block)
+        self.ears._blocks.put(None)
+        self.ears._run()
+
+    def test_name_over_a_tv_that_goes_on(self):
+        self.play(sound(TV, 6), sound(THEM, 2), sound(TV, 4))
+        self.assertEqual(len(self.names), 1)
+        self.assertEqual(self.turns[0][1], self.names[0])      # the brain can tell which turn it was
+        self.assertLess(self.said[0], 5.5)                     # without the 6 s of TV before it...
+        self.assertAlmostEqual(self.ears.background(self.names[0]), TV, places=4)
+        self.assertTrue(self.starts)
+
+    def test_not_sure_takes_a_second_look(self):
+        self.unhinted = "hey rock star"
+        looks = iter([False, True, False, True, True] + [False] * 999)
+        self.heard_name = lambda audio: next(looks)
+        self.play(sound(TV, 1.5 + 0.032))
+        self.play(sound(TV, 5 * 0.032))
+        self.assertEqual((len(self.names), self.glances >= 5), (1, True))
+
+    def test_a_tv_as_loud_as_them_still_ends(self):
+        self.heard_name = lambda audio: True
+        self.play(sound(TV, 14))
+        self.assertLessEqual(self.said[0], ears.NAMED_MAX_S + ears.NAME_WINDOW_S + 0.1)
+
+    def test_short_turns_are_not_looked_at_twice(self):
+        self.play(sound(THEM, 1.2), [np.zeros(VAD_CHUNK, dtype=np.float32)] * 10)
+        self.assertEqual((self.glances, len(self.turns)), (0, 1))
+
+    def test_a_failing_look_does_not_stop_him_hearing(self):
+        self.ears.transcriber.glance = mock.Mock(side_effect=RuntimeError("no"))
+        self.play(sound(THEM, 3), [np.zeros(VAD_CHUNK, dtype=np.float32)] * 10)
+        self.assertEqual(self.ears.transcriber.glance.call_count, 1)
+        self.assertEqual(len(self.turns), 1)
+
+    def test_what_counts_as_his_name(self):
+        for text, is_it in (("Hey Rocky, pause", True), ("news. Hi, Rocky!", True), ("got off to a rocky start", False),
+                            ("hey rocket man", False), ("the Rocky movies", False)):
+            self.assertEqual(called_by_name(text), is_it, text)
+
+    def test_gate(self):
+        self.assertEqual(crowd_gate(0.05, 0.001), 0.0)                       # quiet: anything goes, as before
+        self.assertTrue(0.015 < crowd_gate(0.05, 0.015) < 0.05)
+        self.assertAlmostEqual(crowd_gate(0.02, 0.02), 0.012)                # as loud as them: their level, give or take
+
+
+class StayingUpTests(Conversation):
+    """(what test_nearby checks still holds, too)"""
+
+    def setUp(self):
+        super().setUp()
+        for name, value in (("_named_turn", -1.0), ("_crowd_floor", 0.0), ("_music_down_until", 0.0)):
+            p = mock.patch.object(main, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_talk_without_his_name_does_not_keep_him_up(self):
+        with mock.patch.object(config, "NEARBY_LEVEL", 0.0):
+            self.hear("Hey Rocky, what's nine times nine?", THEM)
+            until = main.awake_until
+            for s in range(10, 60, 10):
+                self.hear("In other news tonight.", TV, later=s)
+            self.assertEqual(main.awake_until, until)
+            self.assertFalse(self.model.call_args.kwargs["keep_up"])
+            asked = len(self.asked())
+            self.hear("And now the weather.", TV, later=config.AWAKE_SECONDS + 1)
+            self.assertEqual(len(self.asked()), asked)
+
+    def test_called_over_the_tv_only_their_voice_follows_up(self):
+        with mock.patch.object(config, "NEARBY_LEVEL", 0.0), mock.patch.object(main, "_background", lambda t: TV):
+            self.hear("Hey Rocky, what's nine times nine?", THEM)
+            self.hear("In other news tonight.", TV, later=5)
+            self.hear("And ten times ten?", THEM * 0.8, later=20)
+        self.assertEqual(self.asked(), ["what's nine times nine?", "And ten times ten?"])
+
+    def test_a_turn_the_ears_caught_his_name_in_counts(self):
+        now = time.time()
+        with mock.patch.object(main, "_named_turn", now):
+            asyncio.run(main._handle_heard(("news a rockie what time is it", now, now, now, THEM)))
+        self.assertEqual(len(self.asked()), 1)
+
+    def test_song_words_are_ignored_unless_the_music_is_down(self):
+        c = mock.Mock(hushed=False, used_at=0.0, is_playing=lambda: True, wanted=lambda: "auto", hush=lambda: True)
+        with mock.patch.object(main.music, "controller", c):
+            self.hear("Hey Rocky, who sings this?", THEM)
+            self.hear("Baby don't go", THEM, later=20)
+            self.assertEqual(self.asked(), ["who sings this?"])
+            c.hushed = True
+            self.hear("And what year?", THEM, later=21)
+        self.assertEqual(self.asked()[-1], "And what year?")
+
+    def test_go_to_sleep_while_he_thinks(self):
+        async def go():
+            main.heard = asyncio.Queue()
+            now = time.time()
+            main.heard.put_nowait(("no, go to sleep", now, now, now, NEAR))
+            await main._handle_heard(("Hey Rocky, tell me a story", now, now, now, NEAR))
+        NEAR = THEM
+        self.model.return_value = False           # cut off while thinking
+        with mock.patch.object(main, "heard", None), mock.patch.object(main, "fall_asleep", mock.AsyncMock()) as bed:
+            asyncio.run(go())
+        bed.assert_awaited()
+        self.assertEqual((main.awake_until, self.model.call_count), (0.0, 1))
+
+
+class SleepSticksTests(unittest.TestCase):
+    def run_answer(self, during=None, **kw):
+        class Reply:
+            text, pcm = "", []
+
+            def __init__(self, *a): pass
+            def think_and_speak(self, *a): pass
+
+            async def play(self, interruptible):
+                if during:
+                    await during()
+                return True
+        send = mock.AsyncMock()
+        with mock.patch.object(main, "SpokenReply", Reply), mock.patch.object(main, "send_to_robot", send), \
+                mock.patch.object(main, "awake_until", 0.0), mock.patch("builtins.print"):
+            asyncio.run(main.converse("hi", **kw))
+            return main.awake_until - time.time()
+
+    def test_put_to_sleep_during_an_answer(self):
+        self.assertGreater(self.run_answer(), config.AWAKE_SECONDS - 2)
+        self.assertLess(self.run_answer(main.fall_asleep), 0)
+        self.assertLess(self.run_answer(keep_up=False), 0)
+
+
+class Room:
+    def __init__(self, uid, volume, state="PLAYING"):
+        self.uid, self.volume, self.state, self.is_visible, self.player_name = uid, volume, state, True, uid
+        self.group, self.all_zones = None, {self}
+
+    def get_current_transport_info(self):
+        return {"current_transport_state": self.state}
+
+
+class HushTests(unittest.TestCase):
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.file = Path(d.name) / "volume.json"
+        self.den, self.hall = Room("den", 40), Room("hall", 20)
+        for r in (self.den, self.hall):
+            r.group = SimpleNamespace(coordinator=self.den, members={self.den, self.hall})
+            r.all_zones = {self.den, self.hall}
+        for p in (mock.patch.dict("os.environ", {"SONOS_SPEAKER": "auto"}), mock.patch("builtins.print")):
+            p.start()
+            self.addCleanup(p.stop)
+        self.c = self.sonos()
+
+    def sonos(self):
+        c = Sonos(discover=lambda: [self.den, self.hall], hush_file=self.file)
+        c._speaker = self.den
+        return c
+
+    def volumes(self):
+        return self.den.volume, self.hall.volume
+
+    def test_down_and_back(self):
+        self.assertTrue(self.c.hush())
+        self.assertTrue(self.c.hush())                 # said his name again: not down twice
+        self.assertEqual(self.volumes(), (12, 6))
+        self.assertTrue(self.c.unhush())
+        self.assertEqual(self.volumes(), (40, 20))
+        self.assertFalse(self.file.exists() or self.c.hushed)
+
+    def test_nothing_playing_or_quiet_already(self):
+        self.den.state = "STOPPED"
+        self.assertFalse(self.c.hush())
+        self.den.state, self.den.volume, self.hall.volume = "PLAYING", 5, 3
+        self.assertFalse(self.c.hush())
+        self.assertEqual(self.volumes(), (5, 3))
+
+    def test_a_hand_on_the_speaker_wins(self):
+        self.c.hush()
+        self.den.volume = 25
+        self.c.unhush()
+        self.assertEqual(self.volumes(), (25, 20))
+
+    def test_a_restart_in_the_middle(self):
+        self.c.hush()
+        again = self.sonos()
+        with mock.patch.object(threading.Thread, "start"):
+            again.start()
+        self.assertTrue(again.hushed)
+        again.unhush()
+        self.assertEqual(self.volumes(), (40, 20))
+
+    def test_the_speaker_is_away_for_a_moment(self):
+        self.c.hush()
+        with mock.patch.object(self.c, "_find", side_effect=OSError("gone")):
+            self.assertFalse(self.c.unhush())
+        self.assertTrue(self.c.hushed)
+        self.assertTrue(self.c.unhush())
+        self.assertEqual(self.volumes(), (40, 20))
+
+    def test_louder_while_it_is_down(self):
+        self.c.hush()
+        self.assertIn("20%", self.c._do(self.den, "volume", {"level": 20}))
+        self.assertEqual(self.volumes(), (12, 6))
+        self.c.unhush()
+        self.assertEqual(self.volumes(), (20, 10))
+
+
+del Conversation      # (its own tests run in test_nearby)
+
+if __name__ == "__main__":
+    unittest.main()

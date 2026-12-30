@@ -232,6 +232,9 @@ CANCEL_MIN_SPEECH = 0.3
 # computer's own mic has its own loudness, so there this doesn't apply.
 NEARBY_LEVEL = 0.0
 CALLED_S = 12.0
+# A TV or music with singing is speech that never pauses: he also looks for "hey Rocky" in the middle of it, about
+# twice a second, on this computer (ears.py). False = only once the sound pauses, or after 15 s of it.
+NAME_IN_NOISE = True
 DEBUG_SAVE_UTTERANCE = ""  # set to "debug/last_utterance.wav" to keep the last thing heard, for mic tuning
 AWAKE_SECONDS = 60.0     # after "hey Rocky" he stays awake; each thing you say
                          # resets this clock, and when it runs out he dozes off
