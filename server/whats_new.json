@@ -1,5 +1,6 @@
 [
   {"id": 1, "says": "I can check for updates and restart by myself when you ask."},
   {"id": 2, "says": "I talk less about what I see. And just say Rocky, restart."},
-  {"id": 3, "says": "I play music on the Sonos. Ask for a playlist you saved."}
+  {"id": 3, "says": "I play music on the Sonos. Ask for a playlist you saved."},
+  {"id": 4, "says": "Say hey Rocky, then take your time. I listen, I not talk over you. I can ignore far away talk."}
 ]

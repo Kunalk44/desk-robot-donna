@@ -206,7 +206,7 @@ class QuietDuringSessionTests(unittest.TestCase):
         async def go():
             with mock.patch.object(main, "converse", converse), mock.patch("builtins.print"):
                 main.focus.start(25)
-                await main._handle_heard((text, 0.0, 1.0, 1.0))
+                await main._handle_heard((text, 0.0, 1.0, 1.0, 1.0))
                 active = main.focus.active
                 main.focus.stop()
                 return active

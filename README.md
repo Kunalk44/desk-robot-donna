@@ -357,8 +357,8 @@ away from the computer.
 
 | Say | What happens |
 | --- | --- |
-| "hey Rocky" | He wakes, looks up, and waits for your question. His name alone, without "hey", does not wake him. |
-| anything, while he is awake | He answers. No need to repeat his name for about a minute. |
+| "hey Rocky" | He wakes, looks up with wide eyes, and listens for your question straight away. He says nothing: he can't hear while he talks. Works from across the room, and so does what you ask in the next 12 seconds. His name alone, without "hey", does not wake him. |
+| anything, while he is awake | He answers. No need to repeat his name for about a minute. With [only people nearby](#only-people-nearby) set up, this is for people close to him. |
 | "Rocky, turn your head left" / "look up" | He turns his head and says so. Nothing about the room unless you ask. |
 | "Rocky, look at the door" / "what's over there?" | He turns his head, takes a fresh picture, and tells you what he sees. |
 | "Rocky, dance!" | One of his four routines at random (groove, robot, sprinkler, disco), about 10 seconds of neck moves on a beat. The dashboard's Head card has a Dance button too. |
@@ -746,6 +746,27 @@ listening knobs and how long he stays awake, and a "He listens through" choice
 (Automatic, the robot's mic, or any input on this computer by name); changes
 apply immediately and are saved in `server/settings.json`, which overrides
 `config.py`. A chosen mic that's unplugged counts as Automatic until it's back.
+
+### Only people nearby
+
+For about a minute after he answers, Rocky takes anything he hears as meant
+for him, a conversation in the next room included. `NEARBY_LEVEL` stops that:
+talk quieter than it at the robot's mic is dropped on your computer, before
+the language model, and its words aren't logged. "Hey Rocky" still works from
+any distance, and for 12 seconds after it so does the person who said it.
+
+It is off (0) until you set it, because rooms differ. With the brain running
+and Rocky asleep, run `python -m brain.nearby` in `server` with the venv
+active: talk where you sit for 15 seconds, be quiet for 8 while you walk, talk
+in the next room for 15. It reads loudness only and suggests a number. Set it
+with "Ignores talk quieter than" under Settings → Advanced: higher if he still
+picks up the next room, lower if he ignores you at your desk. The log shows
+each turn's `level`.
+
+He has one microphone, so this goes by loudness, not distance or direction:
+someone shouting in the next room can still count, and when people nearby and
+far away talk at the same moment he hears both. It applies to the robot's mic,
+not the computer's.
 
 ### Change the face
 

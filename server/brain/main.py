@@ -70,8 +70,8 @@ MIN_TOKEN_LEN = 16
 _bad_token = asyncio.Lock()        # wrong tokens wait out their second one at a time, however many come at once
 brain: RobotBrain | None = None  # created in main() once the event loop exists
 ears: Ears | None = None
-# (text, when speech began, when it ended, when the transcript was ready)
-heard: asyncio.Queue[tuple[str, float, float, float]] = asyncio.Queue()
+# (text, when speech began, when it ended, when the transcript was ready, how loud it was)
+heard: asyncio.Queue[tuple[str, float, float, float, float]] = asyncio.Queue()
 speech_started = asyncio.Event()  # the human began a new turn (set by the ears)
 awake_until = 0.0  # while time.time() < this, he's awake: no wake word needed
 robot_speak_done = asyncio.Event()  # robot finished playing the last reply
@@ -107,6 +107,7 @@ TUNABLE = {                 # config knobs the console may change live: (min, ma
     "TURN_THRESHOLD": (0.1, 0.95),
     "TURN_MAX_SILENCE": (0.5, 6.0),
     "AWAKE_SECONDS": (10.0, 600.0),
+    "NEARBY_LEVEL": (0.0, 0.2),
 }
 VOICE_TUNABLE = {           # speaker tuning the console may change live (mouth.Leveler reads these per reply)
     "TTS_LEVEL": (0.08, 0.40),
@@ -841,6 +842,7 @@ ABILITIES = {
 
 current_settings: dict = settings.defaults()
 _TUNE_SECTION = {"VAD_THRESHOLD": "listening", "TURN_THRESHOLD": "listening", "TURN_MAX_SILENCE": "listening",
+                 "NEARBY_LEVEL": "listening",
                  "TTS_LEVEL": "voice", "TTS_HIGHPASS_HZ": "voice", "TTS_PRESENCE_DB": "voice"}
 
 
@@ -1336,7 +1338,8 @@ async def person_arrived(name: str) -> None:
         return   # the special one comes first, and nothing gets in its way
     if (robot_socket is None or now >= awake_until or thinking or speaking_now() or focus.active or watcher.active
             or game.playing or (dancer is not None and dancer.dancing) or (ears is not None and ears.hearing)
-            or now - _greeted_at < 60):
+            or now - _greeted_at < 60
+            or now < _call_until):   # you just called him: a hello now would talk over your question
         return
     _greeted_at = now
     print(f"(recognized {name} — {config.ROBOT_NAME} says hello)")
@@ -1922,12 +1925,13 @@ async def start_listening() -> None:
         ears = await loop.run_in_executor(
             None,
             lambda: Ears(
-                on_utterance=lambda text, t0, t1: loop.call_soon_threadsafe(
-                    heard.put_nowait, (text, t0, t1, time.time())
+                on_utterance=lambda text, t0, t1, level: loop.call_soon_threadsafe(
+                    heard.put_nowait, (text, t0, t1, time.time(), level)
                 ),
                 on_speech_start=lambda: loop.call_soon_threadsafe(speech_began),
                 on_turn_end=lambda: loop.call_soon_threadsafe(turn_ended),
                 device=config.MIC_DEVICE,
+                floor=nearby_floor,
             ),
         )
         mic = await loop.run_in_executor(None, ears.start)
@@ -2018,16 +2022,47 @@ async def doze_loop() -> None:
         was_awake = awake
 
 
-async def _next_heard() -> tuple[str, float, float, float] | None:
+CALLED_S = config.CALLED_S   # s after "hey Rocky" that what you say next still goes with it
+_called_at = 0.0     # when you last said just that
+_call_until = 0.0    # until then, whoever last said his name is heard from where they are...
+_call_floor = 0.0    # ...down to this level
+
+
+def nearby_floor(at: float | None = None) -> float:
+    """How loud talk that began at `at` (now) has to be to count as nearby (0 = any)."""
+    if ears is None or ears.source != "robot":
+        return 0.0
+    if (at or time.time()) < _call_until:
+        return min(config.NEARBY_LEVEL, _call_floor)
+    return config.NEARBY_LEVEL
+
+
+def _called(level: float) -> None:
+    """Someone said "hey Rocky", this loud: for CALLED_S, talk down to a third as loud is them, wherever they are."""
+    global _call_until, _call_floor
+    _call_until, _call_floor = time.time() + CALLED_S, level / 3
+
+
+def _dropped_as_faraway(item: tuple, woke: bool) -> bool:
+    """Talk from far away that isn't for him. Said in the log without its words."""
+    if woke or item[4] >= nearby_floor(item[1]):
+        return False
+    print("(heard faraway talk: dropped, its words not kept)")
+    return True
+
+
+async def _next_heard() -> tuple[str, float, float, float, float] | None:
     """Wait for the rest of an interrupted question. Keeps waiting while the
-    ears still hear speech; gives up after a few quiet seconds."""
-    waited = 0.0
+    ears still hear speech nearby; gives up after a few quiet seconds."""
+    started = time.time()
     while True:
         try:
-            return await asyncio.wait_for(heard.get(), timeout=0.5)
+            item = await asyncio.wait_for(heard.get(), timeout=0.5)
+            if not _dropped_as_faraway(item, strip_wake_word(item[0])[0]):
+                return item
         except asyncio.TimeoutError:
-            waited += 0.5
-            hearing = ears is not None and ears.hearing
+            waited = time.time() - started
+            hearing = ears is not None and ears.talking
             if (not hearing and waited >= 4.0) or waited >= 30.0:
                 return None
 
@@ -2046,14 +2081,14 @@ async def voice_loop() -> None:
             print(f"(voice loop error, ignoring that turn: {e})")
 
 
-CALLED_S = 12.0     # s after a bare "hey Rocky" that what you say next still goes with it
-_called_at = 0.0    # when you last said just that
-
-
-async def _handle_heard(item: tuple[str, float, float, float]) -> None:
+async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
     global awake_until, _called_at
-    text, started_at, ended_at, heard_at = item
+    text, started_at, ended_at, heard_at, level = item
     woke, question = strip_wake_word(text)
+    if _dropped_as_faraway(item, woke):
+        if started_at < awake_until:
+            watcher.heard()   # ("the water is boiling!" - "coming!" from the kitchen still stops his reminders)
+        return
     if first_hello.during(started_at):
         print(f"(heard during the first hello, not answering: {text})")
         return
@@ -2076,6 +2111,8 @@ async def _handle_heard(item: tuple[str, float, float, float]) -> None:
     eyes.last_heard = text
     watcher.heard()   # your answer to "the water is boiling!": no more reminders
     awake_until = time.time() + config.AWAKE_SECONDS  # anything you say keeps him up
+    if woke:
+        _called(level)
     norm = normalize(text)
     # "Hey Rocky." and then the rest often arrive as two sentences: just called counts as called.
     called = woke or started_at - _called_at < CALLED_S
@@ -2133,9 +2170,9 @@ async def _handle_heard(item: tuple[str, float, float, float]) -> None:
             if tracker is not None:
                 tracker.note_pose(tilt=0)
     if woke and not question:
-        # Just "hey Rocky" — wait for the actual question.
-        await say(lines["wake"])
-        awake_until = time.time() + config.AWAKE_SECONDS
+        # Just "hey Rocky" — wait for the actual question. Without a word: he can't hear while he talks, so a spoken
+        # "Question?" here swallowed the start of yours. His wide-open eyes and raised head say he's listening.
+        print(f"({config.ROBOT_NAME} is listening for your question)")
         return
     finished = await converse(question, ended_at, heard_at)
     while not finished:
@@ -2146,8 +2183,10 @@ async def _handle_heard(item: tuple[str, float, float, float]) -> None:
             print("  (didn't catch the rest — answering what I heard)")
             finished = await converse(question)
             continue
-        text, started_at, ended_at, heard_at = item
-        _, more = strip_wake_word(text)
+        text, started_at, ended_at, heard_at, level = item
+        again, more = strip_wake_word(text)
+        if again:
+            _called(level)
         print(f"{config.HUMAN_NAME}: {text}")
         question = f"{question} {more}".strip()
         eyes.last_heard = question

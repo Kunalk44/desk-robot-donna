@@ -95,6 +95,7 @@ SCHEMA: dict[str, dict[str, tuple]] = {
         "VAD_THRESHOLD":    (None, "float", (0.1, 0.95)),
         "TURN_THRESHOLD":   (None, "float", (0.1, 0.95)),
         "TURN_MAX_SILENCE": (None, "float", (0.5, 6.0)),
+        "NEARBY_LEVEL":     (None, "float", (0.0, 0.2)),   # quieter than this is faraway talk; 0 = off
     },
     "voice": {
         "TTS_LEVEL":        (None, "float", (0.08, 0.40)),

@@ -225,6 +225,13 @@ TURN_THRESHOLD = 0.5
 # If you start talking again while Rocky is still thinking (before he speaks),
 # speech that lasts this long cancels his reply and he listens to the rest.
 CANCEL_MIN_SPEECH = 0.3
+# Only people nearby: talk quieter than this at the robot's mic counts as faraway (the next room) and is dropped on this
+# computer, never sent to the language model and its words never logged, unless it has "hey Rocky" in it: that works
+# from any distance, and for CALLED_S after it so does whoever said it. 0 = off: he takes in the whole room.
+# Homes differ: `python -m brain.nearby` measures yours; the dashboard has a slider (Settings > Advanced). The
+# computer's own mic has its own loudness, so there this doesn't apply.
+NEARBY_LEVEL = 0.0
+CALLED_S = 12.0
 DEBUG_SAVE_UTTERANCE = ""  # set to "debug/last_utterance.wav" to keep the last thing heard, for mic tuning
 AWAKE_SECONDS = 60.0     # after "hey Rocky" he stays awake; each thing you say
                          # resets this clock, and when it runs out he dozes off
