@@ -1161,6 +1161,7 @@ class SpeechTrack:
                 line[1] += more if line[1] >= byte else 0
                 if line[2] is not None and line[2] > byte:
                     line[2] += more
+            self.joins = [j + more if j >= byte else j for j in self.joins]
             self.made += more
             self.levels[byte // self.STEP:byte // self.STEP] = [0.0] * round(more / self.STEP)
 

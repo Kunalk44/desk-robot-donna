@@ -141,6 +141,14 @@ class TalkTests(unittest.TestCase):
             sent = self.talk([("Amaze!", word), ("Amaze!", word)], "surprised", gap)
             self.assertEqual([d for _, _, d in sent], [18.0, 10.0, 18.0, 10.0], (word, gap))
 
+    def test_a_longer_pause_before_it_moves_it_along(self):
+        t = make_track([("I look now.", 1.0), ("Amaze!", 0.6), ("Amaze!", 1.0)])
+        before, join = t._quiet(), t.joins[0]
+        more = 10 * t.STEP
+        t.wait_here(t.lines[1][1], more)        # someone talked in his last pause (interrupt.py)
+        self.assertEqual(t.joins, [join + more])
+        self.assertEqual(sum(t._quiet()), sum(before) + 10)      # the gap between the two still doesn't count
+
     def test_one_long_pause_is_still_a_pause(self):
         t = make_track([("Amaze!", 0.6), ("Is good.", 1.0)])
         self.assertFalse(t.follows_on("Amaze!"))
