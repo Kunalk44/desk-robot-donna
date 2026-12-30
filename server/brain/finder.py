@@ -65,6 +65,8 @@ class Finder:
         now = self.clock()
         if self.active or not self.allowed():
             return
+        if self.tracker.walking and self.tracker.attending:
+            return                           # he's on them, and they're walking: stopping to look would lose them
         if now < self.tracker.stuck_until and not (called and self.tracker.called()):
             print(f"(not looking for who's talking: his neck is resting for {self.tracker.stuck_until - now:.0f} s)")
             return

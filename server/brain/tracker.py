@@ -594,7 +594,7 @@ class Tracker:
     def _aim_ahead(self, now: float, tilt: float | None = None) -> None:
         """Turn toward where they should be by now."""
         chase, p, t = self._chase, self.motion["pan"], self.motion["tilt"]
-        if now - chase.sent < STEP_S * 0.7:
+        if chase is None or not (self.enabled or self.attending) or now - chase.sent < STEP_S * 0.7:
             return
         speed = self._walk.speed()
         pan = self._walk.at(now) + math.copysign(p.play / 2, speed)
@@ -620,6 +620,8 @@ class Tracker:
     def _end_walk(self, now: float) -> None:
         """They've stopped, or he's lost them: back to looking with the head at rest."""
         chase, p = self._chase, self.motion["pan"]
+        if chase is None:            # (something else took the head just now)
+            return
         print(f"tracking: {'lost them' if self._left else 'they stopped'} after {now - chase.began:.1f} s, now at pan "
               f"{self.pan:.0f}")
         self._chase, self._walk, self._walked_at = None, Walk(), now
