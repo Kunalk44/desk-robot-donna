@@ -481,6 +481,22 @@ He can't look up any song by name: that takes a Spotify developer key, and
 [Spotify's developer policy](https://developer.spotify.com/policy) doesn't
 allow those for voice control.
 
+**Music when you come home.** An iPhone shortcut can start a favorite. In
+`server/`, run `python -m brain.arrival token`: it puts a secret token in
+`server/.env`, copies it for you (it is never shown) and prints the address.
+Restart the server. In the Shortcuts app, add **Get Contents of URL** with that
+address, Method **POST**, a header `Authorization` with the value `Bearer `
+plus the token, and a JSON field `name` with the favorite's name. Put it last:
+a shortcut stops there if the computer is asleep or the phone isn't on the
+WiFi yet. The answer has `ok` and a `message`. If something is already playing
+it is left alone. To turn it off, empty `ARRIVAL_TOKEN` and restart.
+
+This opens one small port (8768) to your home network, which can only do this
+one thing and only with the token. Like most things on a home network it isn't
+encrypted, so someone already on your WiFi who records the traffic could see
+the token, and start your music with it. `python -m brain.arrival token --new`
+replaces it.
+
 ### Let him use your computer
 
 Off until you switch it on in Settings > Computer ("Let Rocky use my

@@ -40,6 +40,14 @@ class NotDone(Exception):
     """It didn't work; the message goes back to the model."""
 
 
+class Busy(NotDone):
+    """Something is playing, and this one doesn't take over."""
+
+
+class NoSuchFavorite(NotDone):
+    pass
+
+
 def _words(name: str) -> str:
     """How names are compared: "Ana + Ben", "Ana & Ben" and a spoken "Ana and Ben" or "Ana plus Ben" are the same."""
     words = re.findall(r"\w+", name.casefold())
@@ -122,6 +130,21 @@ class Sonos:
 
     def playing(self, args: dict) -> str:
         return self._ask(self._what)
+
+    def play_if_quiet(self, asked: str) -> str:
+        """Start a favorite, only if nothing is playing: for something that runs by itself (arrival.py), not for
+        someone asking. Raises Busy, NoSuchFavorite, or NotDone when the speaker doesn't cooperate."""
+        def go(s) -> str:
+            if s.get_current_transport_info().get("current_transport_state") not in ("STOPPED", "PAUSED_PLAYBACK",
+                                                                                     "NO_MEDIA_PRESENT"):
+                raise Busy("Something is already playing on the Sonos, so it was left alone.")
+            if self._named(s, asked) is None:
+                raise NoSuchFavorite("That isn't one of the Sonos Favorites.")
+            for m in self._together(s):
+                if int(m.volume) > MAX_VOLUME:
+                    m.volume = MAX_VOLUME
+            return self._play(s, asked)
+        return self._ask(go)
 
     # ── quieter while someone talks to him (called from the brain, off its event loop) ──
 
@@ -315,11 +338,15 @@ class Sonos:
         self._keep()
         return f"The music goes to {level}% when you're done talking."
 
-    def _play(self, s, asked: str) -> str:
+    def _named(self, s, asked: str) -> str | None:
         name = pick(asked, self.names(), _people())
         if name is None or time.monotonic() - self._read_at > KEEP_S:   # maybe they just saved it
             self._read_favorites(s)
             name = pick(asked, self.names(), _people())
+        return name
+
+    def _play(self, s, asked: str) -> str:
+        name = self._named(s, asked)
         if name is None:
             have = ", ".join(self.names()[:8])
             raise NotDone(f"\"{asked}\" isn't one of their Sonos Favorites, and those are all you can play. "
