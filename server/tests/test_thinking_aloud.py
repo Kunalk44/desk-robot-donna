@@ -92,6 +92,17 @@ class LongAnswerTests(unittest.TestCase):
                              ["Amaze!", "One.", "Yes yes!", "Two.", "Three."])
             self.assertLess(len(list(self.brain(0, ["Amaze! "] * 40).reply("hi"))), 9)
 
+    def test_a_line_of_his_own_stays_short_and_a_yes_to_it_goes_on_with_the_story(self):
+        most = thinking.config.REPLY_MAX_SENTENCES
+        with mock.patch("builtins.print"):
+            for text in ("(Nobody said anything. They like a story: tell me a long story.)", "(Say hello.)"):
+                self.assertEqual(len(list(self.brain(30).reply(text))), most)       # and no "there is more"
+            b = self.brain(30)
+            for text, long in (("tell me a story", True), ("(Nobody said anything. Pick up the last thing.)", False),
+                               ("yes please", True), ("what time is it", False),
+                               ("(Nobody said anything.)", False), ("yes", False)):
+                self.assertEqual(len(list(b.reply(text))) > most + 1, long, text)
+
     def test_stopped_midway_he_remembers_what_he_said(self):
         for stopped in (True, False):
             b = self.brain(30)

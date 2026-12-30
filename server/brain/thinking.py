@@ -88,6 +88,14 @@ _GO_ON = re.compile(r"\b(?:another one|one more|go on|keep going|continue|the re
                     re.IGNORECASE)
 
 
+_YES = re.compile(r"^\W*(?:yes|yeah|yep|sure|okay|ok|please|of course|go ahead)\b", re.IGNORECASE)
+
+
+def from_us(question: str) -> bool:
+    """A note from the brain in place of a question ("(Nobody said anything. ...)"): nobody asked."""
+    return question.startswith("(")
+
+
 def reply_size(question: str, after_story: bool = False) -> str:
     """"long" (they clearly ask for a long answer), "story" (a story, or more of the one he just told), or ""."""
     if _BRIEF.search(question):
@@ -306,6 +314,7 @@ class RobotBrain:
         self.emotion = "neutral"        # emotion of the reply in progress
         self._inflight: tuple[int, dict] | None = None  # (index, user message) being answered
         self._size = ""          # reply_size() of the last question
+        self._offered = False    # the last thing he said was his own idea (from_us), maybe to go on with a story
         self._stopped = False    # he was stopped while saying this answer
 
     def reply(
@@ -414,7 +423,16 @@ class RobotBrain:
         # up, and never in the system prompt, whose start has to stay the same for a provider to cache it.
         timed = {**asked, "content": [{"type": "text", "text": time_note()}, *asked["content"]]}
         nudged = False
-        size = self._size = reply_size(asked["content"][0]["text"], bool(self._size))
+        question = asked["content"][0]["text"]
+        unasked = from_us(question)
+        if unasked:
+            size = ""            # (and what he last told stays: they may say yes to more of it)
+        else:
+            size = reply_size(question, bool(self._size))
+            if not size and self._offered and self._size and _YES.search(question):
+                size = "story"
+            self._size = size
+        self._offered = unasked
         most = {"long": config.REPLY_LONG_SENTENCES, "story": config.REPLY_STORY_SENTENCES}.get(size, config.REPLY_MAX_SENTENCES)
         limit = most + 2 if size else most      # (room to reach the ending)
         said = 0                 # sentences spoken so far in this reply, across rounds
@@ -575,7 +593,7 @@ class RobotBrain:
                 tail = ""
             if tail:                 # (nothing is left in it once he's capped)
                 yield tail
-            elif more:
+            elif more and not unasked:
                 yield personality.MORE_LINES["story" if size == "story" else "answer"]   # cut short: let it sound finished
             elif not spoken and not tail:
                 self.emotion = "thinking"
