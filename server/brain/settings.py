@@ -40,6 +40,9 @@ SCHEMA: dict[str, dict[str, tuple]] = {
         # which languages he hears and answers in: English only (fastest), or English, Hindi and Punjabi (a
         # multilingual speech model: a little slower to hear you). Restart.
         "languages":     ("en", "choice", ("en", "en_hi_pa")),
+        # who can say yes to an update (updates.py): someone who lives here (HUMAN_NAME and HOUSEHOLD) or only you,
+        # by face; or anyone who talks to him. Every one of them only gets versions already approved.
+        "updates_by":    ("household", "choice", ("household", "owner", "anyone")),
     },
     "clock": {
         "hour_format":   (12, "choice", (12, 24)),

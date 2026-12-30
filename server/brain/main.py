@@ -45,7 +45,8 @@ import time
 
 import websockets
 
-from . import computer, config, decisions, drawing, faces, mouth, people, personality, pictionary, settings, weather
+from . import computer, config, decisions, drawing, faces, mouth, people, personality, pictionary, settings, updates, \
+    weather
 from . import focus as focus_mode
 from . import watch as watch_mode
 from .body import Body
@@ -61,6 +62,7 @@ from .tracker import Tracker
 robot_socket: websockets.ServerConnection | None = None
 robot_peer: str | None = None      # the connected robot's address, and when it last sent anything (it sends a
 robot_heard_at = 0.0               # heartbeat every 5 s, and mic audio and camera frames far more often)
+robot_mic_at = 0.0                 # when sound (not pure silence) last came from its microphone (updater.py's test)
 robot_fw = ""                      # its firmware version, from its hello
 _greeting = 0                      # connections still saying hello (each may hold a message for up to 2 s)
 MAX_GREETING = 8
@@ -192,7 +194,7 @@ def robot_health(hello: dict) -> str:
 
 
 async def handle_robot(websocket: websockets.ServerConnection) -> None:
-    global robot_socket, roam_moving_until, robot_peer, robot_heard_at, robot_fw, _greeting
+    global robot_socket, roam_moving_until, robot_peer, robot_heard_at, robot_mic_at, robot_fw, _greeting
     peer = websocket.remote_address[0] if websocket.remote_address else "?"
     # Anyone on the WiFi can reach this port, so the first message must be a
     # hello carrying the shared token from server/.env. Anything else is
@@ -264,6 +266,8 @@ async def handle_robot(websocket: websockets.ServerConnection) -> None:
                 robot_heard_at = time.time()
             if isinstance(message, bytes):
                 kind = message[:1]
+                if kind == b"\x01" and any(message[1:]):
+                    robot_mic_at = time.time()
                 if kind == b"\x01" and ears is not None and len(message) % 2 == 1:
                     ears.push_audio(message[1:])  # 1 type byte + whole 16-bit samples
                 elif kind == b"\x02":
@@ -1449,6 +1453,85 @@ async def first_hello_blocked(wait: float = 5.0) -> str:
     return ""
 
 
+# ── Updates and restarts, by voice (updates.py; the launcher's updater.py does the work) ──
+
+update_offer = updates.Offer()
+
+
+async def update_say(line: str, face: str = "neutral") -> None:
+    """A fixed line of his, and he stays up for the answer."""
+    global awake_until
+    await send_to_robot({"type": "emotion", "name": face})
+    print(f"{config.ROBOT_NAME} [{face}]: {line}")
+    await say(line)
+    awake_until = time.time() + config.AWAKE_SECONDS
+
+
+async def update_talk(norm: str, called: bool, started_at: float) -> bool:
+    """What you said, if it was about updating or restarting him: True when it's dealt with here. The language model
+    has no part in this, so no conversation can talk him into one."""
+    loop = asyncio.get_running_loop()
+    ask = lambda what, body=None: loop.run_in_executor(None, updates.launcher, what, body)
+    answer = update_offer.answer(norm, started_at)
+    if answer == "no":
+        await update_say(updates.LINES["later"])
+        return True
+    if answer == "yes":
+        commit = update_offer.take()
+        await wake_up()
+        if not await update_allowed():
+            await update_say(updates.LINES["who"], "skeptical")
+            return True
+        await update_say(updates.LINES["installing"], "excited")
+        went = await ask("install", {"commit": commit})
+        if not went.get("ok"):
+            await update_say(updates.LINES["busy" if went.get("busy") else "cant"], "sad")
+        return True
+    what = updates.asked(norm, called, game.playing)
+    if not what:
+        return False
+    await wake_up()
+    if "check" in what:
+        await send_to_robot({"type": "emotion", "name": "thinking"})
+        found = await ask("check")
+        if found.get("result") == "available":
+            await update_say(updates.offer_line(found.get("says") or []), "excited")
+            update_offer.make(found["commit"])
+            return True
+        if "restart" not in what:
+            key = found.get("result")
+            await update_say(updates.LINES.get(key, updates.LINES["cant"]), "happy" if key == "none" else "sad")
+            return True
+    await update_say(updates.LINES["restarting"])
+    went = await ask("restart")
+    if not went.get("ok"):
+        await update_say(updates.LINES["busy" if went.get("busy") else "cant"], "sad")
+    return True
+
+
+async def update_allowed(wait: float = 5.0) -> bool:
+    """Whether someone who may say yes to an update is in view (settings: rocky.updates_by). It tells who is there,
+    not whose voice it was, which is enough: only approved versions can come."""
+    until = time.time() + wait      # his camera may only just have come on
+    while not updates.allowed(current_settings["rocky"]["updates_by"], people.recognizer.here(), people.roster()):
+        if time.time() > until:
+            return False
+        await asyncio.sleep(0.2)
+    return True
+
+
+async def update_result(result: str, says: list) -> None:
+    """The launcher is done: he says how it went, once he's free."""
+    if result not in updates.RESULTS:
+        return
+    for _ in range(60):
+        if not thinking and not speaking_now():
+            break
+        await asyncio.sleep(0.5)
+    await wake_up()
+    await update_say(updates.RESULTS[result], "sad" if result == "not_installed" else "happy")
+
+
 async def gesture_seen(name: str) -> None:
     """A wave from perception, while he's asleep, wakes him (the only gesture that does anything)."""
     global awake_until
@@ -1611,6 +1694,7 @@ def console_state() -> dict:
         "computer": computer.controller.status(),
         "focus": focus.status(),
         "first_hello": first_hello.status(),
+        "robot_mic_ago": round(time.time() - robot_mic_at, 1) if robot_mic_at else None,
     }
 
 
@@ -1792,6 +1876,8 @@ async def _console_command(action: str, payload: dict) -> dict:
             asyncio.create_task(say_first_hello(practice=True))
         else:
             raise ValueError("do must be arm, cancel or practice")
+    elif action == "update_result":
+        asyncio.create_task(update_result(str(payload.get("result")), payload.get("says") or []))   # the launcher's
     elif action == "settings_reload":
         await reload_settings()
     else:
@@ -1996,6 +2082,8 @@ async def _handle_heard(item: tuple[str, float, float, float]) -> None:
         _called_at = ended_at
     if what := first_hello.asked(normalize(question), called):
         await first_hello_asked(what)
+        return
+    if await update_talk(normalize(question), called, started_at):
         return
     lines = personality.LINES
     if (watcher.active or watcher.reminding) and any(p in norm for p in config.WATCH_STOP_PHRASES) \

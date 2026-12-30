@@ -32,9 +32,17 @@ if [ ! -x "$PY" ]; then
   exit 1
 fi
 
+# Someone's hand-started launcher holds the same port: the new one couldn't start next to it.
+if ! launchctl print "gui/$(id -u)/$LABEL" >/dev/null 2>&1 && curl -s -o /dev/null -m 3 http://localhost:8766/launcher/state; then
+  echo "Rocky's launcher is already running, started by hand. Stop that one first, then run this again."
+  exit 1
+fi
+
 START_BRAIN=0
 [ "$1" = "--start-brain" ] && START_BRAIN=1
-mkdir -p "$HOME/Library/LaunchAgents" "$HERE/debug"
+# The log lives in your Library: launchd itself may not write to the Desktop or Documents.
+LOG="$HOME/Library/Logs/desk-robot-launcher.log"
+mkdir -p "$HOME/Library/LaunchAgents" "$HOME/Library/Logs"
 
 cat > "$PLIST" <<PLISTEOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -50,8 +58,8 @@ cat > "$PLIST" <<PLISTEOF
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
   <key>ProcessType</key><string>Interactive</string>
-  <key>StandardOutPath</key><string>$HERE/debug/launcher.log</string>
-  <key>StandardErrorPath</key><string>$HERE/debug/launcher.log</string>
+  <key>StandardOutPath</key><string>$LOG</string>
+  <key>StandardErrorPath</key><string>$LOG</string>
 </dict>
 </plist>
 PLISTEOF
@@ -59,6 +67,18 @@ PLISTEOF
 launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
 launchctl bootstrap "gui/$(id -u)" "$PLIST"
 launchctl kickstart "gui/$(id -u)/$LABEL"   # RunAtLoad doesn't always start it straight away
-echo "Installed. The dashboard starts at login: http://localhost:8766/"
+n=0
+until curl -s -o /dev/null -m 2 http://localhost:8766/launcher/state; do
+  n=$((n + 1))
+  if [ "$n" -ge 30 ]; then
+    echo "Installed, but it isn't answering. Last lines of $LOG:"
+    tail -5 "$LOG" 2>/dev/null || true
+    echo "If they say \"Operation not permitted\", macOS is keeping it out of this folder: allow Python under"
+    echo "System Settings > Privacy & Security > Files and Folders (or Full Disk Access), then run this again."
+    exit 1
+  fi
+  sleep 1
+done
+echo "Installed and running. It starts at login: http://localhost:8766/"
 [ "$START_BRAIN" = 1 ] && echo "The brain server starts with it."
 echo "The first time the brain uses the microphone, macOS asks for permission for Python: allow it."

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import collections
 import http.client
+import importlib
 import json
 import os
 import subprocess
@@ -34,7 +35,8 @@ sys.path.insert(0, str(HERE))
 # The environment as this was started, before brain.config copies server/.env into it. Each brain gets this one,
 # so it reads .env itself, fresh: with the copy, a key changed in .env stayed the old one until the launcher restarted.
 LAUNCH_ENV = dict(os.environ)
-from brain import characters, config, faces, settings  # noqa: E402  (all standard-library only)
+from brain import characters, computer, config, faces, settings  # noqa: E402  (all standard-library only)
+from updater import Updater  # noqa: E402
 
 PORT = int(os.environ.get("ROCKY_DASHBOARD_PORT", "8766"))
 BIND = "127.0.0.1"
@@ -80,6 +82,7 @@ class Brain:
         # started two brains: the second found the ports taken and quit, the launcher kept that one, and the
         # running brain looked "started elsewhere" with nothing able to stop it.
         self.control = threading.RLock()
+        self.stopping = False   # someone here asked it to stop (else, if it ends, it died: updater.py)
 
     def running(self) -> bool:
         return self.proc is not None and self.proc.poll() is None
@@ -114,7 +117,8 @@ class Brain:
             return "already running"
         if self.external():
             return "a brain started elsewhere is already running"
-        env = dict(LAUNCH_ENV, PYTHONUNBUFFERED="1")
+        env = dict(LAUNCH_ENV, PYTHONUNBUFFERED="1", ROCKY_LAUNCHER_PORT=str(PORT))   # (the port: brain/updates.py)
+        self.stopping = False
         self.log("── launcher: starting the server ──")
         self.proc = subprocess.Popen(
             [brain_python(), "-u", "-m", "brain.main"], cwd=HERE, env=env, text=True, bufsize=1,
@@ -147,6 +151,7 @@ class Brain:
         if not self.running():
             return "a brain started elsewhere: stop it where it runs" if self.external() else "not running"
         proc = self.proc
+        self.stopping = True
         self.log("── launcher: stopping the server ──")
         try:
             proc.stdin.write("quit\n")       # the brain's own console: shuts down cleanly
@@ -262,6 +267,37 @@ def brain_request(method: str, path: str, body: bytes | None = None, headers: di
     return c, c.getresponse()
 
 
+def brain_status() -> dict | None:
+    try:
+        c, r = brain_request("GET", "/status", timeout=3)
+        data = json.loads(r.read())
+        c.close()
+        return data if r.status == 200 and isinstance(data, dict) else None
+    except (OSError, ValueError, http.client.HTTPException):
+        return None
+
+
+def tell_brain(result: str, says: list[str]) -> None:
+    """How an update or restart went, for him to say out loud."""
+    try:
+        c, r = brain_request("POST", "/api/update_result", json.dumps({"result": result, "says": says}).encode(),
+                             {"X-Rocky-Console": "1", "Content-Type": "application/json"})
+        r.read()
+        c.close()
+    except (OSError, http.client.HTTPException):
+        pass   # it's in the log either way
+
+
+def reload_shared() -> None:
+    """An update changed the files: this process takes on the new versions of the parts it shares with the brain, or
+    it would save settings by the old list and drop the ones the update brought."""
+    for module in (computer, settings, characters, faces, config):
+        importlib.reload(module)
+
+
+updater = Updater(HERE.parent, brain, brain_python, brain_status, tell_brain, LAUNCH_ENV, reload_shared)
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "desk-robot"
     sys_version = ""
@@ -330,6 +366,8 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/launcher/state":
             # with the active personality's name, so an open page follows a switch or a rename without a reload
             return self._json(200, {**brain.state(), "name": active_name()})
+        if url.path == "/launcher/update":
+            return self._json(200, updater.state())
         if url.path == "/launcher/log":
             try:
                 after = int((q.get("after") or ["0"])[0])
@@ -387,6 +425,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(200, {"ok": True, "result": brain.stop()})
             if path == "/launcher/restart":
                 return self._json(200, {"ok": True, "result": brain.restart()})
+            if path == "/launcher/update/check":
+                return self._json(200, updater.check())
+            if path == "/launcher/update/install":
+                # only the exact version `check` offered (updater.py compares it again with the approved branch)
+                commit = str(self._body().get("commit") or "")
+                return self._json(200, {"ok": bool(commit) and updater.begin(commit), "busy": updater.busy.locked()})
+            if path == "/launcher/update/restart":
+                return self._json(200, {"ok": updater.begin(None), "busy": updater.busy.locked()})
             if path == "/launcher/console":
                 brain.send(str(self._body().get("line", "")))
                 return self._json(200, {"ok": True})
@@ -494,6 +540,7 @@ def main() -> None:
     srv = ThreadingHTTPServer((BIND, PORT), Handler)
     srv.daemon_threads = True
     print(f"{config.ROBOT_NAME} dashboard: http://localhost:{PORT}/  (this computer only)")
+    updater.recover()
     if os.environ.get("ROCKY_START_BRAIN") == "1":
         brain.start()
     try:

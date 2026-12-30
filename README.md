@@ -503,6 +503,35 @@ accounts):
 
 Without a key he opens Spotify's search for you to pick from.
 
+### Update or restart him by voice
+
+"Hey Rocky, check for updates" makes him look for a newer brain. He says what's new and asks; on your yes he installs
+it, restarts, and says when he's back (about a minute). "Hey Rocky, restart" just restarts him. Both need him to have
+been started by the launcher.
+
+**Which versions he can install.** Only what is on the branch `rocky-approved` of the repo he runs from. Move that
+branch only after his human has said yes to that exact version; nothing said to Rocky can point him anywhere else.
+Who can say yes to him is a setting (your household by face, only you, or anyone).
+
+To release a version: it must contain everything he runs now, add a line in his words to `server/whats_new.json` (with
+a new id), have its tests pass, and then
+
+```bash
+git push origin <the approved commit>:refs/heads/rocky-approved
+```
+
+**If it goes wrong.** The new version is first loaded in a temporary folder while he keeps running. After the switch it
+must start, get the robot back and receive sound from its microphone; if not, or if it stops by itself within two
+minutes, the old version comes back and that one isn't offered again. An update cut off by a power cut is undone at the
+next start.
+
+**What it never touches.** `server/.env`, `server/settings.json`, face photos, personalities: a version that changes
+any of them is refused. Changes to `launcher.py`, `updater.py`, `install_launcher.sh` or `requirements.txt` are done at
+the computer, and the robot's own firmware isn't updated this way. The details are in `server/updater.py`.
+
+`server/install_launcher.sh --start-brain` starts him at login. If his folder is on the Desktop or in Documents, macOS
+asks to let Python into it: allow it.
+
 ### Focus mode
 
 Say **"Rocky, help me focus for 25 minutes"**, or pick a length on the
