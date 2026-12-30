@@ -463,21 +463,23 @@ class FollowTests(unittest.TestCase):
     def test_the_false_alarms_of_18_38(self):
         """2026-12-30: 30, then 20 and 0 within two seconds, then to sleep with the camera stopping. The pictures still
         showed him up at 30 and he was sent back there, twice."""
-        for wait in (0.3, 1.0, 2.0):
+        for wait in (None, 0.3, 1.0, 2.0):
             for fps in (2, 5, 9):
-                for lag in (0.3, 1.0):
+                for lag, stirs in ((0.3, 0), (1.0, 0), (0.3, 3)):
                     sim = self.tilted_at(30, fps=fps, lag=lag)
                     t = sim.tracker
-                    self.told(sim, 20)
                     sim.tilt_stays = 29                        # what the pictures show from here on
-                    sim.run(wait)
+                    sim.off = stirs                            # (and something in them changes, but not from tilting)
+                    if wait:
+                        self.told(sim, 20)
+                        sim.run(wait)
                     self.told(sim, 0)
                     sim.run(1.6)
                     self.told(sim, 0)                          # to sleep: centered again, fewer pictures, a late burst
                     t.asleep, sim.fps, sim.stall_until = True, 2, sim.now + 2.5
                     sim.run(12)
                     self.assertEqual((t._tilt_fails, t.tilt_locked), (0, False), (wait, fps, lag))
-                    self.assertEqual({d for _, _, d in sim.sent}, {20, 0}, (wait, fps, lag))    # never up again
+                    self.assertLessEqual({d for _, _, d in sim.sent}, {20, 0}, (wait, fps, lag))    # never up again
                     self.assertEqual(t.motion["tilt"].target, 0)
 
     def test_no_failure_without_good_pictures(self):
