@@ -45,7 +45,7 @@ class Sim:
         self.finder.clock, self.finder.sleep = (lambda: self.now), self.sleep
         self.finder.started = None
         self.sent, self.next_frame, self.stall_until, self.track = [], self.now, 0.0, []
-        self.queue, self.off = [], off
+        self.queue, self.off, self.blur = [], off, 40.0
         self.bodies = {}
         if see_bodies:
             self.tracker.bodies = lambda img: self.bodies[id(img)][1]
@@ -72,7 +72,7 @@ class Sim:
     def picture(self):
         """Faces as the camera sees them now."""
         pan, tilt, boxes, bodies = self.head(), self.head("tilt"), [], []
-        moving = self.real["pan"].vel or self.real["tilt"].vel
+        moving = max(abs(m.vel) for m in self.real.values()) > self.blur      # too blurred to make anyone out
         for p in self.people:
             dx, dy = p.pan - pan, tilt - p.tilt
             if not moving and abs(dx) < 80:      # their body: from the head down, 30 degrees wide at the shoulders
@@ -100,7 +100,7 @@ class Sim:
             self.queue.append((self.now + self.lag, self.picture()))
         while self.queue and self.now >= max(self.queue[0][0], self.stall_until):
             _, (boxes, gray, bodies) = self.queue.pop(0)
-            img = np.zeros((H, W, 3), np.uint8)
+            img = np.broadcast_to(np.uint8(0), (H, W, 3))
             self.bodies[id(img)] = (img, bodies)       # (kept, so ids stay unique)
             self.tracker.observe(boxes, W, H, gray, self.now, self.now, True, img)
 
@@ -392,6 +392,81 @@ class FollowTests(unittest.TestCase):
         sim.tracker.free = lambda: False
         sim.run(5)
         self.assertEqual(sim.sent, [])
+
+
+class WalkTests(unittest.TestCase):
+    """Someone walks past at a normal pace: some 30 degrees a second at two metres."""
+
+    def walk(self, to, start=-50, speed=30.0, away=False, blind=0.3, **sim):
+        sim = Sim([Person("Alex", start, clear=0.4)], **{"play": 14, "fps": 5, "lag": 0.35, "see_bodies": True, **sim})
+        sim.tracker.measure = lambda a, b: None if a is None or b is None or sim.rng.random() < blind else (
+            b[0] - a[0] + sim.rng.gauss(0, 0.6))
+        sim.run(1)
+        self.assertEqual(sim.find()[0], "Alex")
+        real, person, seen = sim.picture, sim.people[0], []
+
+        def picture():
+            boxes, gray, bodies = real()
+            hidden = (away and walking) or sim.rng.random() < 0.15
+            return [] if hidden else boxes, gray, bodies
+        sim.picture = picture
+        for goal in to:
+            walking = True
+            while abs(person.pan - goal) > 0.01:
+                person.pan += max(-speed * 0.01, min(speed * 0.01, goal - person.pan))
+                sim.step()
+                if sim.tracker.walking and round(sim.now * 100) % 10 == 0:
+                    sim.tracker._aim_ahead(sim.now)
+                seen.append(abs(sim.head() - person.pan) < 33)
+            walking = False
+            sim.run(1.5)
+        sim.run(4)
+        self.assertEqual(sim.tracker.fails, [])
+        return sim, sum(seen) / len(seen)
+
+    def test_keeps_up_with_someone_walking(self):
+        for speed, share in ((12, 0.95), (30, 0.8)):
+            for play, off in ((14, 0), (12, -6)):
+                for fps in (5, 9):
+                    for seed in (1, 2):
+                        case = (speed, play, fps, seed)
+                        sim, seen = self.walk((50, -20), speed=speed, play=play, off=off, fps=fps, seed=seed)
+                        self.assertGreater(seen, share, case)
+                        self.assertLess(abs(sim.head() + 20), 16, case)
+                        self.assertFalse(sim.tracker.walking, case)
+
+    def test_by_their_body_when_they_look_away(self):
+        for seed in (1, 2, 3):
+            sim, seen = self.walk((50,), away=True, seed=seed)
+            self.assertGreater(seen, 0.8, seed)
+            self.assertLess(abs(sim.head() - 50), 16, seed)
+
+    def test_looks_on_the_side_where_they_left(self):
+        for start, to in ((0, 70), (10, -60)):
+            sim, _ = self.walk((to,), start=start, speed=110)       # they run
+            self.assertLess(abs(sim.head() - to), 16, to)
+
+    def test_no_walking_in_late_pictures_of_his_own_turn(self):
+        """The person stands still and the whole room moves: that's him."""
+        sim = Sim([Person("Alex", 20)], play=0)
+        sim.tracker.attending = True
+        sim.run(3)
+        t = sim.tracker
+        for pan in (0.0, 8.0, 16.0):
+            t.observe([((int(200 + 6 * pan), 300, 70, 70), "Alex")], W, H, (pan, 0.0), sim.now, sim.now, True, None)
+            sim.now += 0.2
+            self.assertFalse(t.walking)
+
+    def test_a_neck_that_sticks_while_they_walk(self):
+        sim = Sim([Person("Alex", 0)], stuck_at=4.0)
+        sim.tracker.attending = True
+        sim.run(2)
+        while sim.people[0].pan < 60:
+            sim.people[0].pan += 0.3
+            sim.step()
+        sim.run(12)
+        self.assertGreater(len(sim.tracker.fails), 0)
+        self.assertLess(len(sim.moves()), 40)
 
 
 class SpokenToTests(unittest.TestCase):
