@@ -376,7 +376,7 @@ class Profiles(Base):
         self.assertIsNone(self.m.profile("Sonia")["first_met"])
 
     def test_the_dashboard_lists_people_with_their_face_and_voice(self):
-        from brain import people
+        people = memory.people   # (the one memory.py uses, even after the launcher's tests load the brain afresh)
         with mock.patch.object(people, "PEOPLE_DIR", self.folder / "people"):
             folder = people._folder("Sonia")
             folder.mkdir(parents=True)
@@ -410,10 +410,11 @@ class MainProfiles(Base):
             folder.mkdir(parents=True)
             (folder / people.LEARNED).write_bytes(b"x")
             (folder / "photo.jpg").write_bytes(b"x")
+            (folder / "rocky-1.jpg").write_bytes(b"x")
+            (folder / "auto-1.jpg").write_bytes(b"x")
             out = main.delete_person("Priya")
             self.assertEqual((out["voice"], out["face_learned"]), (True, True))
-            self.assertFalse((folder / people.LEARNED).exists())
-            self.assertTrue((folder / "photo.jpg").exists())          # photos put there by hand stay
+            self.assertEqual([f.name for f in folder.iterdir()], ["photo.jpg"])   # photos put there by hand stay
             forget_voice.assert_called_once_with("Priya")
             main.delete_person("Sonia")                                # someone in the settings: memories only
             forget_voice.assert_called_once()
@@ -459,7 +460,7 @@ class VoiceGate(Base):
                 mock.patch.object(main, "send_to_robot", mock.AsyncMock()), \
                 mock.patch.object(main.asyncio, "create_task", lambda c: c.close()):
             asyncio.run(main.voice_learn("Priya", turn))
-            self.assertEqual(said, [("meet_first", "Priya")])
+            self.assertEqual(said, [("guest", "Priya")])
             begin.assert_not_called()
             self.m.meet("Priya", agreed=True)
             asyncio.run(main.voice_learn("Priya", turn))

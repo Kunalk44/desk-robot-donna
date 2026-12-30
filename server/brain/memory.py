@@ -49,6 +49,8 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import config, people   # (both import nothing of this)
+
 SERVER = Path(__file__).resolve().parent.parent
 MEMORY_DIR = SERVER / "memory"
 FILE = "memory.json"
@@ -308,6 +310,11 @@ class Memory:
         """Has a profile: he may keep things about them, and learn their face and voice."""
         return bool(name) and (name or "").lower() in self.profiles
 
+    def may_keep(self, name: str | None) -> bool:
+        """May he learn this person's face or voice? Those in the settings, and guests who said he may remember them
+        (`meet`). With long memory off there are no profiles, and nobody to ask: as it was before."""
+        return bool(name) and (not ENABLED or self.known(name) or (name or "").lower() in people.roster())
+
     def talked(self, name: str, now: float | None = None) -> None:
         """He's sure `name` was talking to him just now."""
         now = now or time.time()
@@ -474,7 +481,6 @@ def _label(p: dict) -> str:
 
 def _links(name: str) -> dict:
     """Where his face photos and voice numbers for them are, if any (server/people/<name>/)."""
-    from . import people
     try:
         folder = people._folder(name)
         photos = sum(1 for f in folder.iterdir() if f.suffix.lower() in people.PHOTO_TYPES) if folder.is_dir() else 0
@@ -485,7 +491,6 @@ def _links(name: str) -> dict:
 
 
 def _owner() -> str:
-    from . import config
     return config.HUMAN_NAME
 
 

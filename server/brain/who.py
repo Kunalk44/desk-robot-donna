@@ -29,7 +29,7 @@ from typing import NamedTuple
 
 import numpy as np
 
-from . import config, people, voices
+from . import config, memory, people, voices
 from .voices import Turn
 
 KNOWN = 0.60          # from here up he calls them by name
@@ -168,7 +168,7 @@ class Asker:
             return
         for wrong in {denied, took} - {None, name}:
             voices.recognizer.voices.doubt(wrong, sound)
-        if name:
+        if name and memory.store.may_keep(name):
             voices.recognizer.voices.vouch(name, sound, now)
 
     # ── for the model ──
@@ -195,6 +195,8 @@ class Asker:
         """Take this moment as an example, if it's certain who it was. Returns what he learned ("voice", "face")."""
         now = now or time.time()
         if turn is None or s.how != "voice, face" or turn.seconds < voices.LEARN_SECONDS:
+            return []
+        if not memory.store.may_keep(s.name):
             return []
         if not voices.recognizer.voices.is_theirs(s.name, turn.print):
             return []                  # sure only thanks to what he learned since: not a measure

@@ -668,8 +668,8 @@
           <h3 class="label">Notes and talks</h3>
           <ul class="results" id="memlist" aria-live="polite"></ul>
           <p class="hint">Notes and conversation summaries, kept only on this computer. Private ones show only whose they
-            are; only their person hears them. Deleting a person deletes their profile and memories (a guest's voice
-            and learned face too); face photos you added stay in server/people/. Delete anything here; by voice: "forget that", "what do you know about me?"</p>
+            are; only their person hears them. Deleting a person deletes their profile and memories (a guest's voice,
+            and the face pictures he took, too); face photos you added stay in server/people/. Delete anything here; by voice: "forget that", "what do you know about me?"</p>
         </div>
         <div class="card">
           <h2 class="label"><span>Focus</span><span class="sonar-state" id="focusstate">—</span></h2>
@@ -1704,7 +1704,7 @@ const FaceKit = (() => {
       $("mempeople").replaceChildren(...ppl.map(p => {
         const li = document.createElement("li"), span = document.createElement("span"), b = document.createElement("button");
         span.textContent = p.text; b.type = "button"; b.textContent = "Delete";
-        const keeps = p.kind === "guest" ? "Their voice and the face details he learned go too; photos you added stay."
+        const keeps = p.kind === "guest" ? "Their voice, the pictures he took of them and what he learned of their face go too; photos you added stay."
           : "Their voice and face stay. To delete a voice, they say: Hey Rocky, forget my voice.";
         b.onclick = () => { if (confirm("Delete " + p.name + "'s profile and everything Rocky remembers about them?\n\n" + keeps))
           act("memory", { person: p.name }, "Deleted " + p.name + "'s profile and memories"); };

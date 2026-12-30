@@ -39,7 +39,7 @@ from typing import NamedTuple
 
 import numpy as np
 
-from . import config, people
+from . import config, memory, people
 from .turn import _fetch, _session
 
 SAMPLE_RATE = 16_000
@@ -505,9 +505,8 @@ def name_in(norm: str) -> str | None:
     nobody is, or more than one."""
     known = {p["name"].lower().split()[0]: p["name"] for p in people.roster().values()}
     known.update({d.name.lower().split()[0]: d.name for d in people.PEOPLE_DIR.glob("*") if d.is_dir()})
-    from . import memory           # (here: memory imports nothing of this)
-    if memory.ENABLED:             # guests who said he may remember them (memory.py profiles)
-        known.update({p["name"].lower().split()[0]: p["name"] for p in memory.store.profiles.values()})
+    if memory.ENABLED:             # guests who said he may remember them
+        known.update({p["name"].lower().split()[0]: p["name"] for p in list(memory.store.profiles.values())})
     known.pop("friend", None)      # nobody has set HUMAN_NAME
     found = set()
     for word in norm.split():
