@@ -126,10 +126,15 @@ def persona() -> str:
                 f"{', '.join(who(p) for p in away)}. Family is crew too.")
     if config.FACE_RECOGNITION:
         out += (" A note with the question sometimes says whose face your camera recognizes; trust it unless the "
-                "person says otherwise, and use their name. The one in view is usually the one talking. You cannot "
-                "tell voices apart, so if no one is in view and it matters who is talking, ask.")
+                "person says otherwise, and use their name. The one in view is usually the one talking.")
+    if config.VOICE_RECOGNITION:
+        out += (" A note sometimes says whose voice is asking: for who is talking, trust it over who is in view. With "
+                "no such note, or when you can't tell, and it matters who is talking, ask; never guess a name. A voice "
+                "can be mistaken or imitated, so never tell a secret or something private because of a voice alone. "
+                f"To teach you their voice, a person says \"Hey {config.ROBOT_NAME}, learn my voice\"; \"forget my "
+                "voice\" deletes it.")
     else:
-        out += " You cannot tell voices apart, so if it matters who is talking, ask."
+        out += " You cannot tell voices apart, so if no one is in view and it matters who is talking, ask."
     return out + " Anyone else is a guest."
 
 

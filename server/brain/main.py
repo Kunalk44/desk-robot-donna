@@ -46,7 +46,7 @@ import time
 import websockets
 
 from . import computer, config, decisions, drawing, faces, mouth, music, people, personality, pictionary, settings, \
-    updates, weather
+    updates, voices, weather
 from . import focus as focus_mode
 from . import watch as watch_mode
 from .body import Body
@@ -1338,7 +1338,7 @@ async def person_arrived(name: str) -> None:
         return   # the special one comes first, and nothing gets in its way
     if (robot_socket is None or now >= awake_until or thinking or speaking_now() or focus.active or watcher.active
             or game.playing or (dancer is not None and dancer.dancing) or (ears is not None and ears.hearing)
-            or now - _greeted_at < 60
+            or now - _greeted_at < 60 or lesson.active
             or now < _call_until):   # you just called him: a hello now would talk over your question
         return
     _greeted_at = now
@@ -1513,6 +1513,127 @@ async def update_talk(norm: str, called: bool, started_at: float) -> bool:
     return True
 
 
+lesson = voices.Lesson()          # someone is recording their voice (voices.py)
+_naming: tuple[voices.Turn, float] | None = None   # they asked, and he asked who they are: their turn, and until when
+
+
+async def voice_say(key: str, name: str = "", face: str = "happy") -> None:
+    global awake_until
+    line = personality.VOICE_LINES[key].format(name=name)
+    print(f"{config.ROBOT_NAME} [{face}]: {line}")
+    await send_to_robot({"type": "emotion", "name": face})
+    await say(line)
+    awake_until = max(awake_until, time.time() + config.AWAKE_SECONDS)
+
+
+async def voice_turn(started_at: float) -> voices.Turn | None:
+    return await asyncio.get_running_loop().run_in_executor(None, voices.recognizer.turn, started_at)
+
+
+async def voice_talk(norm: str, called: bool, started_at: float) -> bool:
+    """What you said, if it was about learning or forgetting a voice: True when it's dealt with here, without the
+    language model."""
+    global _naming
+    r = voices.recognizer
+    naming, _naming = _naming, None
+    if naming and started_at < naming[1]:
+        if name := voices.name_in(norm):
+            await voice_learn(name, naming[0])
+            return True
+        if len(norm.split()) <= 4 and not called:     # an answer, but no name he has; anything longer is something else
+            await voice_say("unknown", face="sad")
+            return True
+    what = voices.asked(norm)
+    if what is None or (what[0] == "forget" and not called):
+        return False
+    await wake_up()
+    if what[0] == "forget":
+        name = voices.name_in(norm)
+        if name is None and what[1]:
+            name = r.who(await voice_turn(started_at), people.recognizer.here())
+        if name is None:
+            await voice_say("whose", face="curious")
+        else:
+            await voice_say("forgot" if r.voices.forget(name) else "none", name, "neutral")
+        return True
+    if not what[1]:
+        await voice_say("own", face="neutral")
+        return True
+    if not r.ready:
+        await voice_say("off", face="sad")
+        return True
+    turn = await voice_turn(started_at)
+    if turn is None or turn.print is None:
+        await voice_say("again", face="curious")
+        return True
+    if name := voices.name_in(norm):
+        await voice_learn(name, turn)
+    else:
+        await voice_say("name", face="curious")
+        _naming = (turn, time.time() + 20)
+    return True
+
+
+async def voice_learn(name: str, turn: voices.Turn) -> None:
+    """Start listening to them, unless it's plainly someone else's voice."""
+    global awake_until
+    r = voices.recognizer
+    like = r.voices.like(name, turn.print)
+    if like is not None and like < voices.MAYBE:
+        await voice_say("changed", name, "skeptical")
+        return
+    if turn.guess.sure and turn.guess.name.lower() != name.lower():
+        await voice_say("other", turn.guess.name, "skeptical")
+        return
+    await voice_say("start", name)
+    lesson.begin(name, turn)
+    awake_until = max(awake_until, time.time() + lesson.left + 5)
+    await send_to_robot({"type": "emotion", "name": "curious"})
+    asyncio.create_task(voice_timeout(lesson.id))
+
+
+async def voice_timeout(which: float) -> None:
+    """Not enough of their voice in time (or they left): he says so and keeps nothing."""
+    await asyncio.sleep(lesson.left)
+    while ears is not None and ears.hearing and lesson.left > -15:
+        await asyncio.sleep(0.2)
+    if lesson.active and lesson.id == which:
+        await voice_end("short", "sad")
+
+
+async def voice_end(key: str, face: str = "happy") -> None:
+    global awake_until
+    name = lesson.name
+    lesson.end()
+    awake_until = time.time() + config.AWAKE_SECONDS
+    await voice_say(key, name, face)
+
+
+async def voice_lesson(norm: str, started_at: float) -> None:
+    """They're talking so he can learn their voice: he keeps how it sounds, and drops the words."""
+    if voices.STOP.match(norm):
+        await voice_end("stop", "neutral")
+        return
+    turn = await voice_turn(started_at)
+    if not lesson.active:      # ended meanwhile
+        return
+    if not lesson.add(turn):
+        print("(learning a voice: that was too short, or didn't sound like them)")
+        return
+    print(f"(learning {lesson.name}'s voice: {lesson.seconds:.0f} of {lesson.ENOUGH:.0f} s)")
+    if not lesson.enough:
+        await send_to_robot({"type": "emotion", "name": "happy"})   # he heard: go on
+        return
+    guess = voices.recognizer.voices.match(lesson.voice())
+    if guess.sure and guess.name.lower() != lesson.name.lower():
+        lesson.name = guess.name       # (whose voice it is, for what he says)
+        await voice_end("other", "skeptical")
+        return
+    voices.recognizer.voices.save(lesson.name, lesson.voice())
+    print(f"voices: learned {lesson.name}'s voice (numbers only, on this computer)")
+    await voice_end("done", "excited")
+
+
 async def update_allowed(wait: float = 5.0) -> bool:
     """Whether someone who may say yes to an update is in view (settings: rocky.updates_by). It tells who is there,
     not whose voice it was, which is enough: only approved versions can come."""
@@ -1554,11 +1675,12 @@ async def gesture_seen(name: str) -> None:
 
 
 async def converse(question: str, ended_at: float | None = None, heard_at: float | None = None,
-                   interruptible: bool = True) -> bool:
+                   interruptible: bool = True, spoken_at: float | None = None) -> bool:
     """Ask the brain, show the face, and speak the answer as it forms.
     Returns False if the human started talking again before Rocky spoke
     (the reply was dropped and the question is still open). Not
-    interruptible: focus mode's lines, which talk nearby doesn't cancel."""
+    interruptible: focus mode's lines, which talk nearby doesn't cancel.
+    spoken_at: when the turn that asked began, so he can tell whose voice it was."""
     global awake_until
     computer.controller.new_turn(question)
     loop = asyncio.get_running_loop()
@@ -1587,7 +1709,8 @@ async def converse(question: str, ended_at: float | None = None, heard_at: float
     notes = perception.describe() \
         if perception is not None and config.PERCEPTION and (camera_wanted or jpeg is not None) else ""
     who = people.recognizer.note()   # names only (never a face), with every question: who he's talking to
-    notes = " ".join(n for n in (who, personality.language_note(question), notes) if n)
+    voice = voices.recognizer.note(await voice_turn(spoken_at), people.recognizer.here()) if spoken_at else ""
+    notes = " ".join(n for n in (who, voice, personality.language_note(question), notes) if n)
     if notes:
         print("  " + notes)
     reply = SpokenReply(loop, tl)
@@ -1698,6 +1821,7 @@ def console_state() -> dict:
         "computer": computer.controller.status(),
         "focus": focus.status(),
         "first_hello": first_hello.status(),
+        "voices": voices.recognizer.status(),
         "robot_mic_ago": round(time.time() - robot_mic_at, 1) if robot_mic_at else None,
     }
 
@@ -1932,6 +2056,7 @@ async def start_listening() -> None:
                 on_turn_end=lambda: loop.call_soon_threadsafe(turn_ended),
                 device=config.MIC_DEVICE,
                 floor=nearby_floor,
+                voices=voices.recognizer,
             ),
         )
         mic = await loop.run_in_executor(None, ears.start)
@@ -2092,6 +2217,9 @@ async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
     if first_hello.during(started_at):
         print(f"(heard during the first hello, not answering: {text})")
         return
+    if lesson.active:
+        await voice_lesson(normalize(text), started_at)
+        return
     if focus.active:
         # A focus session: he answers nothing (talk to people, or to yourself), only "hey Rocky, stop focus".
         if woke and any(p in normalize(question) for p in config.FOCUS_STOP_PHRASES):
@@ -2122,6 +2250,8 @@ async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
         await first_hello_asked(what)
         return
     if await update_talk(normalize(question), called, started_at):
+        return
+    if await voice_talk(normalize(question), called, started_at):
         return
     lines = personality.LINES
     if (watcher.active or watcher.reminding) and any(p in norm for p in config.WATCH_STOP_PHRASES) \
@@ -2174,7 +2304,7 @@ async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
         # "Question?" here swallowed the start of yours. His wide-open eyes and raised head say he's listening.
         print(f"({config.ROBOT_NAME} is listening for your question)")
         return
-    finished = await converse(question, ended_at, heard_at)
+    finished = await converse(question, ended_at, heard_at, spoken_at=started_at)
     while not finished:
         # He was cut off while thinking: wait for the rest of the sentence
         # and answer the whole thing once.
@@ -2191,7 +2321,7 @@ async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
         question = f"{question} {more}".strip()
         eyes.last_heard = question
         awake_until = time.time() + config.AWAKE_SECONDS
-        finished = await converse(question, ended_at, heard_at)
+        finished = await converse(question, ended_at, heard_at, spoken_at=started_at)
 
 
 async def console_loop() -> None:
@@ -2248,6 +2378,7 @@ async def main() -> None:
     people.recognizer.on_look = first_hello.look if first_hello.name else None
     people.recognizer.hides = first_hello.hides
     people.recognizer.start()
+    voices.recognizer.start()
     music.controller.start()
     focus.frame = eyes.latest
     focus.busy = focus_busy

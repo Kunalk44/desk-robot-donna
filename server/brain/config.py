@@ -34,7 +34,7 @@ ROBOT_NAME = CHARACTER["name"] if CHARACTER else "Rocky"
 HUMAN_NAME = _settings.load()["rocky"]["human_name"] or os.environ.get("HUMAN_NAME", "friend")
 
 # Other people who live with you (comma-separated, e.g. "Sonia"), as HOUSEHOLD in server/.env. Rocky treats them as
-# crew he knows by name, not as guests. He can't tell voices apart yet, so he asks when it matters who is talking.
+# crew he knows by name, not as guests. He asks when it matters who is talking and he can't tell.
 # Each name can say who they are in brackets: "Sonia (wife)".
 HOUSEHOLD_RAW = os.environ.get("HOUSEHOLD", "")
 HOUSEHOLD = [re.sub(r"\s*\(.*", "", n).strip() for n in re.split(r",(?![^()]*\))", HOUSEHOLD_RAW) if n.strip()]
@@ -60,6 +60,10 @@ FIRST_HELLO_SIZE = "vga"    # bigger pictures than the everyday stream: he knows
 # folder (server/people/<name>/auto-*.jpg, the newest 20 kept), so he keeps up with haircuts, glasses and light.
 # LEARN_FACES=off in server/.env turns it off.
 LEARN_FACES = os.environ.get("LEARN_FACES", "on").strip().lower() not in ("off", "0", "false", "no")
+
+# Voice recognition (brain/voices.py): who is talking, for whoever recorded their voice ("hey Rocky, learn my voice").
+# All on this computer. VOICE_RECOGNITION=off in server/.env turns it off.
+VOICE_RECOGNITION = os.environ.get("VOICE_RECOGNITION", "on").strip().lower() not in ("off", "0", "false", "no")
 
 # Language model. The brain speaks the OpenAI-style chat API, which
 # OpenRouter, Anthropic and OpenAI all serve, so pick a provider and put its
