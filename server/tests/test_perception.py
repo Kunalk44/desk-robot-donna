@@ -64,6 +64,16 @@ class FakeHands:
         return SimpleNamespace(hand_landmarks=[lm], gestures=[[SimpleNamespace(category_name=self.category, score=0.9)]])
 
 
+class StopSignTests(unittest.TestCase):
+    def test_a_hand_held_up_while_he_talks(self):
+        def stops(looks):
+            p = P.Perception(eyes=None)
+            return [i for i, (palm, talking) in enumerate(looks) if p._stop_sign(palm, talking)]
+        self.assertEqual(stops([(True, True)] * 8), [2])                  # once
+        self.assertEqual(stops([(True, False)] * 8), [])                  # he isn't talking
+        self.assertEqual(stops([(True, True), (True, True), (False, True)] * 3), [])    # just passing by
+
+
 class WaveTests(unittest.TestCase):
     def run_looks(self, hands, awake=False):
         import cv2
