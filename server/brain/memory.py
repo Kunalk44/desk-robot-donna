@@ -15,8 +15,13 @@ its person is the one talking and nobody else known is in view. Everything else 
 Never kept (`sensitive`): health, money, passwords and codes. Talk from a TV or video isn't kept either; the
 summarizer is told to leave it out, and he only hears what's said to him anyway.
 
-What goes to the AI service: with each question, the short "what you remember" block below (the notes and summaries
-he may use right now); once per conversation, its words, to write the summary. Nothing else leaves the computer.
+What goes to the AI service (the same one that answers him, LLM_BASE_URL), and when:
+- With every question: the "Your long memory" block below, at most about 3,000 characters: the notes and the latest
+  four summaries he may use right now (private ones only while their person is talking alone with him).
+- When he uses the `memory` ability: its answer (what was kept or deleted, or the list for "what do you know about me").
+- Once per conversation, 3 minutes after it goes quiet: its words (who said what, as far as he's sure, and his
+  replies), plus up to 40 notes already kept (none of anyone else's private ones), to write the summary and pick notes.
+Nothing else leaves the computer: no audio, no pictures for memory, and the file itself is never uploaded.
 
 By voice: "remember that...", "forget that", "forget everything about me", "what do you know about me?" (the
 `memory` ability). On the dashboard: the list, with a delete button on each. MEMORY=off in server/.env turns it all
@@ -162,7 +167,7 @@ class Memory:
         allowed = {id(n) for n in self.mine(speaker)}
         with self.lock:
             if everything:
-                gone = [n for n in self.notes if speaker and n["about"].lower() == speaker.lower()]
+                return self.forget_person(speaker)[0] if speaker else []
             elif not (what or "").strip() or _norm(what) in ("that", "it", "this", "what i said", "the last one"):
                 gone = [n for n in self.notes if last is not None and n is last and id(n) in allowed]
             else:
@@ -180,11 +185,27 @@ class Memory:
             if gone:
                 ids = {id(n) for n in gone}
                 self.notes = [n for n in self.notes if id(n) not in ids]
-                if everything and speaker:
-                    self.summaries = [s for s in self.summaries
-                                      if not (s.get("private") and (s.get("about") or "").lower() == speaker.lower())]
                 self._save()
         return gone
+
+    def forget_person(self, name: str) -> tuple[list[dict], list[dict]]:
+        """"Forget everything about me": their notes, the household's notes that name them, and every summary of a
+        conversation they were in or that names them, shared ones too (a summary can't be cut down without asking the
+        model again, so it goes whole). Returns (notes, summaries) deleted."""
+        who = name.lower()
+        named = re.compile(rf"\b{re.escape(who)}\b", re.IGNORECASE)
+        with self.lock:
+            notes = [n for n in self.notes if n["about"].lower() == who
+                     or (n["about"] == HOUSEHOLD and named.search(n["text"]))]
+            summaries = [s for s in self.summaries
+                         if who in {p.lower() for p in s.get("people") or []}
+                         or (s.get("about") or "").lower() == who or named.search(s["text"])]
+            if notes or summaries:
+                gone = {id(x) for x in notes + summaries}
+                self.notes = [n for n in self.notes if id(n) not in gone]
+                self.summaries = [s for s in self.summaries if id(s) not in gone]
+                self._save()
+        return notes, summaries
 
     def delete(self, note_id: str) -> bool:
         """The dashboard's delete button: a note or a summary, by id."""
@@ -345,11 +366,19 @@ class Abilities:
             where = f"under {who}" + (" (private)" if note.get("private") else "") if who else \
                 "for the whole household (you aren't sure who is talking)"
             return (f"Kept {where}: {note['text']}" if result == "kept" else f"You knew that already: {note['text']}"), None
-        if action == "forget":
-            gone = self.store.forget(str(args.get("what") or ""), who, bool(args.get("everything")), self.last)
-            if args.get("everything") and not who:
+        if action == "forget" and args.get("everything"):
+            if not who:
                 return ("Nothing forgotten: you aren't sure who is talking, so you can't tell whose things to forget. "
                         "They can say it again near you, or delete it on the dashboard."), None
+            notes, summaries = self.store.forget_person(who)
+            self.last = None
+            if not notes and not summaries:
+                return f"There was nothing kept about {who}. Say so.", None
+            return (f"Deleted everything about {who}: {len(notes)} notes and {len(summaries)} summaries of "
+                    "conversations they were in or that named them, shared ones too. Tell them plainly, with the "
+                    "numbers."), None
+        if action == "forget":
+            gone = self.store.forget(str(args.get("what") or ""), who, False, self.last)
             if not gone:
                 return ("Found nothing of theirs or the household's that matches. Only their own things can be "
                         "forgotten by voice; the dashboard can delete anything."), None
@@ -444,7 +473,9 @@ class Notebook:
         sure = sorted({s for s, _, _ in turns if s})
         unsure = any(s is None for s, _, _ in turns)
         talk = "\n".join(f"{s or 'Someone (not sure who)'}: {q}\nRocky: {r}" for s, q, r in turns)
-        existing = "\n".join(f"- {n['about']}: {n['text']}" for n in self.store.notes[-40:]) or "- nothing yet"
+        mine = {x.lower() for x in sure}
+        shown = [n for n in self.store.notes if not n.get("private") or n["about"].lower() in mine][-40:]
+        existing = "\n".join(f"- {n['about']}: {n['text']}" for n in shown) or "- nothing yet"
         names = ", ".join([*sure, HOUSEHOLD])
         prompt = SUMMARY_PROMPT.format(names=names, kept=existing,
                                        when=time.strftime("%a %b %d, %I:%M %p", time.localtime(now or time.time())),
@@ -452,7 +483,7 @@ class Notebook:
         try:
             data = _first_json(ask(prompt))
         except Exception as e:   # no internet, no key: this one is lost, nothing else breaks
-            print(f"memory: could not summarize ({e})")
+            print(f"memory: could not summarize ({type(e).__name__})")   # never the words: they may be in the error
             return kept
         people = sure + (["someone"] if unsure else [])
         only = sure[0] if len(sure) == 1 and not unsure else None   # one sure person: a private summary is theirs

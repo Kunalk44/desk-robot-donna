@@ -103,6 +103,18 @@ class Forgetting(Base):
         self.say("Kunal", action="forget", everything=True)
         self.assertEqual(sorted(n["text"] for n in self.m.notes), ["Sonia likes chai", "trash day is Tuesday"])
 
+    def test_forget_everything_takes_shared_summaries_that_name_them(self):
+        self.m.add("Sonia loves the Jazz Vibes playlist", HOUSEHOLD)      # kept when he wasn't sure who said it
+        self.m.add("trash day is Tuesday", HOUSEHOLD)
+        self.m.add_summary("Kunal and Sonia planned dinner.", ["Kunal", "Sonia"])
+        self.m.add_summary("Kunal asked about the weather; Sonia's tea came up.", ["Kunal"])
+        self.m.add_summary("Kunal fixed the printer.", ["Kunal"])
+        out = self.say("Sonia", action="forget", everything=True)
+        self.assertIn("1 notes and 2 summaries", out)
+        self.assertEqual([n["text"] for n in self.m.notes], ["trash day is Tuesday"])
+        self.assertEqual([x["text"] for x in self.m.summaries], ["Kunal fixed the printer."])
+        self.assertIn("nothing kept", self.say("Sonia", action="forget", everything=True))
+
     def test_forget_everything_needs_a_sure_speaker(self):
         self.say("Kunal", action="remember", fact="Kunal likes jazz")
         out = self.say(None, action="forget", everything=True)
@@ -254,6 +266,29 @@ class Wiring(unittest.TestCase):
                 self.assertIsNone(main.sure_speaker(object(), ["Sonia"]))   # before the first hello: nobody
         with mock.patch.object(voices.recognizer, "who", return_value=None):
             self.assertIsNone(main.sure_speaker(object(), ["Kunal"]))       # a face alone isn't enough
+
+
+class Loop(unittest.TestCase):
+    def test_a_failed_summary_doesnt_stop_the_loop(self):
+        import asyncio
+        from brain import main
+        calls = {"n": 0}
+
+        def boom(ask):
+            calls["n"] += 1
+            raise RuntimeError("Sonia said something private")
+        real_sleep = asyncio.sleep
+
+        async def sleep(_):
+            if calls["n"] >= 2:
+                raise asyncio.CancelledError
+            await real_sleep(0)
+        with mock.patch.object(main.asyncio, "sleep", sleep), mock.patch.object(memory.notebook, "due", lambda: True), \
+                mock.patch.object(memory.notebook, "summarize", boom), mock.patch("builtins.print") as said:
+            with self.assertRaises(asyncio.CancelledError):
+                asyncio.run(main.memory_loop())
+        self.assertEqual(calls["n"], 2)                       # it carried on after the first failure
+        self.assertNotIn("Sonia", str(said.call_args_list))   # and no one's words in the log
 
 
 if __name__ == "__main__":
