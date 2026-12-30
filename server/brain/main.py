@@ -243,6 +243,10 @@ async def handle_robot(websocket: websockets.ServerConnection) -> None:
     robot_peer, robot_heard_at = peer, time.time()
     robot_fw = str(hello.get("fw", ""))
     print(f"robot connected! (fw {hello.get('fw', '?')}, {peer}{robot_health(hello)})")
+    if not speaking_now():
+        # A link lost mid-reply loses the end of it too: the robot would wait for more of its voice for good, and it
+        # sends no mic sound while it talks, so he'd be deaf. Harmless when it isn't talking.
+        await send_to_robot({"type": "speak_end"})
     pick_mic_source()
     await update_robot_mic()
     await send_camera_rate()
@@ -1198,6 +1202,7 @@ class SpokenReply:
             await asyncio.wait_for(robot_speak_done.wait(), timeout=total / 32000 + 5)
         except asyncio.TimeoutError:
             print("(robot never said it finished speaking)")
+            await send_to_robot({"type": "speak_end"})   # it may have been lost with the link: see where it connects
 
     async def _play_mac(self, first: bytes) -> None:
         """No robot, or the voice set to the computer: play each sentence on the Mac as soon as it's complete."""
