@@ -46,6 +46,7 @@ DOWNLOADS = {  # file: (url, sha256)
 }
 RECENT = 2.5          # seconds a sighting counts as "now"
 FACE_HALF_WIDTH_M = 0.07
+STOP_LOOKS = 3        # an open hand held up at him while he talks, seen this many looks in a row: stop
 ASLEEP_FPS = 5.0      # looks per second while he's asleep: hands only, enough to catch a wave
 
 
@@ -76,7 +77,7 @@ def ensure_models() -> None:
 class Perception:
     def __init__(self, eyes, on_gesture: Callable[[str], None] | None = None) -> None:
         self.eyes = eyes
-        self.on_gesture = on_gesture       # called (from this thread) with "wave"
+        self.on_gesture = on_gesture       # called (from this thread) with "wave" or "stop"
         self.awake: Callable[[], bool] = lambda: True   # main.py: is Rocky awake? Asleep = hands only
         self.paused: Callable[[], bool] = lambda: False  # main.py: hold off (your words are being transcribed)
         self.enabled = True
@@ -89,6 +90,8 @@ class Perception:
         self._waved_at = 0.0
         self._palm: deque = deque(maxlen=20)    # (time, wrist x 0..1) while an open hand is up
         self._event_at: dict[str, float] = {}
+        self.talking: Callable[[], bool] = lambda: False   # main.py: he's talking, and may be stopped
+        self._held = 0                          # looks in a row with an open hand up while he talks
         self._frame_at = 0.0
         self._looks = 0
 
@@ -160,7 +163,11 @@ class Perception:
             self._frame_at = at
             # a wave: an open hand that moves side to side
             palm = next((wx for p, _, wx in hands if p), None)
-            if palm is not None:
+            talking = self.talking()
+            stop = self._stop_sign(palm is not None, talking)
+            if talking:
+                self._palm.clear()       # (his head sways while he talks: a still hand would look like a wave)
+            elif palm is not None:
                 self._palm.append((now, palm))
             recent = [x for t, x in self._palm if now - t < 1.5]
             if len(recent) >= 4 and max(recent) - min(recent) > 0.06 and now - self._waved_at > 4:
@@ -179,9 +186,16 @@ class Perception:
                 self.boxes = face_boxes + hand_boxes
             elif not awake:
                 self.boxes = hand_boxes
+        if stop and self.on_gesture is not None:
+            self.on_gesture("stop")
         if waved and self._event_at.get("wave", 0) < now - 3 and self.on_gesture is not None:
             self._event_at["wave"] = now
             self.on_gesture("wave")
+
+    def _stop_sign(self, palm: bool, talking: bool) -> bool:
+        """Once, when an open hand has been held up at him for STOP_LOOKS while he talks."""
+        self._held = self._held + 1 if palm and talking else 0
+        return self._held == STOP_LOOKS
 
     def _read_face(self, res, w: int, h: int, now: float) -> dict | None:
         if not res.face_landmarks:

@@ -6,6 +6,13 @@ What he keeps, in server/memory/memory.json on this computer (never committed, l
 - Summaries: two or three sentences per conversation. Never a transcript: the conversation's words live only in
   memory (RAM) until it's summarized, and are gone after that or when the brain stops.
 
+Profiles: one per person he knows, by name: how they're connected to the household, when he met them, when he
+last talked with them, and (from their notes) what they like and what to follow up on. Kunal, the household and
+FAMILY get one from the settings at start (`seed`); the family's stay empty until he meets them. Someone new gets one
+only after telling him their name and clearly agreeing when he asks to remember them (`meet`): until then nothing
+about them is kept. He never asks a child, or a voice from a TV. Face photos and voice numbers stay in server/people/;
+a profile only points to them.
+
 Who it's about: a note goes under a person only when he's sure who spoke (main.py sets `context.speaker` to a name
 only then). Otherwise it's about the household, or not kept: a private note needs a sure speaker.
 
@@ -42,6 +49,8 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import config, people   # (both import nothing of this)
+
 SERVER = Path(__file__).resolve().parent.parent
 MEMORY_DIR = SERVER / "memory"
 FILE = "memory.json"
@@ -59,6 +68,8 @@ ENABLED = MODE != "off"
 SUMMARIES = MODE == "full"
 
 HOUSEHOLD = "household"
+KINDS = ("fact", "like", "follow_up")   # a note is a plain fact, something they like, or something to ask about later
+FOLLOW_UP_DAYS = 14                     # a follow-up is dropped from his prompt after this long
 MAX_NOTES = 500             # oldest go first past this
 MAX_SUMMARIES = 60
 PROMPT_NOTES = 40           # at most this many notes in his prompt
@@ -105,6 +116,7 @@ class Memory:
         self.lock = threading.Lock()
         self.notes: list[dict] = []
         self.summaries: list[dict] = []
+        self.profiles: dict[str, dict] = {}   # lowercase name -> profile
         self.loaded = False
 
     # ── the file ───────────────────────────────────────────────────────────
@@ -114,7 +126,9 @@ class Memory:
     def load(self) -> None:
         path = self._path()
         try:
-            data = json.loads(path.read_text())
+            text = path.read_text()
+            data = json.loads(text)
+            self._backup(path, text, data)
         except FileNotFoundError:
             data = {}
         except (OSError, json.JSONDecodeError) as e:
@@ -128,18 +142,33 @@ class Memory:
         with self.lock:
             self.notes = [n for n in data.get("notes", []) if isinstance(n, dict) and n.get("text")]
             self.summaries = [s for s in data.get("summaries", []) if isinstance(s, dict) and s.get("text")]
+            self.profiles = {k: p for k, p in (data.get("profiles") or {}).items() if isinstance(p, dict) and p.get("name")}
             self.loaded = True
+
+    @staticmethod
+    def _backup(path: Path, text: str, data: dict) -> None:
+        """A copy of the file as it was at start (memory.json.bak), and once, before profiles were added to it, a
+        copy that's never overwritten (memory.before-profiles.json): nothing he knew is lost to an update."""
+        try:
+            path.with_name(FILE + ".bak").write_text(text)
+            first = path.with_name("memory.before-profiles.json")
+            if isinstance(data, dict) and "profiles" not in data and not first.exists():
+                first.write_text(text)
+                print(f"memory: saved a copy of the old notes as {first.name}")
+        except OSError as e:
+            print(f"memory: couldn't make a backup ({e})")
 
     def _save(self) -> None:
         path = self._path()
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(".part")
-        tmp.write_text(json.dumps({"notes": self.notes, "summaries": self.summaries}, indent=1, ensure_ascii=False))
+        tmp.write_text(json.dumps({"profiles": self.profiles, "notes": self.notes, "summaries": self.summaries},
+                                  indent=1, ensure_ascii=False))
         tmp.replace(path)
 
     # ── notes ──────────────────────────────────────────────────────────────
     def add(self, text: str, about: str | None, private: bool = False, source: str = "told",
-            said_by: str | None = None, now: float | None = None) -> tuple[str, dict | None]:
+            said_by: str | None = None, now: float | None = None, kind: str = "fact") -> tuple[str, dict | None]:
         """Keep one note. Returns ("kept" | "already" | "sensitive" | "empty" | "needs_who", the note)."""
         text = " ".join((text or "").split())[:MAX_NOTE_CHARS].strip()
         if not text:
@@ -159,7 +188,8 @@ class Memory:
                     self._save()
                     return "already", n
             note = {"id": uuid.uuid4().hex[:8], "text": text, "about": about, "private": bool(private),
-                    "source": source, "said_by": said_by, "created": now, "confirmed": now}
+                    "source": source, "said_by": said_by, "created": now, "confirmed": now,
+                    "kind": kind if kind in KINDS else "fact"}
             self.notes.append(note)
             if len(self.notes) > MAX_NOTES:
                 del self.notes[:len(self.notes) - MAX_NOTES]
@@ -233,7 +263,7 @@ class Memory:
 
     def clear(self) -> None:
         with self.lock:
-            self.notes, self.summaries = [], []
+            self.notes, self.summaries, self.profiles = [], [], {}
             self._save()
 
     # ── summaries ──────────────────────────────────────────────────────────
@@ -252,6 +282,100 @@ class Memory:
                 del self.summaries[:len(self.summaries) - MAX_SUMMARIES]
             self._save()
         return s
+
+    # ── profiles ───────────────────────────────────────────────────────────
+    def seed(self, roster: dict[str, dict], met: dict[str, tuple[float, str]] | None = None,
+             now: float | None = None) -> None:
+        """At start: a profile for everyone in the settings (people.roster()), kept up to date with their relation.
+        `met`: name -> (when, how) for people he has already met (the first hello)."""
+        now = now or time.time()
+        with self.lock:
+            for key, r in roster.items():
+                kind = "owner" if r.get("human") else "household" if r.get("home") else "family"
+                p = self.profiles.setdefault(key, {"name": r["name"], "first_met": None, "met_how": "",
+                                                   "first_talked": None, "last_talked": None, "created": now})
+                p.update(name=r["name"], relation=r.get("relation") or "", kind=kind)
+                if kind == "owner" and not p.get("met_how"):
+                    p["met_how"] = "built you"
+            for name, (when, how) in (met or {}).items():
+                p = self.profiles.get(name.lower())
+                if p is not None and when and not p.get("first_met"):
+                    p["first_met"], p["met_how"] = when, how
+            self._save()
+
+    def profile(self, name: str | None) -> dict | None:
+        return self.profiles.get((name or "").lower())
+
+    def known(self, name: str | None) -> bool:
+        """Has a profile: he may keep things about them, and learn their face and voice."""
+        return bool(name) and (name or "").lower() in self.profiles
+
+    def may_keep(self, name: str | None) -> bool:
+        """May he learn this person's face or voice? Those in the settings, and guests who said he may remember them
+        (`meet`). With long memory off there are no profiles, and nobody to ask: as it was before."""
+        return bool(name) and (not ENABLED or self.known(name) or (name or "").lower() in people.roster())
+
+    def talked(self, name: str, now: float | None = None) -> None:
+        """He's sure `name` was talking to him just now."""
+        now = now or time.time()
+        with self.lock:
+            p = self.profiles.get(name.lower())
+            if p is None:
+                return
+            p["first_talked"] = p.get("first_talked") or now
+            p["first_met"] = p.get("first_met") or now
+            p["last_talked"] = now
+            self._save()
+
+    def meet(self, name: str, relation: str = "", agreed: bool = False, now: float | None = None) -> tuple[str, dict | None]:
+        """Someone new told him their name and was asked whether he may remember them. Only a clear yes makes a
+        profile. Returns ("met" | "known" | "declined" | "no_name", the profile)."""
+        name = " ".join(re.sub(r"[^\w' -]", "", name or "").split()).strip().title()[:40]
+        if not name:
+            return "no_name", None
+        if self.known(name):
+            return "known", self.profile(name)
+        if not agreed:
+            return "declined", None
+        now = now or time.time()
+        p = {"name": name, "relation": " ".join((relation or "").split())[:60], "kind": "guest", "first_met": now,
+             "met_how": "introduced themselves and said you may remember them", "agreed_at": now,
+             "first_talked": now, "last_talked": now, "created": now}
+        with self.lock:
+            self.profiles[name.lower()] = p
+            self._save()
+        return "met", p
+
+    def delete_person(self, name: str) -> tuple[dict | None, list[dict], list[dict]]:
+        """The dashboard's delete on a person: their profile, notes, and the summaries they were in or named in.
+        Someone in the settings gets a fresh empty profile at the next start."""
+        notes, summaries = self.forget_person(name)
+        with self.lock:
+            p = self.profiles.pop(name.lower(), None)
+            self._save()
+        return p, notes, summaries
+
+    def _profile_line(self, p: dict, notes: list[dict], now: float) -> str:
+        def day(t):
+            return time.strftime("%a %b %d %Y", time.localtime(t))
+        who = _label(p)
+        bits = []
+        if p.get("first_met"):
+            bits.append(f"met you {day(p['first_met'])}" + (f" ({p['met_how']})" if p.get("met_how") else ""))
+        elif p.get("met_how"):
+            bits.append(p["met_how"])
+        else:
+            bits.append("you haven't met yet")
+        if p.get("last_talked"):
+            bits.append(f"last talked {day(p['last_talked'])}")
+        likes = [n["text"] for n in notes if n.get("kind") == "like"]
+        follow = [n["text"] for n in notes if n.get("kind") == "follow_up"
+                  and now - n.get("created", now) <= FOLLOW_UP_DAYS * 86400]
+        if likes:
+            bits.append("likes: " + "; ".join(likes[-6:]))
+        if follow:
+            bits.append("to ask about some time: " + "; ".join(follow[-3:]))
+        return f"- {who}: " + "; ".join(bits) + "."
 
     # ── what he may use right now ──────────────────────────────────────────
     def _visible(self, item: dict, ctx: Context) -> bool:
@@ -273,8 +397,23 @@ class Memory:
         # the people in front of him and the household first, then the newest
         notes.sort(key=lambda n: (n["about"].lower() in here or n["about"] == HOUSEHOLD, n.get("confirmed", 0)),
                    reverse=True)
-        notes = notes[:PROMPT_NOTES]
+        with self.lock:
+            profiles = list(self.profiles.values())
+        # the people he knows: everyone at home and anyone in front of him in full; family and guests by name
         lines = []
+        if profiles:
+            lines.append("People you know (you have a profile on each; never treat someone here as new):")
+            for p in profiles:
+                key = p["name"].lower()
+                if p.get("kind") in ("owner", "household") or key in here:
+                    lines.append(self._profile_line(p, [n for n in notes if n["about"].lower() == key], now))
+            rest = [p for p in profiles if p.get("kind") not in ("owner", "household") and p["name"].lower() not in here]
+            if rest:
+                lines.append("- Also: " + ", ".join(
+                    _label(p) + ("" if p.get("first_met") else ", not met yet") for p in rest) + ".")
+        shown_in_profiles = {id(n) for n in notes if n.get("kind") in ("like", "follow_up")
+                             and n["about"].lower() in {p["name"].lower() for p in profiles}}
+        notes = [n for n in notes if id(n) not in shown_in_profiles][:PROMPT_NOTES]
         groups: dict[str, list[str]] = {}
         for n in notes:
             label = "the household" if n["about"] == HOUSEHOLD else n["about"]
@@ -303,6 +442,9 @@ Your long memory:
 - Use what you remember naturally, when it fits; don't recite it. Never invent a memory you don't have here. \
 {talking}
 - Never repeat one person's private note to someone else, or in front of guests.
+- Someone new: once they have told you their name, you may ask once, warmly, whether you can remember them. Only if \
+they clearly say yes, use `memory` with action meet. Until then keep nothing about them. Never ask a child, and never \
+a voice from a TV, film or video.
 {body or "- Nothing saved yet."}"""
 
     def status(self) -> dict:
@@ -314,7 +456,8 @@ Your long memory:
                 item["text"] = "(private)"
             return item
         with self.lock:
-            return {"on": ENABLED, "mode": MODE, "notes": [shown(n) for n in self.notes][-200:],
+            people = [dict(p, **_links(p["name"])) for p in self.profiles.values()]
+            return {"on": ENABLED, "mode": MODE, "people": people, "notes": [shown(n) for n in self.notes][-200:],
                     "summaries": [shown(s) for s in self.summaries][-30:]}
 
 
@@ -327,8 +470,27 @@ def kept_line() -> str:
             f"kept as short notes on {_owner()}'s computer. You don't keep your conversations or summaries of them.")
 
 
+def _label(p: dict) -> str:
+    """'Kunal (your human)', 'Sonia (Kunal's wife)', 'Priya (a guest: Sonia's coworker)'."""
+    if p.get("kind") == "owner":
+        return f"{p['name']} (your human)"
+    if p.get("kind") == "guest":
+        return f"{p['name']} (a guest" + (f": {p['relation']})" if p.get("relation") else ")")
+    return f"{p['name']} ({_owner()}'s {p['relation']})" if p.get("relation") else p["name"]
+
+
+def _links(name: str) -> dict:
+    """Where his face photos and voice numbers for them are, if any (server/people/<name>/)."""
+    try:
+        folder = people._folder(name)
+        photos = sum(1 for f in folder.iterdir() if f.suffix.lower() in people.PHOTO_TYPES) if folder.is_dir() else 0
+        return {"face_photos": photos, "face_learned": (folder / people.LEARNED).exists(),
+                "voice": (folder / "voice.npz").exists(), "folder": str(folder)}
+    except (OSError, ValueError):
+        return {"face_photos": 0, "face_learned": False, "voice": False, "folder": ""}
+
+
 def _owner() -> str:
-    from . import config
     return config.HUMAN_NAME
 
 
@@ -342,14 +504,22 @@ TOOL = {
             "makes sense later (\"Kunal's mom Anjana's birthday is May 5\"). private: true only if they say it's a "
             "secret or just for them. forget: \"forget that\" (what: \"that\": the last thing you kept), \"forget what "
             "I said about X\" (what: X), \"forget everything about me\" (everything: true). list: \"what do you know "
-            "about me?\", \"what do you remember?\". Use it straight away, then say what happened in one short line. "
+            "about me?\", \"what do you remember?\". meet: someone new told you their name and you asked whether you may "
+            "remember them: name, how they know the household if they said (relation), and agreed: true only for a "
+            "clear yes (false: nothing is kept). Use it straight away, then say what happened in one short line. "
             "Health, money and passwords are never kept."
         ),
         "parameters": {
             "type": "object",
             "properties": {
-                "action": {"type": "string", "enum": ["remember", "forget", "list"]},
+                "action": {"type": "string", "enum": ["remember", "forget", "list", "meet"]},
                 "fact": {"type": "string", "description": "With remember: the thing to remember."},
+                "kind": {"type": "string", "enum": list(KINDS),
+                         "description": "With remember: like = something they like; follow_up = something to ask "
+                                        "them about later (a trip, an exam); fact = anything else."},
+                "name": {"type": "string", "description": "With meet: their name."},
+                "relation": {"type": "string", "description": "With meet: e.g. \"Sonia's coworker\"."},
+                "agreed": {"type": "boolean", "description": "With meet: they clearly said yes."},
                 "private": {"type": "boolean", "description": "With remember: only for the person telling you."},
                 "what": {"type": "string", "description": "With forget: what to forget, or \"that\"."},
                 "everything": {"type": "boolean", "description": "With forget: everything about the one talking."},
@@ -378,7 +548,8 @@ class Abilities:
             if private and not who:
                 return ("Not kept: you aren't sure who is talking, and a private thing has to be kept for someone. "
                         "Say so, kindly; they can teach you their voice."), None
-            result, note = self.store.add(fact, who if who else HOUSEHOLD, private, "told", who)
+            result, note = self.store.add(fact, who if who else HOUSEHOLD, private, "told", who,
+                                          kind=str(args.get("kind") or "fact"))
             if result == "sensitive":
                 return "Not kept: you never keep health, money or passwords. Say so in one short line.", None
             if result == "empty":
@@ -406,6 +577,17 @@ class Abilities:
             if any(n is self.last for n in gone):
                 self.last = None
             return "Forgotten: " + "; ".join(n["text"] for n in gone), None
+        if action == "meet":
+            result, p = self.store.meet(str(args.get("name") or ""), str(args.get("relation") or ""),
+                                        bool(args.get("agreed")))
+            if result == "no_name":
+                return "Not kept: you need their name first.", None
+            if result == "known":
+                return f"You know {p['name']} already: you have a profile on them. Don't treat them as new.", None
+            if result == "declined":
+                return "Nothing kept about them, as they asked. Don't ask again.", None
+            return (f"You'll remember {p['name']} now. If they want you to know their voice, they can say "
+                    f"\"learn my voice, I'm {p['name']}\"."), None
         if action == "list":
             notes = [n for n in self.store.mine(who) if self.store._visible(n, self.ctx)]
             if not notes:
@@ -430,11 +612,13 @@ SUMMARY_PROMPT = """You keep a desk robot's long memory. Below is one conversati
 the people at home. Reply with JSON only, in this shape:
 {{"summary": "2 or 3 plain sentences: what was talked about or done, worth remembering next time",
   "private": false,
-  "notes": [{{"about": "<one of: {names}>", "text": "a lasting fact, in a few words, with names", "private": false}}]}}
+  "notes": [{{"about": "<one of: {names}>", "text": "a lasting fact, in a few words, with names", "private": false,
+              "kind": "fact, like (something they like) or follow_up (something to ask them about later)"}}]}}
 Rules:
 - notes: only lasting things worth knowing on another day (likes, plans, routines, people, projects). At most 4. \
 Most conversations have none: then []. Don't repeat what is already kept (listed below).
 - about: a person's name only if that person said it about themselves; otherwise "household".
+- Nothing about visitors who aren't one of: {known}. Don't name them in the summary either.
 - private: true only if it was said as a secret or "just between us"; "private" on the summary likewise.
 - Never keep anything about health, money, passwords or codes, and nothing that sounds like it came from a TV, film \
 or video playing in the room.
@@ -498,7 +682,8 @@ class Notebook:
         shown = [n for n in self.store.notes if not n.get("private") or n["about"].lower() in mine][-40:]
         existing = "\n".join(f"- {n['about']}: {n['text']}" for n in shown) or "- nothing yet"
         names = ", ".join([*sure, HOUSEHOLD])
-        prompt = SUMMARY_PROMPT.format(names=names, kept=existing,
+        known = ", ".join(p["name"] for p in self.store.profiles.values()) or "the household"
+        prompt = SUMMARY_PROMPT.format(names=names, kept=existing, known=known,
                                        when=time.strftime("%a %b %d, %I:%M %p", time.localtime(now or time.time())),
                                        talk=talk)
         try:
@@ -521,7 +706,7 @@ class Notebook:
             if about is None and private:
                 continue   # private, but not sure whose: not kept
             result, note = self.store.add(str(n.get("text") or ""), about or HOUSEHOLD, private, "summary",
-                                          about, now=now)
+                                          about, now=now, kind=str(n.get("kind") or "fact"))
             if result == "kept":
                 kept["notes"].append(note)
         return kept

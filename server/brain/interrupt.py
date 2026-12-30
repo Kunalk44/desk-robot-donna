@@ -6,6 +6,10 @@ knows exactly what he is saying (it made the sound), so it learns how that sound
 talking to him: clearly louder than his leftovers have been, clearly louder than the room was before he began, about as
 loud as whoever last said his name, speech, and going on for config.INTERRUPT_S.
 
+On the real robot his leftovers are louder than a person across the desk (measured 2026-12-30: 13 dB can be taken away,
+and 25 would be needed). So he also leaves config.INTERRUPT_PAUSE_S of quiet between his sentences, where anyone talking
+is plain to hear, and stops there.
+
 Needs firmware 0.4.7 (it sends the microphone while he talks, with where his voice was at that moment). Off until
 config.INTERRUPT is on, because how much of his voice can be taken away depends on the head:
 
@@ -86,6 +90,7 @@ class Listener:
         echo.fresh()
         self.room = background / config.MIC_GAIN
         self.floor = max(config.INTERRUPT_OVER_ROOM * background, 0.4 * caller, config.INTERRUPT_MIN) / config.MIC_GAIN
+        self.pause_floor = max(config.INTERRUPT_OVER_ROOM * background, config.INTERRUPT_PAUSE_MIN) / config.MIC_GAIN
         self.voice = np.zeros(SEARCH + BLOCK, dtype=np.float32)       # his voice; it starts SEARCH + BLOCK in
         self.mic = np.zeros(0, dtype=np.float32)
         self.start: int | None = None     # where in his voice (self.voice) the first microphone sample belongs
@@ -93,7 +98,9 @@ class Listener:
         self.at = 0                       # samples of self.mic done
         self.delay: int | None = None
         self.ratios: deque[float] = deque(maxlen=int(3 * RATE / BLOCK))   # leftovers against his voice, when only he talks
-        self.run = 0
+        self.run = 0                      # blocks of someone talking, lately
+        self.in_pause = 0                 # ... and in this pause of his
+        self.quiet = 0                    # how long this pause has been
         self.wait = int(LEARN_S * RATE / BLOCK)      # blocks to go before anything counts
         self.fired = False
         self.kept: deque[np.ndarray] = deque(maxlen=int(0.9 * RATE / BLOCK))   # what's left, lately: how their words began
@@ -159,19 +166,31 @@ class Listener:
         expected = usual * e
         over = l > config.INTERRUPT_OVER_SELF * expected and l > self.floor and speech > config.VAD_THRESHOLD
         self.run = self.run + 1 if over else max(0, self.run - 1)
+        # Between his sentences there's nothing of his to be mistaken for them, so less is enough.
+        self.quiet += 1
+        if e >= self.pause_floor:
+            self.in_pause = self.quiet = 0
+        elif l > max(self.pause_floor, config.INTERRUPT_OVER_SELF * expected) and speech > config.VAD_THRESHOLD:
+            self.in_pause += 1
+        else:
+            self.in_pause = max(0, self.in_pause - 1)
         if not over and e > 1e-4:
             self.ratios.append(max(l * l - self.room ** 2, 0.0) ** 0.5 / e)    # (a TV's share isn't his)
         self.wait -= 1
         if self.wait > 0:
-            self.run = 0
-        if self.fired or self.run * BLOCK < config.INTERRUPT_S * RATE:
+            self.run = self.in_pause = 0
+        if self.fired or (self.run * BLOCK < config.INTERRUPT_S * RATE
+                          and self.in_pause * BLOCK < config.INTERRUPT_PAUSE_TALK_S * RATE):
             return False
         self.fired = True
         return True
 
     def words(self) -> np.ndarray:
         """What was said over him, his voice taken out, at the ears' usual level."""
-        return np.concatenate(self.kept) * config.MIC_GAIN if self.kept else np.zeros(0, dtype=np.float32)
+        kept = list(self.kept)
+        if self.quiet and self.in_pause * BLOCK >= config.INTERRUPT_PAUSE_TALK_S * RATE:
+            kept = kept[-self.quiet:]        # heard in a pause: what came before is mostly his own leftovers
+        return np.concatenate(kept) * config.MIC_GAIN if kept else np.zeros(0, dtype=np.float32)
 
     def report(self) -> dict:
         """How well it went, in numbers only."""

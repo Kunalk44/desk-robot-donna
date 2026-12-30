@@ -49,7 +49,7 @@ from typing import NamedTuple
 
 import numpy as np
 
-from . import config
+from . import config, memory
 
 SERVER = Path(__file__).resolve().parent.parent
 PEOPLE_DIR = SERVER / "people"
@@ -325,6 +325,12 @@ class Gallery:
         np.savez(tmp, faces=faces, model=SFACE[2])
         tmp.replace(path)
 
+    def drop(self, name: str) -> None:
+        with self.lock:
+            stay = [i for i, n in enumerate(self.names) if n != name]
+            self.names, self.kinds = [self.names[i] for i in stay], [self.kinds[i] for i in stay]
+            self.features = self.features[stay]
+
     def second_best(self, feature: np.ndarray, name: str) -> float:
         """How alike this face is to the closest person who isn't `name` (-1 if there's no one else)."""
         with self.lock:
@@ -439,6 +445,8 @@ class Recognizer:
             return False
         if not LEARN_SURE <= score < LEARN_SAME:
             return False
+        if not memory.store.may_keep(name):      # a guest who never said he may remember them
+            return False
         folder = _folder(name)
         if name not in self._learned:            # after a restart: when the newest auto photo was saved
             autos = list(folder.glob("auto-*.jpg"))
@@ -493,7 +501,7 @@ class Recognizer:
 
     def learn_face(self, name: str, feature: np.ndarray, now: float) -> bool:
         """One more example of their face, from a moment when their voice said it was them (who.py)."""
-        if now - self._examples_at.get(name, 0.0) < EXAMPLES_EVERY or \
+        if not memory.store.may_keep(name) or now - self._examples_at.get(name, 0.0) < EXAMPLES_EVERY or \
                 self.gallery.like(name, feature, "given", "auto", "learned") >= LEARN_SAME:
             return False
         self._examples_at[name] = now
@@ -546,6 +554,29 @@ class Recognizer:
         if kept:
             self.seen[folder.name] = time.time()   # just met: no "welcome back" a second later
         return kept, most
+
+    def forget_face(self, name: str) -> int:
+        """Delete every picture he took of `name` and what he learned of their face. Photos someone put in their
+        folder by hand stay. Returns how many files went."""
+        folder = _folder(name)
+        mine = [f for pattern in ("auto-*.jpg", "rocky-*.jpg", LEARNED) for f in folder.glob(pattern)]
+        for f in mine:
+            f.unlink(missing_ok=True)
+        if folder.is_dir() and not any(f.suffix.lower() in PHOTO_TYPES for f in folder.iterdir()):
+            (folder / "relation.txt").unlink(missing_ok=True)
+            if not any(folder.iterdir()):
+                folder.rmdir()
+        for have in (self.seen, self._learned, self._examples_at):
+            have.pop(folder.name, None)
+        self.looks.clear()
+        (PEOPLE_DIR / CACHE).unlink(missing_ok=True)     # it has the numbers of the deleted photos too
+        if self.gallery is not None:
+            self.gallery.drop(folder.name)               # at once, then their own photos again, if there are any
+            fresh = Gallery(Faces(self.faces.rec))       # (its own detector: the tracker's thread uses the other)
+            fresh.load()
+            fresh.faces = self.faces
+            self.gallery = fresh
+        return len(mine)
 
 
 recognizer = Recognizer()

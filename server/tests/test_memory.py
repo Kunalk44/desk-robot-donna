@@ -1,5 +1,6 @@
 """Long memory (brain/memory.py): what he keeps, under whom, who hears it, and what he never keeps."""
 
+import importlib
 import json
 import tempfile
 import time
@@ -15,7 +16,10 @@ class Base(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
         self.addCleanup(self.dir.cleanup)
-        for p in (mock.patch.object(memory, "ENABLED", True), mock.patch.object(memory, "SUMMARIES", True), mock.patch.object(config, "HUMAN_NAME", "Kunal"),
+        # (the launcher's tests load the brain's modules afresh: patch the config the code imports now, too)
+        for p in (mock.patch.object(memory, "ENABLED", True), mock.patch.object(memory, "SUMMARIES", True),
+                  mock.patch.object(config, "HUMAN_NAME", "Kunal"),
+                  mock.patch.object(importlib.import_module("brain.config"), "HUMAN_NAME", "Kunal"),
                   mock.patch("builtins.print")):
             p.start()
             self.addCleanup(p.stop)
@@ -277,7 +281,7 @@ class Summaries(Base):
 class Wiring(unittest.TestCase):
     def test_main_offers_the_ability_and_only_sure_speakers(self):
         from brain import main, who
-        self.assertIs(main.ABILITIES["memory"], memory.ability)
+        self.assertIs(main.ABILITIES["memory"], main.memory.ability)
         now = time.time()
 
         def sure(name, confidence, asked=now):
@@ -291,6 +295,185 @@ class Wiring(unittest.TestCase):
         self.assertIsNone(sure("Sonia", 0.9, None))          # typed
         with mock.patch.object(main.people.recognizer, "hides", lambda n: n == "Sonia"):
             self.assertIsNone(sure("Sonia", 0.9))            # before the first hello: nobody
+
+
+ROSTER = {"kunal": {"name": "Kunal", "relation": "", "home": True, "human": True},
+          "sonia": {"name": "Sonia", "relation": "wife", "home": True, "human": False},
+          "rahul": {"name": "Rahul", "relation": "big brother", "home": False, "human": False}}
+REVEAL = 1798656780.0   # 2026-12-30 14:53 ET
+
+
+class Profiles(Base):
+    def setUp(self):
+        super().setUp()
+        self.m.seed(ROSTER, {"Sonia": (REVEAL, "at your first hello")})
+
+    def test_everyone_in_the_settings_has_one_and_sonia_is_met(self):
+        self.assertEqual({k: p["kind"] for k, p in self.m.profiles.items()},
+                         {"kunal": "owner", "sonia": "household", "rahul": "family"})
+        self.assertEqual(self.m.profile("Sonia")["first_met"], REVEAL)
+        self.assertIsNone(self.m.profile("Rahul")["first_met"])
+        p = self.m.prompt(Context("Sonia", ["Sonia"]))
+        self.assertIn("Sonia (Kunal's wife): met you Wed Dec 30 2026 (at your first hello)", p)
+        self.assertIn("Kunal (your human)", p)
+        self.assertIn("Rahul (Kunal's big brother), not met yet", p)
+        self.assertIn("never treat someone here as new", p)
+
+    def test_seeding_again_keeps_what_he_knows(self):
+        self.m.talked("Rahul", now=REVEAL + 100)
+        self.m.seed(ROSTER, {"Sonia": (REVEAL + 999, "again")})
+        again = Memory(self.folder)
+        again.load()
+        self.assertEqual(again.profile("Sonia")["first_met"], REVEAL)
+        self.assertEqual(again.profile("Rahul")["first_met"], REVEAL + 100)   # met the first time they talked
+        self.assertEqual(again.profile("Rahul")["last_talked"], REVEAL + 100)
+
+    def test_likes_and_follow_ups_are_in_the_profile(self):
+        self.say("Sonia", action="remember", fact="Sonia loves masala chai", kind="like")
+        self.say("Sonia", action="remember", fact="Sonia's trip to Goa in January", kind="follow_up")
+        p = self.m.prompt(Context("Sonia", ["Sonia"]))
+        self.assertIn("likes: Sonia loves masala chai", p)
+        self.assertIn("to ask about some time: Sonia's trip to Goa in January", p)
+        self.assertEqual(p.count("masala chai"), 1)
+        later = self.m.prompt(Context("Sonia", ["Sonia"]), now=self.m.notes[-1]["created"] + 15 * 86400)
+        self.assertNotIn("Goa", later)   # old follow-ups drop out
+
+    def test_a_guest_only_with_their_name_and_a_yes(self):
+        self.assertIn("Nothing kept", self.say(None, [], action="meet", name="Priya", agreed=False))
+        self.assertFalse(self.m.known("Priya"))
+        self.assertIn("need their name", self.say(None, [], action="meet", name="", agreed=True))
+        out = self.say(None, [], action="meet", name="priya", relation="Sonia's coworker", agreed=True)
+        self.assertIn("remember Priya", out)
+        self.assertEqual(self.m.profile("Priya")["kind"], "guest")
+        self.assertIn("know Sonia already", self.say(None, [], action="meet", name="Sonia", agreed=True))
+        p = self.m.prompt(Context(None, []))
+        self.assertIn("Priya (a guest: Sonia's coworker)", p)
+        self.assertIn("Never ask a child", p)
+
+    def test_the_summary_is_told_who_has_a_profile(self):
+        nb = Notebook(self.m)
+        nb.heard("Kunal", "my friend Joe came over", "Nice!")
+        prompts = []
+        nb.summarize(lambda pr: prompts.append(pr) or '{"summary": "", "notes": []}')
+        self.assertIn("Nothing about visitors who aren't one of: Kunal, Sonia, Rahul", prompts[0])
+
+    def test_a_like_from_a_summary(self):
+        nb = Notebook(self.m)
+        nb.heard("Kunal", "I love jazz", "Amaze!")
+        kept = nb.summarize(lambda pr: json.dumps({"summary": "", "notes": [
+            {"about": "Kunal", "text": "Kunal loves jazz", "kind": "like"},
+            {"about": "Kunal", "text": "Kunal has a desk robot", "kind": "fact, like or follow_up"}]}))
+        self.assertEqual([n["kind"] for n in kept["notes"]], ["like", "fact"])
+
+    def test_deleting_a_person(self):
+        self.say("Sonia", action="remember", fact="Sonia loves masala chai", kind="like")
+        self.m.add_summary("Sonia and Kunal talked about tea.", ["Sonia", "Kunal"])
+        p, notes, summaries = self.m.delete_person("Sonia")
+        self.assertEqual((p["name"], len(notes), len(summaries)), ("Sonia", 1, 1))
+        self.assertFalse(self.m.known("Sonia"))
+        self.m.seed(ROSTER)   # in the settings: an empty profile again at the next start
+        self.assertTrue(self.m.known("Sonia"))
+        self.assertIsNone(self.m.profile("Sonia")["first_met"])
+
+    def test_the_dashboard_lists_people_with_their_face_and_voice(self):
+        people = memory.people   # (the one memory.py uses, even after the launcher's tests load the brain afresh)
+        with mock.patch.object(people, "PEOPLE_DIR", self.folder / "people"):
+            folder = people._folder("Sonia")
+            folder.mkdir(parents=True)
+            (folder / "1.jpg").write_bytes(b"x")
+            (folder / "voice.npz").write_bytes(b"x")
+            st = {p["name"]: p for p in self.m.status()["people"]}
+        self.assertEqual((st["Sonia"]["face_photos"], st["Sonia"]["voice"]), (1, True))
+        self.assertEqual((st["Rahul"]["face_photos"], st["Rahul"]["voice"]), (0, False))
+
+
+class MainProfiles(Base):
+    def test_first_hello_counts_as_meeting_her(self):
+        from brain import main
+        with mock.patch.object(main.first_hello, "name", "Sonia"), mock.patch.object(main.first_hello, "done_at", REVEAL), \
+                mock.patch.object(main.config, "FIRST_HELLO_GIFT", "Christmas"), \
+                mock.patch.object(main.config, "HUMAN_NAME", "Kunal"):
+            met = main.first_meetings()
+        self.assertEqual(met["Sonia"][0], REVEAL)
+        self.assertIn("Kunal's Christmas gift", met["Sonia"][1])
+        with mock.patch.object(main.first_hello, "done_at", 0.0):
+            self.assertEqual(main.first_meetings(), {})
+
+    def test_deleting_a_guest_takes_their_voice_and_learned_face(self):
+        from brain import main
+        people = main.people
+        with mock.patch.object(main.memory, "store", self.m), mock.patch.object(main.people, "PEOPLE_DIR", self.folder / "p"), \
+                mock.patch.object(main.voices.recognizer.voices, "forget", return_value=True) as forget_voice:
+            self.m.seed(ROSTER)
+            self.m.meet("Priya", agreed=True)
+            folder = people._folder("Priya")
+            folder.mkdir(parents=True)
+            (folder / people.LEARNED).write_bytes(b"x")
+            (folder / "photo.jpg").write_bytes(b"x")
+            (folder / "rocky-1.jpg").write_bytes(b"x")
+            (folder / "auto-1.jpg").write_bytes(b"x")
+            out = main.delete_person("Priya")
+            self.assertEqual((out["voice"], out["face_learned"]), (True, True))
+            self.assertEqual([f.name for f in folder.iterdir()], ["photo.jpg"])   # photos put there by hand stay
+            forget_voice.assert_called_once_with("Priya")
+            main.delete_person("Sonia")                                # someone in the settings: memories only
+            forget_voice.assert_called_once()
+            with self.assertRaises(ValueError):
+                main.delete_person("Nobody")
+
+
+class CarryingOver(Base):
+    def test_old_notes_carry_over_with_a_backup_first(self):
+        old = {"notes": [{"id": "a1", "text": "Kunal likes jazz", "about": "Kunal", "private": False,
+                          "source": "told", "said_by": "Kunal", "created": 1.0, "confirmed": 1.0}],
+               "summaries": [{"id": "s1", "text": "Kunal set up Rocky.", "people": ["Kunal"], "about": None,
+                              "private": False, "at": 2.0}]}
+        (self.folder / memory.FILE).write_text(json.dumps(old))
+        m = Memory(self.folder)
+        m.load()
+        m.seed(ROSTER, {"Sonia": (REVEAL, "at your first hello")})
+        first = self.folder / "memory.before-profiles.json"
+        self.assertEqual(json.loads(first.read_text()), old)                      # untouched copy, made first
+        now = json.loads((self.folder / memory.FILE).read_text())
+        self.assertEqual(now["notes"], old["notes"])                              # nothing lost or changed
+        self.assertEqual(now["summaries"], old["summaries"])
+        self.assertIn("kunal", now["profiles"])
+        self.assertIn("Kunal likes jazz", m.prompt(Context("Kunal", ["Kunal"])))  # an old note has no kind: a fact
+        m2 = Memory(self.folder)
+        m2.load()                                                                 # next start: only the .bak changes
+        self.assertEqual(json.loads(first.read_text()), old)
+        self.assertIn("profiles", json.loads((self.folder / (memory.FILE + ".bak")).read_text()))
+
+
+class VoiceGate(Base):
+    def test_a_guest_teaches_a_voice_only_with_a_profile(self):
+        import asyncio
+        from brain import main
+        said = []
+
+        async def voice_say(key, name="", face="happy"):
+            said.append((key, name))
+        turn = mock.Mock(print=None, guess=main.voices.NO_GUESS)
+        with mock.patch.object(main.memory, "store", self.m), mock.patch.object(main.memory, "ENABLED", True), \
+                mock.patch.object(main, "voice_say", voice_say), mock.patch.object(main.lesson, "begin") as begin, \
+                mock.patch.object(main.voices.recognizer.voices, "like", return_value=None), \
+                mock.patch.object(main, "send_to_robot", mock.AsyncMock()), \
+                mock.patch.object(main.asyncio, "create_task", lambda c: c.close()):
+            asyncio.run(main.voice_learn("Priya", turn))
+            self.assertEqual(said, [("guest", "Priya")])
+            begin.assert_not_called()
+            self.m.meet("Priya", agreed=True)
+            asyncio.run(main.voice_learn("Priya", turn))
+            self.assertEqual(said[-1], ("start", "Priya"))
+            begin.assert_called_once()
+
+    def test_his_ears_know_a_guests_name_once_they_have_a_profile(self):
+        from brain import main
+        with mock.patch.object(main.memory, "store", self.m), mock.patch.object(main.memory, "ENABLED", True), \
+                mock.patch.object(main.people, "PEOPLE_DIR", self.folder / "people"):
+            self.assertIsNone(main.voices.name_in("learn my voice i'm priya"))
+            self.m.meet("Priya", agreed=True)
+            self.assertEqual(main.voices.name_in("learn my voice i'm priya"), "Priya")
 
 
 class Modes(unittest.TestCase):
@@ -309,13 +492,16 @@ class Loop(unittest.TestCase):
             calls["n"] += 1
             raise RuntimeError("Sonia said something private")
         real_sleep = asyncio.sleep
+        sleeps = {"n": 0}
 
         async def sleep(_):
-            if calls["n"] >= 2:
+            sleeps["n"] += 1
+            if calls["n"] >= 2 or sleeps["n"] > 10:   # (never hang the suite)
                 raise asyncio.CancelledError
             await real_sleep(0)
-        with mock.patch.object(main.asyncio, "sleep", sleep), mock.patch.object(memory.notebook, "due", lambda: True), \
-                mock.patch.object(memory.notebook, "summarize", boom), mock.patch("builtins.print") as said:
+        with mock.patch.object(main.asyncio, "sleep", sleep), mock.patch.object(main, "thinking", False), \
+                mock.patch.object(main.memory.notebook, "due", lambda: True), \
+                mock.patch.object(main.memory.notebook, "summarize", boom), mock.patch("builtins.print") as said:
             with self.assertRaises(asyncio.CancelledError):
                 asyncio.run(main.memory_loop())
         self.assertEqual(calls["n"], 2)                       # it carried on after the first failure

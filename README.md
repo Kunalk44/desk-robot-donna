@@ -795,13 +795,21 @@ it, or he'd be answering the song. A TV's own sound he can't turn down.
 
 ### Talking over him
 
-He normally finishes what he's saying, because his own voice drowns you out
-at his microphone. With firmware 0.4.7 he can listen while he talks: the
+Hold up an open hand, palm towards him, and he stops talking and listens. It
+works however loud he is, as long as his camera sees your hand and hand
+reactions are on.
+
+By voice it's harder. He normally finishes what he's saying, because his own
+voice drowns you out at his microphone. With firmware 0.4.7 he can listen while he talks: the
 computer knows what he's saying, learns how that sounds at his microphone,
 and takes it away (`brain/interrupt.py`). Speech that is left, clearly louder
 than what usually remains of his voice and than the room was before, stops
 him after about half a second, and what you said goes in as your question.
 "Stop" or "that's enough" just makes him stop.
+
+On the robot this was measured on, his own voice covers a person's almost
+completely, so what counts most is the half second of quiet he then leaves
+between his sentences: talk there, or keep talking until it comes.
 
 How well this works depends on the speaker, the case and the volume, so it's
 off until you've measured yours:
@@ -978,7 +986,10 @@ person does their own, near him, in a quiet room (TV and music off):
 - **"Hey Rocky, forget my voice"** deletes it, or "forget Sonia's voice".
 
 The name has to be one he knows (`HUMAN_NAME`, `HOUSEHOLD`, `FAMILY`, or a
-folder in `server/people/`). `python -m brain.voices list` shows whose he has.
+folder in `server/people/`). With long memory on, he learns a guest's voice or
+face only after they've said he may remember them ("Rocky, remember me");
+deleting them on the dashboard deletes both, except photos you added yourself.
+`python -m brain.voices list` shows whose he has.
 
 ### Voice and face together
 

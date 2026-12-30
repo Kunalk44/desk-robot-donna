@@ -851,6 +851,9 @@ async def remember_face_ability(args: dict) -> tuple:
         return ("Say whose face it is: name.", None)
     if not people.recognizer.enabled:
         return ("Face recognition is switched off (FACE_RECOGNITION in server/.env), so you can't learn faces.", None)
+    if not memory.store.may_keep(name):
+        return (f"Nothing saved: {name} is new, and hasn't said you may remember them. Ask them once, short. Only if they "
+                "clearly say yes: `memory` with action meet, then this again.", None)
     frames: list[bytes] = []
     for _ in range(4):   # a few frames over two seconds: a little head movement makes better photos
         await asyncio.sleep(0.5)
@@ -1124,6 +1127,12 @@ class SpeechTrack:
             with self.lock:
                 self.levels.extend(rms.tolist())
 
+    def quiet_end(self) -> float:
+        """Seconds of quiet at the end of what has been voiced."""
+        with self.lock:
+            loud = next((i for i, x in enumerate(reversed(self.levels)) if x > 0.005), len(self.levels))
+        return loud * self.STEP / self.RATE
+
     def end(self) -> None:
         with self.lock:
             if self.lines and self.lines[-1][2] is None:
@@ -1243,6 +1252,7 @@ class SpokenReply:
             while (sentence := self.sentences.get()) is not None:
                 if self.cancel.is_set():
                     continue
+                self._pause()
                 self.track.begin(mouth.without_cues(sentence))
                 for chunk in mouth.stream(sentence, self.leveler):
                     if self.cancel.is_set():
@@ -1258,6 +1268,17 @@ class SpokenReply:
             print(f"(voice error: {e})")
         finally:
             self.audio.put(None)
+
+    def _pause(self) -> None:
+        """Between two sentences: enough quiet to hear whether someone wants to come in (interrupt.py), counting the
+        quiet his last one ended with."""
+        if not self.pcm or not self.interruptible or not can_be_interrupted() or speaker_out != "robot":
+            return
+        quiet = self.track.quiet_end()
+        if n := int(max(0.0, config.INTERRUPT_PAUSE_S - quiet) * 16000) * 2:
+            self.pcm.append(bytes(n))
+            self.track.voiced(bytes(n))
+            self.audio.put(bytes(n))
 
     async def _next(self) -> bytes | None:
         return await self.loop.run_in_executor(None, self.audio.get)
@@ -1316,7 +1337,7 @@ class SpokenReply:
         self.audio.put(None)
 
     async def stop_talking(self, words: np.ndarray) -> None:
-        """Someone is talking over him: quiet at once, and `words` (what they've said so far) go to the ears."""
+        """Someone is talking over him, or held up a hand: quiet at once, and `words` (what they've said so far) go to the ears."""
         global awake_until, _called_at, _stopped_him_at
         if self.stopped:
             return
@@ -1597,6 +1618,8 @@ async def say_first_hello(practice: bool = False) -> bool:
             said += 1
             if said == 1 and not practice:
                 first_hello.happened()
+                if memory.ENABLED:
+                    memory.store.seed(people.roster(), first_meetings())   # her profile: met just now
         if said and not practice and brain is not None:   # so he knows they've met when they answer him
             brain.history += [
                 {"role": "user", "content": f"({people.describe(first_hello.name)}, is in front of you for the very "
@@ -1749,6 +1772,30 @@ def _ask_for_summary(prompt: str) -> str:
     return out.choices[0].message.content or ""
 
 
+def first_meetings() -> dict[str, tuple[float, str]]:
+    """Whom he has met already, for their profiles: the first hello (first_hello.py)."""
+    if first_hello.name and first_hello.done_at:
+        gift = f", {config.HUMAN_NAME}'s {config.FIRST_HELLO_GIFT} gift to them" if config.FIRST_HELLO_GIFT else ""
+        return {first_hello.name: (first_hello.done_at, f"at your first hello: you were introduced{gift}")}
+    return {}
+
+
+def delete_person(name: str) -> dict:
+    """The dashboard's delete on a person: their profile and memories. A guest's voice numbers, the pictures he
+    took of them and what he learned of their face go too, so nothing about them is left but photos someone put in server/people/ by hand. People in
+    the settings keep their face and voice; they get an empty profile again at the next start."""
+    p, notes, summaries = memory.store.delete_person(name)
+    if p is None and not notes and not summaries:
+        raise ValueError(f"no profile or memories for {name}")
+    out = {"notes": len(notes), "summaries": len(summaries), "voice": False, "face_learned": False}
+    if p is not None and p.get("kind") == "guest":
+        out["voice"] = voices.recognizer.voices.forget(name)
+        who.asker.forget(name)
+        out["face_learned"] = people.recognizer.forget_face(name) > 0
+    print(f"(memory: deleted {name}'s profile: {out})")
+    return out
+
+
 async def memory_loop() -> None:
     """Once a conversation has gone quiet (memory.QUIET_S), its summary and any notes worth keeping."""
     loop = asyncio.get_running_loop()
@@ -1827,8 +1874,12 @@ async def voice_talk(norm: str, called: bool, started_at: float) -> bool:
 
 
 async def voice_learn(name: str, turn: voices.Turn) -> None:
-    """Start listening to them, unless it's plainly someone else's voice."""
+    """Start listening to them, unless it's plainly someone else's voice, or someone he has no profile on: nothing
+    is kept about a guest, voice numbers included, until they've said he may remember them (memory.py)."""
     global awake_until
+    if not memory.store.may_keep(name):
+        await voice_say("guest", name, "curious")
+        return
     r = voices.recognizer
     like = r.voices.like(name, turn.print)
     if like is not None and like < voices.MAYBE:
@@ -1910,8 +1961,15 @@ async def update_result(result: str, says: list) -> None:
 
 
 async def gesture_seen(name: str) -> None:
-    """A wave from perception, while he's asleep, wakes him (the only gesture that does anything)."""
+    """From perception: a wave, while he's asleep, wakes him; an open hand held up at him while he talks stops him,
+    which works however loud he is."""
     global awake_until
+    if name == "stop":
+        reply = talking_reply
+        if config.GESTURE_REACTIONS and reply is not None and reply.interruptible and not reply.stopped:
+            print(f"(saw a hand held up — {config.ROBOT_NAME} stops)")
+            await reply.stop_talking(np.zeros(0, dtype=np.float32))
+        return
     if (not config.GESTURE_REACTIONS or name != "wave" or robot_socket is None or thinking or speaking_now()
             or focus.active   # a focus session: he only speaks up about the phone
             or first_hello.armed or first_hello.delivering):   # (waving at him mustn't get a plain "Question?" first)
@@ -2006,6 +2064,8 @@ async def converse(question: str, ended_at: float | None = None, heard_at: float
     if reply.text:
         eyes.last_said = reply.text
         memory.notebook.heard(asked_by, question, reply.text)   # in RAM until the conversation is summarized
+        if asked_by and memory.ENABLED:
+            memory.store.talked(asked_by)                        # their profile: when he last talked with them
         if config.DEBUG_TTS_CHECK and reply.pcm:
             loop.run_in_executor(None, check_tts, reply.text, b"".join(reply.pcm))
     if keep_up and times_put_to_sleep == sleeps:
@@ -2296,7 +2356,9 @@ async def _console_command(action: str, payload: dict) -> dict:
         else:
             raise ValueError("do must be arm, cancel or practice")
     elif action == "memory":
-        # the dashboard's Memory card: {"delete": "<id>"} deletes one note or summary
+        # the dashboard's Memory card: {"delete": "<id>"} deletes one note or summary; {"person": "<name>"} a profile
+        if payload.get("person"):
+            return {"deleted": delete_person(str(payload["person"]))}
         if not memory.store.delete(str(payload.get("delete") or "")):
             raise ValueError("no such memory (deleted already?)")
     elif action == "update_result":
@@ -2796,6 +2858,7 @@ async def main() -> None:
     main_loop = loop
     if memory.ENABLED:
         memory.store.load()
+        memory.store.seed(people.roster(), first_meetings())   # Kunal, the household and family; who he has met
         print(f"long memory ({memory.MODE}): {len(memory.store.notes)} notes, {len(memory.store.summaries)} summaries")
     brain = RobotBrain(
         ABILITIES, quick=computer.QUICK | music.QUICK,
@@ -2829,7 +2892,9 @@ async def main() -> None:
     eyes.has_annotator = True
     perception = Perception(eyes, lambda name: asyncio.run_coroutine_threadsafe(gesture_seen(name), loop))
     perception.awake = lambda: time.time() < awake_until
-    perception.paused = lambda: ((ears is not None and ears.transcribing) or body.moving()   # (moving: blur, fake waves)
+    perception.talking = lambda: talking_reply is not None and talking_reply.interruptible
+    perception.paused = lambda: ((ears is not None and ears.transcribing)
+                                 or (body.moving() and not perception.talking())   # (moving: blur, fake waves)
                                  or time.time() < roam_moving_until or dancer.dancing)
     perception.enabled = config.PERCEPTION
     tracker.perception = perception   # its boxes go on the live view
