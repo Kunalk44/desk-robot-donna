@@ -72,22 +72,45 @@ def _without_thinking(text: str, abilities: Iterable[str] = ()) -> str:
     return " ".join(p for p in parts if p.strip() and not _is_reasoning(p, abilities)).strip()
 
 
-_LONG = re.compile(r"\b(?:(?:long|longer|detailed|in[- ]depth) (?:\w+ )?(?:story|tale|answer|version|explanation|one|reply|poem|speech)|"
-                   r"(?:in|more|full|with) details?|at length|the (?:whole|full) story|(?:talk|answer|speak) (?:for )?longer|"
-                   r"(?:tell|say) me everything|make it long|long and detailed)\b", re.IGNORECASE)
-_SHORT = re.compile(r"\b(?:not|no|without|don't|less|isn't|skip)\b[^.!?]{0,20}\b(?:long|longer|detail|details|detailed)\b|"
-                    r"long story short|\b(?:short|brief|quick)\b", re.IGNORECASE)
+_LONG = re.compile(r"\b(?:(?:a ?long|long|longer|longest|detailed|in[- ]depth) (?:(?!is |was |are |day |time |way |ago )\w+ ){0,2}?(?:story|stories|tale|answer|version|explanation|one|reply|poem|speech)|"
+                   r"(?:in|more|full|with) (?:\w+ )?details?|at length|the (?:whole|full|entire) story|(?:talk|answer|speak) (?:for )?longer|"
+                   r"(?:tell|say) me everything|make it long(?:er)?|long and detailed)\b", re.IGNORECASE)
+_NOT_LONG = re.compile(r"\b(?:not|no|without|don't|less|isn't|skip)\b[^.!?]{0,20}\b(?:long|longer|detail|details|detailed)\b|"
+                       r"long story short|\b(?:what's|what is|what was|which is) (?:the|your) longest\b", re.IGNORECASE)
+_BRIEF = re.compile(r"long story short|\b(?:short|brief|quick)\b", re.IGNORECASE)
+# Asking for a story: not "I'll tell you a story", or "what's the story with this chip".
+_STORY = re.compile(r"\b(?:tell|give|read|make up|invent|share|hear|want|need|got|have|know|how about|do)\b[^.!?]{0,40}\b(?:story|stories|tale)\b|"
+                    r"^\W*(?:(?:a|an|another|one more|please|bedtime|new|the|rocky|okay|ok|yes)[, ]+)*(?:story|tale)\b(?:[, ]+(?:time|please|about\b.*|(?:but )?not too long))?\W*$",
+                    re.IGNORECASE)
+_NOT_STORY = re.compile(r"\b(?:tell|telling|give|read|share) you\b|\b(?:i|we)(?: \w+)? (?:got|know|told|heard|read)\b[^.!?]{0,15}\bstory\b|"
+                        r"(?<!can )(?<!could )(?<!may )\b(?:i|we) have (?:a|an|this|another)\b[^.!?]{0,15}\bstory\b", re.IGNORECASE)
+_GO_ON = re.compile(r"\b(?:another one|one more|go on|keep going|continue|the rest|tell me more|and then|what happen(?:s|ed) (?:next|then|after))\b",
+                    re.IGNORECASE)
 
 
-def wants_long(question: str) -> bool:
-    """They clearly ask for a long answer."""
-    return bool(_LONG.search(question)) and not _SHORT.search(question)
+def reply_size(question: str, after_story: bool = False) -> str:
+    """"long" (they clearly ask for a long answer), "story" (a story, or more of the one he just told), or ""."""
+    if _BRIEF.search(question):
+        return ""
+    if _LONG.search(question) and not _NOT_LONG.search(question) and not _NOT_STORY.search(question):
+        return "long"
+    if (_STORY.search(question) and not _NOT_STORY.search(question)) or (after_story and _GO_ON.search(question)):
+        return "story"
+    return ""
 
 
-def long_rule() -> str:
-    return (f"\n\nThis time your human asks for a long answer, so the rule about one to {config.REPLY_MAX_SENTENCES} "
-            f"sentences does not apply: give {config.REPLY_LONG_SENTENCES - 3} to {config.REPLY_LONG_SENTENCES} short "
-            "sentences, and finish the thought. Say nothing about the length.")
+def size_rule(size: str, most: int) -> str:
+    what = "a long answer" if size == "long" else "a story"
+    return (f"\n\nThis time your human asks for {what}, so the rules about one to {config.REPLY_MAX_SENTENCES} "
+            f"sentences and few words do not apply: give {most - 2} to {most} full sentences"
+            + (", with a beginning, a middle and a clear ending" if size == "story" else ", and finish the thought")
+            + ". Say nothing about the length.")
+
+
+def _exclaims(sentence: str) -> bool:
+    """One word called out ("Amaze!", "Yes yes yes!"): not a sentence to count."""
+    words = re.findall(r"[\w']+", re.sub(r"\[[^\]]*\]|<[^>]*>", " ", sentence).lower())
+    return sentence.rstrip("\"')>] ").endswith("!") and len(set(words)) <= 1
 
 
 # An action returns (text for the model, optional fresh camera JPEG), or (text, JPEG, done): done = nothing more to
@@ -282,6 +305,7 @@ class RobotBrain:
         self.extra_prompt = extra_prompt or (lambda: "")
         self.emotion = "neutral"        # emotion of the reply in progress
         self._inflight: tuple[int, dict] | None = None  # (index, user message) being answered
+        self._size = ""          # reply_size() of the last question
         self._stopped = False    # he was stopped while saying this answer
 
     def reply(
@@ -390,17 +414,18 @@ class RobotBrain:
         # up, and never in the system prompt, whose start has to stay the same for a provider to cache it.
         timed = {**asked, "content": [{"type": "text", "text": time_note()}, *asked["content"]]}
         nudged = False
-        long = wants_long(asked["content"][0]["text"])
-        limit = config.REPLY_LONG_SENTENCES if long else config.REPLY_MAX_SENTENCES
+        size = self._size = reply_size(asked["content"][0]["text"], bool(self._size))
+        most = {"long": config.REPLY_LONG_SENTENCES, "story": config.REPLY_STORY_SENTENCES}.get(size, config.REPLY_MAX_SENTENCES)
+        limit = most + 2 if size else most      # (room to reach the ending)
         said = 0                 # sentences spoken so far in this reply, across rounds
         for _ in range(5):
             if cancelled.is_set():
                 raise Interrupted()
             stream = self.client.chat.completions.create(
                 model=config.MODEL,
-                max_tokens=900 if long else 500,  # backstop; the sentence limit does the real work (abilities' arguments need room)
+                max_tokens=900 if size else 500,  # backstop; the sentence limit does the real work (abilities' arguments need room)
                 messages=[{"role": "system", "content": personality.SYSTEM_PROMPT + self.extra_prompt()
-                           + (long_rule() if long else "")},
+                           + (size_rule(size, most) if size else "")},
                           *(timed if m is asked else m for m in self.history)],
                 tools=[*TOOLS, *self.extra_tools()] if self.actions else openai.NOT_GIVEN,
                 stream=True,
@@ -414,6 +439,8 @@ class RobotBrain:
             calls: dict[int, dict] = {}
             spoken = 0
             capped = False           # said all he may; still listen for an ability he asks for after it
+            more = False             # ... and there was more to say
+            counted = 0              # sentences, without the exclamations (some: no endless "Amaze!")
             try:
                 for chunk in stream:
                     if cancelled.is_set():
@@ -431,6 +458,7 @@ class RobotBrain:
                             if tc.function.arguments:
                                 entry["arguments"] += tc.function.arguments
                     if not delta.content or capped:
+                        more = more or bool((delta.content or "").strip())
                         continue
                     raw.append(delta.content)
                     buf += delta.content
@@ -444,16 +472,18 @@ class RobotBrain:
                     while len(parts) > 1:  # everything but the last piece is a whole sentence
                         s = _LEAD_IN.sub("", parts.pop(0)).strip()
                         if s and not self._drop(s):
+                            counted += not _exclaims(s) or spoken - counted >= limit
                             spoken += 1
                             said += 1
                             if held is None:
                                 yield s
                             else:
                                 held.append(s)
-                        if spoken >= limit:
+                        if counted >= limit:
                             break
-                    buf = parts[-1] if parts else ""
-                    if spoken >= limit:
+                    buf = " ".join(parts)
+                    if counted >= limit:
+                        more = bool(buf.strip())
                         print(f"  (trimmed reply to {limit} sentences)")
                         buf = ""
                         capped = True
@@ -543,8 +573,10 @@ class RobotBrain:
             tail = buf.strip()
             if tail and self._drop(tail):
                 tail = ""
-            if tail and spoken < limit:
+            if tail:                 # (nothing is left in it once he's capped)
                 yield tail
+            elif more:
+                yield personality.MORE_LINES["story" if size == "story" else "answer"]   # cut short: let it sound finished
             elif not spoken and not tail:
                 self.emotion = "thinking"
                 if on_emotion is not None:

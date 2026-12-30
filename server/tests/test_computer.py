@@ -421,12 +421,12 @@ class BrainTests(unittest.TestCase):
 
     def test_an_action_after_the_sentence_limit_still_runs(self):
         done = []
-        words = [_chunk("Amaze! "), _chunk("Good song. "), _chunk("Very good. "), _chunk("Extra words. "),
+        words = [_chunk("Amaze! "), _chunk("Good song. "), _chunk("Very good. "), _chunk("Extra words. "), _chunk("Too many. "),
                  _chunk(call=("search_web", '{"q": 1}'))]
         b = self.brain([words], lambda a: (done.append(a) or "ok", None))
         with patch.object(thinking.config, "REPLY_MAX_SENTENCES", 3):
             said = list(b.reply("play it"))
-        self.assertEqual(said, ["Amaze!", "Good song.", "Very good."])
+        self.assertEqual(said, ["Amaze!", "Good song.", "Very good.", "Extra words."])      # ("Amaze!" isn't one)
         self.assertEqual(done, [{"q": 1}])
         self.assertEqual(len(b.client.calls), 1)
 
