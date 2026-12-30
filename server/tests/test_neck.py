@@ -27,11 +27,13 @@ def room(seed=3):
 ROOM = room()
 
 
-def picture(pan, fov=92.0, noise=6.0, seed=0, wall=ROOM):
+def picture(pan, fov=92.0, noise=6.0, seed=0, wall=ROOM, tilt=0.0):
     f = W / 2 / math.tan(math.radians(fov / 2))
     x, y = np.meshgrid(np.arange(W) - W / 2, np.arange(H) - H / 2)
-    lon = np.degrees(np.arctan2(x, f)) + pan
-    lat = np.degrees(np.arctan2(y, np.hypot(x, f)))
+    c, d = math.cos(math.radians(tilt)), math.sin(math.radians(tilt))
+    y, z = y * c - f * d, f * c + y * d                    # (y: down)
+    lon = np.degrees(np.arctan2(x, z)) + pan
+    lat = np.degrees(np.arctan2(y, np.hypot(x, z)))
     img = cv2.remap(wall, (((lon + 180) % 360) * 10).astype(np.float32), (450 + lat * 10).astype(np.float32),
                     cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
     rng = np.random.default_rng(seed + int(pan * 10) + 4000)
@@ -44,6 +46,12 @@ class TurnedTests(unittest.TestCase):
             got = neck.turned(picture(a), picture(b, seed=1), 92.0)
             self.assertIsNotNone(got, (a, b))
             self.assertAlmostEqual(got, b - a, delta=2.0, msg=f"{a} -> {b}")
+
+    def test_measures_tilts(self):
+        for (p, a), (q, b) in (((0, 0), (0, 15)), ((0, 10), (0, -12)), ((0, 0), (15, 20)), ((0, 20), (10, 20))):
+            got = neck.moved(picture(p, tilt=a), picture(q, seed=1, tilt=b), 92.0)
+            self.assertIsNotNone(got, (a, b))
+            self.assertAlmostEqual(got[1], b - a, delta=3.0, msg=f"{a} -> {b}")
 
     def test_says_so_when_it_cannot_tell(self):
         self.assertIsNone(neck.turned(picture(0), picture(170), 92.0))          # nothing in common

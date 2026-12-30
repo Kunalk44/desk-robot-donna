@@ -24,7 +24,7 @@ import time
 from collections.abc import Awaitable, Callable
 
 from . import bodies, config, neck
-from .tracker import Face, Tracker, View
+from .tracker import Face, Tracker, View, say
 
 FIRST_PICTURE_S = 3.0     # the camera is off while he sleeps: this long for its first picture
 NEXT_PICTURE_S = 4.5      # (a picture that doesn't change after a turn is given up on after 4 s: tracker.LAG_MAX_S)
@@ -68,7 +68,7 @@ class Finder:
         if self.tracker.walking and self.tracker.attending:
             return                           # he's on them, and they're walking: stopping to look would lose them
         if now < self.tracker.stuck_until and not (called and self.tracker.called()):
-            print(f"(not looking for who's talking: his neck is resting for {self.tracker.stuck_until - now:.0f} s)")
+            say(f"(not looking for who's talking: his neck is resting for {self.tracker.stuck_until - now:.0f} s)")
             return
         if not called and now - self.failed_at < config.FIND_AGAIN_S:
             return
@@ -88,7 +88,7 @@ class Finder:
         try:
             await self.find()
         except Exception as e:    # never mind: he answers all the same
-            print(f"finder: {e}")
+            say(f"finder: {e}")
 
     async def find(self) -> str | None:
         """Look for whoever is talking and face them. Returns their name ("" = someone he doesn't recognize), or None."""
@@ -298,7 +298,7 @@ class Finder:
     def _ended(self, how: str, began: float) -> None:
         t = self.tracker
         self.last = f"{how} ({self.clock() - began:.1f} s, now at pan {t.pan:.0f}, tilt {t.tilt:.0f})"
-        print(f"(looking for who's talking: {self.last})")
+        say(f"(looking for who's talking: {self.last})")
 
 
 def _size(face: Face) -> int:

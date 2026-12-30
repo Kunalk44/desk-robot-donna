@@ -257,6 +257,8 @@ MIC_GAIN = 6.0                # the firmware's (config.h): what it sends while h
 DEBUG_SAVE_UTTERANCE = ""  # set to "debug/last_utterance.wav" to keep the last thing heard, for mic tuning
 AWAKE_SECONDS = 60.0     # after "hey Rocky" he stays awake; each thing you say
                          # resets this clock, and when it runs out he dozes off
+STAY_UP_S = 120.0        # ... but not while he's facing someone he recognizes: this much later at most (0 = off),
+STAY_UP_MAX_C = 73.0     # and only while his chip is cooler than this
 _NAME = ROBOT_NAME.lower()
 # Openers (opener.py): look at him for a couple of seconds and he starts talking. Dashboard: Rocky card.
 OPENERS = True
