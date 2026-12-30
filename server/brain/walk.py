@@ -70,6 +70,12 @@ class Walk:
         steps = self._steps()
         return bool(steps) and (all(s > 0.5 for s in steps) or all(s < -0.5 for s in steps))
 
+    def even(self) -> bool:
+        """Three pictures or more, and about as fast in each: not one jump from one person to another."""
+        seen = list(self.seen)
+        rates = [abs(b[2] - a[2]) / max(0.05, b[0] - a[0]) for a, b in zip(seen, seen[1:])]
+        return len(rates) >= 2 and min(rates) > 0.35 * max(rates)
+
     def at(self, when: float) -> float:
         """Where they should be at that time."""
         if not self.seen:

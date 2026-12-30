@@ -3014,8 +3014,8 @@ async def main() -> None:
         extra_prompt=lambda: first_hello.persona() + memory.store.prompt(memory.context))
     tracker = Tracker(eyes, lambda p, t, on: loop.call_soon_threadsafe(head_moves.put_nowait, (p, t, on)))
     body = Body(send_to_robot, tracker)
-    tracker.free = lambda: (robot_socket is not None and not body.moving() and not body.talking and not thinking
-                            and not finder.active and not (ears is not None and ears.hearing))   # (the servos hum)
+    tracker.free = lambda: robot_socket is not None and not finder.active    # (he follows them while he talks, too)
+    tracker.quiet = lambda: ears is not None and ears.hearing                 # (the servos hum)
     tracker.bodies = bodies.bodies.people
     finder = Finder(tracker, send_to_robot)
     finder.hold = body.hold

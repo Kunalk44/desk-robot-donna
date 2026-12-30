@@ -1,12 +1,13 @@
 """Body language (brain/body.py): the moves it sends, that he always comes back, and when he must keep still."""
 
 import asyncio
+import time
 import unittest
 from unittest.mock import patch
 
 from brain import body as body_mod, config
 from brain.body import Body
-from brain.tracker import Motion
+from brain.tracker import Motion, Tracker
 
 
 class FakeTracker:
@@ -14,6 +15,10 @@ class FakeTracker:
         self.pan, self.tilt = pan, tilt
         self.motion = {"pan": Motion(config.TRACK_PAN_SPEED, config.TRACK_PAN_ACCEL),
                        "tilt": Motion(config.TRACK_TILT_SPEED, config.TRACK_TILT_ACCEL)}
+        self.enabled = self.attending = False
+        self._move, self.offset = None, (0.0, 0.0)
+
+    lean, _offset, clock = Tracker.lean, Tracker._offset, staticmethod(time.time)
 
 
 class Robot:
