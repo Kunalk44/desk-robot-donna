@@ -45,8 +45,8 @@ import time
 
 import websockets
 
-from . import bodies, computer, config, decisions, drawing, faces, mouth, music, neck, people, personality, pictionary, \
-    settings, updates, weather
+from . import bodies, computer, config, days, decisions, drawing, faces, mouth, music, neck, people, personality, \
+    pictionary, settings, updates, weather
 from . import focus as focus_mode
 from . import memory
 from . import voices, who
@@ -890,6 +890,7 @@ ABILITIES = {
     "watch_for": _sync(watch_ability),
     "remember_face": _sync(remember_face_ability),
     "weather": lambda args: (weather.look_up(args), None),
+    "count_days": lambda args: (days.count(args), None),
     "memory": memory.ability,   # remember / forget / what do you know about me (memory.py)
     # the computer abilities (computer.py) are plain functions: no event loop, nothing sent to the robot
     **{name: (lambda fn: lambda args: (fn(args), None))(fn) for name, fn in computer.ACTIONS.items()},
@@ -2513,7 +2514,7 @@ async def main() -> None:
         print(f"long memory: {len(memory.store.notes)} notes, {len(memory.store.summaries)} summaries")
     brain = RobotBrain(
         ABILITIES, quick=computer.QUICK | music.QUICK,
-        extra_tools=lambda: [weather.tool()] + music.tools() + music.beside(computer.tools(computer.controller)) + (
+        extra_tools=lambda: [weather.tool(), days.TOOL] + music.tools() + music.beside(computer.tools(computer.controller)) + (
             [focus_mode.TOOL, watch_mode.TOOL] if decisions.available() else []) + (
             [people.TOOL] if people.recognizer.enabled else []) + (   # both need the Decisions API
             [memory.TOOL] if memory.ENABLED else []),

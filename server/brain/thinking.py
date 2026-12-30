@@ -210,7 +210,8 @@ def time_note(now: float | None = None) -> str:
     clock = f"{t.tm_hour % 12 or 12}:{t.tm_min:02d} {'AM' if t.tm_hour < 12 else 'PM'}"
     return (f"(Your clock right now: {time.strftime('%A, %B', t)} {t.tm_mday}, {t.tm_year}, {clock} local time. Use it "
             "when the answer needs the time, day or date, and trust it over any time said earlier. Otherwise don't "
-            "mention it.)")
+            "mention it. Never bring up how many days it is until or since something; if they ask, `count_days` "
+            "counts it.)")
 
 
 def reasoning_switch() -> dict:
