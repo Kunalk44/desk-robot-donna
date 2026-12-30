@@ -366,6 +366,7 @@ away from the computer.
 | "Rocky, let's play Pictionary" | He draws something secret (picked at random from about 150 easy things) and you say what you think it is. One guess per drawing: he tells you right or wrong (and what it was), then draws the next. You can ask for a hint or say "I give up". "I don't want to play anymore" ends it with your score. The drawing stays up to 60 seconds while you guess, and he answers guesses without his name. He doesn't know what he drew until you guess or give up (the game checks your guess), so chatting mid-game can't give it away. Needs firmware 0.4.4. |
 | "what do you see?" | He describes the current camera frame, and only what is actually in it. |
 | "track me" / "stop tracking" | His head follows your face, or stops. |
+| "look at us when we talk" / "stop looking at me" | Spoken to with no one he knows in view, he looks round until he finds a face he recognizes, and stays on it; or stops doing that. Off at first; also in Settings > Vision. |
 | "Rocky, sleep" / "goodnight" | He says goodnight and stops listening until you say his name. His screen shows the sleep face for a few seconds, then the clock. |
 | "Rocky, help me focus for 25 minutes" | A [focus session](#focus-mode): he answers nothing until it ends, and only speaks up when you pick up your phone. "Hey Rocky, stop focus" ends it early. |
 | "Rocky, tell me when the cat comes back" | He [watches](#tell-me-when) where his head points and tells you when it happens, reminding you if you don't answer. "Rocky, stop watching" stops it. Needs the OpenAI key. |
@@ -867,7 +868,10 @@ what Rocky is told he can do. A different screen driver goes near the top of
   model, streams the reply sentence by sentence, and gives the model two
   tools: `look` (move the head, take a picture) and `track_face`.
   `mouth.py` turns text into audio with Fish Audio and levels it for the
-  small speaker. `tracker.py` follows faces with OpenCV. `perception.py`
+  small speaker. `tracker.py` follows faces with OpenCV, `finder.py` looks round
+  for whoever is talking, `bodies.py` works out where someone's head is from
+  the part of them in view, and `neck.py` checks from the pictures that the
+  head really turned. `perception.py`
   notices faces and a wave. `focus.py` runs focus sessions, asking OpenAI's
   Decisions API about the camera frame through `decisions.py`, and `watch.py`
   watches for whatever you asked ("tell me when") the same way. `drawing.py`
@@ -933,6 +937,33 @@ names go to the model. `FACE_RECOGNITION=off` in `server/.env` turns it off.
 It can be wrong, especially with siblings, in dim light or side-on: more
 photos help.
 
+### By voice
+
+He can also tell who is talking by their voice, once they've recorded it. Each
+person does their own, near him, in a quiet room (TV and music off):
+
+- **"Hey Rocky, learn my voice, I'm Sonia."** Then talk about anything for about
+  twenty seconds. He only listens; "stop" ends it with nothing kept.
+- **"Hey Rocky, forget my voice"** deletes it, or "forget Sonia's voice".
+
+The name has to be one he knows (`HUMAN_NAME`, `HOUSEHOLD`, `FAMILY`, or a
+folder in `server/people/`). `python -m brain.voices list` shows whose he has.
+
+From then on, questions go to the model with a note like "The voice asking
+sounds like Sonia". A clear match counts on its own, a likely one only if the
+camera sees that person too, and anything else counts as unknown. Under about
+a second of speech ("yes") he doesn't try. In a test with 84 recorded
+speakers, a simulated room and two people enrolled, he named the right one in
+99% of sentences, 82% with TV talk not far below their own loudness (the rest
+were "not sure"), and took a stranger for one of them in under 1%. That is not
+your room, your voices or this robot's microphone: the log shows each turn's
+score (`voice: Sonia, 0.71 like Sonia`), and `SURE` in `brain/voices.py` sets
+how alike is enough.
+
+A voice is not a password: a recording, an imitation or a relative can pass.
+Nothing is unlocked by voice; who may install an update still goes by face.
+`VOICE_RECOGNITION=off` in `server/.env` turns it all off.
+
 ## Privacy and security
 
 - **Secrets stay in two git-ignored files**: `server/.env` and
@@ -966,9 +997,10 @@ photos help.
   face note (while he's awake; turn "A picture with every question"
   off in Settings > Vision to send pictures only for visual questions) to
   your model provider, and each reply's text to Fish Audio if configured.
-  Speech-to-text, face tracking, face recognition and perception run
-  locally; recognition sends only the names of who's in view, and the photos
-  in `server/people/` never leave your computer. The first run
+  Speech-to-text, face tracking, face and voice recognition and perception
+  run locally; recognition sends only the names of who's in view or talking, and
+  the photos and voice numbers in `server/people/` never leave your computer.
+  What you say while he learns your voice isn't sent, logged or kept. The first run
   downloads speech and vision models from Hugging Face, GitHub and Google,
   pinned to fixed versions. The dashboard page loads nothing from
   the internet. The robot asks an internet time server for the time, and
@@ -1004,12 +1036,19 @@ photos help.
 - Face detection is [YuNet](https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet)
   (`server/models/`), Apache 2.0, by Shiqi Yu and the OpenCV Zoo
   contributors.
+- Finding people whose face is out of view is
+  [YOLOX-S](https://github.com/opencv/opencv_zoo/tree/main/models/object_detection_yolox)
+  (about 36 MB, downloaded once), Apache 2.0, by Megvii and the OpenCV Zoo
+  contributors.
 - Speech detection is [Silero VAD](https://github.com/snakers4/silero-vad)
   (MIT) and end-of-turn detection is
   [Smart Turn](https://github.com/pipecat-ai/smart-turn) (BSD-2-Clause).
   Both download on first run. `server/brain/whisper_features.py` is
   vendored from Smart Turn (Daily, BSD-2-Clause), itself derived from
   HuggingFace transformers (Apache 2.0).
+- Voice recognition is [WeSpeaker](https://github.com/wenet-e2e/wespeaker)'s
+  ResNet34-LM model, trained on VoxCeleb (CC BY 4.0), in the ONNX copy from
+  [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx). Downloads on first run.
 - Rocky and his voice are fan work. *Project Hail Mary* belongs to Andy Weir.
 
 MIT licensed. See [`LICENSE`](LICENSE). Build one, change everything, tell

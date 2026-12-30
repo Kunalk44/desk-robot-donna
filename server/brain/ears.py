@@ -441,6 +441,7 @@ class Ears:
         on_turn_end: Callable[[], None] | None = None,
         floor: Callable[[], float] | None = None,
         on_name: Callable[[float], None] | None = None,
+        voices=None,
     ) -> None:
         self.on_utterance = on_utterance
         self.on_name = on_name              # his name, caught while the TV or music plays on: (the turn's started_at)
@@ -449,6 +450,7 @@ class Ears:
         self._rooms: deque[tuple[float, float]] = deque(maxlen=8)   # (started_at, background) of the last turns
         self.on_turn_end = on_turn_end      # the moment a turn ends, before it's transcribed
         self.transcribing = False           # a turn is being turned into text right now
+        self.voices = voices                # tells who is talking (voices.Recognizer); None: nobody does
         self.device = device
         self.device_name = "?"
         self.mac_error: str | None = None  # why the Mac mic could not be opened, if it couldn't
@@ -457,6 +459,7 @@ class Ears:
         self.source = "mac"             # "mac" or "robot": whose audio is live
         self.level = 0.0                # RMS of the latest live block (for `mic`)
         self._blocks: queue.Queue[np.ndarray | None] = queue.Queue()
+        self._shown = (0.0, 0.0)        # the turn last handed to `voices` unfinished, and how much speech it had
         self._stream = None
         self._worker: threading.Thread | None = None
         self._highpass = HighPass()
@@ -610,6 +613,23 @@ class Ears:
                   f"background {seg.background:.4f})")
             self.on_name(seg.started_at)
 
+    def _show_voice(self, utterance: np.ndarray | None) -> None:
+        """Hand the voice to whoever tells who it is: the finished turn, and every second of speech before that, so
+        he can know who it is while they're still talking."""
+        s = self._segmenter
+        if self.voices is None or not self.voices.wanted:
+            return
+        seconds = len(s.levels) * CHUNK_SECONDS
+        if utterance is not None:
+            speech = utterance[:len(utterance) - max(0, s.quiet_run - 3) * VAD_CHUNK]   # without the silence after it
+            self.voices.hear(speech, s.started_at, seconds, True)
+        elif s.speaking and s.quiet_run == 0:
+            if s.started_at != self._shown[0]:
+                self._shown = (s.started_at, 0.0)
+            if seconds - self._shown[1] >= 1.0:
+                self._shown = (s.started_at, seconds)
+                self.voices.hear(np.concatenate(s.current), s.started_at, seconds, False)
+
     def _run(self) -> None:
         segmenter = self._segmenter
         while True:
@@ -617,6 +637,7 @@ class Ears:
             if block is None:
                 return
             utterance = segmenter.push(block)
+            self._show_voice(utterance)
             if utterance is None:
                 self._listen_for_name()
                 continue

@@ -64,6 +64,7 @@ SCHEMA: dict[str, dict[str, tuple]] = {
         "snapshot":         ("xga", "choice", ("off", "svga", "xga", "uxga")),  # sharp still when he looks
         "perception":       (True, "bool", None),        # local detectors: faces, and hands for a wave
         "gestures":         (True, "bool", None),        # a wave wakes him
+        "face_talker":      (False, "bool", None),       # turns to whoever talks to him (finder.py)
         "stream":           ("vga", "choice", ("qvga", "vga")),   # the camera stream: 320x240 or 640x480
     },
     "character": {
