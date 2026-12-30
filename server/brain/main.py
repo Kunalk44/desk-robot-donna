@@ -1009,6 +1009,8 @@ def can_be_interrupted() -> bool:
 
 _echo = interrupt.Echo()                        # how his voice sounds at his microphone; learned over his answers
 _talk_vad: SileroVAD | None = None
+LISTEN_ON_S = 4.0
+_listened_on = 0.0                              # what _listen_on() last set awake_until to
 over_him: interrupt.Listener | None = None      # listening for someone while he says what he's saying now
 interrupt_log: list[dict] = []                  # how the last answers went, in numbers (python -m brain.interrupt)
 _caller_level = 0.0                             # how loud whoever last said his name was, over how loud a room
@@ -1032,6 +1034,14 @@ def heard_while_talking(played: int, pcm: bytes) -> None:
             asyncio.ensure_future(reply.stop_talking(listener.words()))
         else:
             print("  (someone seems to be talking over him)")
+
+
+def _listen_on(began: float, awake: float) -> None:
+    """His time to listen without his name ran out while he talked (a long answer): whoever is still talking as he
+    finishes, or answers right away, is heard. Once: a TV mustn't keep him up this way."""
+    global awake_until, _listened_on
+    if can_be_interrupted() and awake_until == awake != _listened_on and began < awake < time.time() + LISTEN_ON_S:
+        awake_until = _listened_on = time.time() + LISTEN_ON_S
 
 
 def _end_over_him() -> None:
@@ -1311,6 +1321,7 @@ class SpokenReply:
     async def _speak(self, first: bytes) -> None:
         global speech_now
         self.speaking = True
+        began, awake = time.time(), awake_until
         if ears is not None:
             ears.muted.set()
         speech_now = self.track
@@ -1330,6 +1341,7 @@ class SpokenReply:
                 body.quiet()
             if ears is not None:
                 ears.muted.clear()
+            _listen_on(began, awake)
         self.tl.mark("done")
 
     def _abort(self) -> None:
