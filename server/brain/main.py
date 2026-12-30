@@ -2474,6 +2474,7 @@ async def main() -> None:
     finder = Finder(tracker, send_to_robot)
     finder.hold = body.hold
     finder.allowed = _may_look_round
+    finder.speaker = voices.recognizer.speaking   # whose voice it is, once they've had him learn it
     finder.knows = lambda: people.recognizer.ready and bool(people.recognizer.gallery.names)
     finder.hot = lambda: camera_pace.hot
     finder.started = lambda: send_camera_rate(only_if_changed=True)
