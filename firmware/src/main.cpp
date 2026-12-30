@@ -21,6 +21,11 @@
 #if __has_include("secrets.h")
 #include "secrets.h"
 #define HAVE_BRAIN 1
+#ifdef OTA_PASS
+#include <ArduinoOTA.h>
+#include <esp_ota_ops.h>
+#define HAVE_OTA 1
+#endif
 #else
 #define HAVE_BRAIN 0
 #endif
@@ -772,8 +777,56 @@ void updatePower() {
   Serial.printf("power: %s, chip at %u MHz\n", want ? "resting" : "awake", static_cast<unsigned>(getCpuFrequencyMhz()));
 }
 
+#if HAVE_OTA
+// Updates over WiFi (firmware/ota.py), password protected. The new firmware goes in the spare app slot, and counts as
+// good only once it has reached the brain: if it crashes or restarts before that, the bootloader goes back to the old
+// one, and so do we after OTA_PROVE_MS without a connection.
+constexpr uint32_t OTA_PROVE_MS = 5 * 60 * 1000;
+extern "C" bool verifyRollbackLater() { return true; }   // the core would call any firmware that starts good
+
+void updateOta(uint32_t now) {
+  static bool started = false, proven = false;
+  if (!proven) {
+    esp_ota_img_states_t state;
+    bool pending = esp_ota_get_state_partition(esp_ota_get_running_partition(), &state) == ESP_OK &&
+                   state == ESP_OTA_IMG_PENDING_VERIFY;
+    if (!pending || brainLink.connected()) {
+      if (pending) {
+        esp_ota_mark_app_valid_cancel_rollback();
+        Serial.println(F("update: this firmware works, keeping it"));
+      }
+      proven = true;
+    } else if (now > OTA_PROVE_MS) {
+      Serial.println(F("update: never reached the brain, going back to the old firmware"));
+      esp_ota_mark_app_invalid_rollback_and_reboot();
+    }
+  }
+  if (!started && WiFi.status() == WL_CONNECTED) {
+    started = true;
+    ArduinoOTA.setMdnsEnabled(false);
+    ArduinoOTA.setPassword(OTA_PASS);
+    ArduinoOTA.onStart([]() {
+      mic.setStreaming(false);
+      camera.setStreaming(false, 10);
+      setCpuFrequencyMhz(CPU_MHZ_AWAKE);
+      brainLink.setRest(false);
+      Serial.println(F("update: receiving"));
+    });
+    ArduinoOTA.onError([](ota_error_t e) {   // start afresh: the brain turns the camera and mic back on
+      Serial.printf("update: failed (%u), restarting the old firmware\n", static_cast<unsigned>(e));
+      if (e != OTA_AUTH_ERROR) ESP.restart();
+    });
+    ArduinoOTA.begin();
+  }
+  if (started) ArduinoOTA.handle();
+}
+#endif
+
 void loop() {
   updatePower();
+#if HAVE_OTA
+  updateOta(millis());
+#endif
   // Serial console.
   static String lineBuf;
   while (Serial.available()) {
