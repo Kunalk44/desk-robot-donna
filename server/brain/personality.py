@@ -193,6 +193,9 @@ LINES = {
     "track_off": "Okay. Eyes free.",
 }
 
+# "Stop starting conversations", and "you can start conversations" (opener.py).
+OPENER_LINES = {"off": "Understand. I wait for you to talk first.", "on": "Yes yes yes! You look, I talk."}
+
 # The first hello (first_hello.py): you told him to get ready for it, or called it off.
 HELLO_LINES = {"arm": "Yes yes yes. I wait. I very quiet. Is secret.", "cancel": "Okay. I not wait."}
 

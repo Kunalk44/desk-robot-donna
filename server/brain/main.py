@@ -54,6 +54,7 @@ from .thinking import Interrupted, RobotBrain
 from .ears import Ears, normalize, strip_wake_word
 from .eyes import Eyes, rotate_jpeg
 from .first_hello import FirstHello
+from .opener import LISTEN_S, PEEK_FPS, Opener, at_night
 from .pace import CameraPace
 from .perception import Perception
 from .tracker import Tracker
@@ -81,6 +82,7 @@ body: Body | None = None   # small head moves while he talks (body.py)
 focus = focus_mode.Focus()   # focus sessions: he keeps you off your phone (focus.py)
 watcher = watch_mode.Watcher()   # "tell me when the water boils" (watch.py)
 first_hello = FirstHello()   # one special greeting for one person, once (first_hello.py)
+opener = Opener()   # someone looks at him for a bit: he starts talking (opener.py)
 watch_pose: tuple[float, float] | None = None   # where his head pointed when he started watching
 # The newest sharp still from the robot (rotated like the stream) and when it arrived; asked for as soon as you
 # start talking, so it's ready by the time the question is.
@@ -847,6 +849,7 @@ def apply_settings(s: dict) -> None:
     config.MIC_DEVICE = r["mic_device"] or os.environ.get("MIC_DEVICE") or None
     config.CAMERA_ROTATE = r["camera_rotate"]
     config.BODY_LANGUAGE = r["body_language"]
+    config.OPENERS, config.OPENERS_ASLEEP = r["openers"], r["openers_asleep"]
     v = s["vision"]
     config.VISION_EVERY_QUESTION = v["every_question"]
     config.SNAPSHOT_SIZE = "" if v["snapshot"] == "off" else v["snapshot"]
@@ -1324,7 +1327,7 @@ async def person_arrived(name: str) -> None:
         return   # the special one comes first, and nothing gets in its way
     if (robot_socket is None or now >= awake_until or thinking or speaking_now() or focus.active or watcher.active
             or game.playing or (dancer is not None and dancer.dancing) or (ears is not None and ears.hearing)
-            or now - _greeted_at < 60):
+            or now - _greeted_at < 60 or opener.opening):
         return
     _greeted_at = now
     print(f"(recognized {name} — {config.ROBOT_NAME} says hello)")
@@ -1421,12 +1424,64 @@ async def first_hello_asked(what: str) -> None:
         await fall_asleep()
 
 
+def opener_allowed() -> bool:
+    """May he start a conversation, if someone looks at him? (What changes by the second is in opener_loop.)"""
+    return (config.OPENERS and config.PERCEPTION and robot_socket is not None
+            and not first_hello.pending and not first_hello.delivering   # the special one comes first
+            and (config.OPENERS_ASLEEP or time.time() < awake_until)
+            and not (focus.active or watcher.active or watcher.reminding or game.playing or camera_pace.hot
+                     or (dancer is not None and dancer.dancing) or at_night(current_settings["screen"])))
+
+
+async def opener_loop() -> None:
+    """Someone has been looking at him for a couple of seconds: he says something first."""
+    while True:
+        await asyncio.sleep(0.25)
+        try:
+            now = time.time()
+            if (thinking or speaking_now() or not heard.empty()
+                    or (ears is not None and (ears.hearing or ears.transcribing))):
+                opener.sound(now)
+            elif opener.ready(now) and opener_allowed() and now >= drawing_until:
+                await open_conversation()
+        except Exception as e:   # one bad moment mustn't end it
+            print(f"(opener: {e})")
+
+
+async def open_conversation() -> None:
+    global awake_until
+    now = time.time()
+    asleep = now >= awake_until
+    print(f"(someone is looking at {config.ROBOT_NAME}: {perception.gaze.last if perception is not None else ''})")
+    text = opener.began(now)
+    try:
+        awake_until = max(awake_until, now + config.AWAKE_SECONDS)
+        if asleep:
+            await wake_up()
+        if await converse(text) and asleep:
+            awake_until = time.time() + LISTEN_S   # no answer: soon back to sleep
+    finally:
+        opener.ended(time.time())
+
+
+async def set_openers(on: bool) -> None:
+    config.OPENERS = on
+    if on:
+        opener.unhush()
+    persist("rocky", "openers", on)
+    line = personality.OPENER_LINES["on" if on else "off"]
+    print(f"{config.ROBOT_NAME} [{'happy' if on else 'neutral'}]: {line}")
+    await wake_up()
+    await send_to_robot({"type": "emotion", "name": "happy" if on else "neutral"})
+    await say(line)
+
+
 async def gesture_seen(name: str) -> None:
     """A wave from perception, while he's asleep, wakes him (the only gesture that does anything)."""
     global awake_until
     if (not config.GESTURE_REACTIONS or name != "wave" or robot_socket is None or thinking or speaking_now()
             or focus.active   # a focus session: he only speaks up about the phone
-            or first_hello.armed or first_hello.delivering):   # (waving at him mustn't get a plain "Question?" first)
+            or opener.opening or first_hello.armed or first_hello.delivering):   # (waving at him mustn't get a plain "Question?" first)
         return
     if time.time() < awake_until:
         return   # awake already: nothing to do
@@ -1699,6 +1754,7 @@ async def _console_command(action: str, payload: dict) -> dict:
     elif action == "sleep":
         if payload.get("on", True):
             awake_until = 0.0
+            opener.hush(time.time(), math.inf)   # sent to bed: quiet until someone says his name
             await send_to_robot({"type": "emotion", "name": "sleepy"})
             await fall_asleep()
         else:
@@ -1873,6 +1929,8 @@ async def send_camera_rate(only_if_changed: bool = False) -> None:
         print(f"camera: chip at {eyes.temperature:.0f} C, " + ("fewer pictures until he cools down" if camera_pace.hot
                                                                else "cooled down, back to the normal rate"))
     size = config.CAMERA_STREAM_SIZE
+    if not fps and opener_allowed() and opener.peek(time.time(), eyes.temperature):
+        fps = PEEK_FPS   # asleep, and it's time to see whether someone is looking at him
     if first_hello.armed:   # watching for someone in his sleep: a few pictures, but bigger ones
         fps, size = fps or config.FIRST_HELLO_FPS, config.FIRST_HELLO_SIZE
     if only_if_changed and (fps, size) == camera_rate:
@@ -1934,6 +1992,7 @@ async def voice_loop() -> None:
 async def _handle_heard(item: tuple[str, float, float, float]) -> None:
     global awake_until
     text, started_at, ended_at, heard_at = item
+    opener.sound(ended_at)   # people are talking, to him or not
     woke, question = strip_wake_word(text)
     if first_hello.during(started_at):
         print(f"(heard during the first hello, not answering: {text})")
@@ -1958,6 +2017,13 @@ async def _handle_heard(item: tuple[str, float, float, float]) -> None:
     watcher.heard()   # your answer to "the water is boiling!": no more reminders
     awake_until = time.time() + config.AWAKE_SECONDS  # anything you say keeps him up
     norm = normalize(text)
+    opener.heard(time.time(), by_name=woke)
+    if any(p in norm for p in config.HUSH_PHRASES):
+        opener.hush(time.time())   # (and he answers as usual)
+    for on, phrases in ((False, config.OPENERS_OFF_PHRASES), (True, config.OPENERS_ON_PHRASES)):
+        if any(p in norm for p in phrases):
+            await set_openers(on)
+            return
     if woke and (what := first_hello.asked(normalize(question))):
         await first_hello_asked(what)
         return
@@ -1990,6 +2056,7 @@ async def _handle_heard(item: tuple[str, float, float, float]) -> None:
         # "Rocky, sleep": goodnight line, sleepy face, and only "hey Rocky"
         # wakes him. No brain call.
         awake_until = 0.0
+        opener.hush(time.time(), math.inf)   # quiet until someone says his name
         print(f"{config.ROBOT_NAME} [sleepy]: {lines['sleep']}")
         if tracker is not None and tracker.enabled:
             await set_tracking(False)   # stop following now, not after the goodnight line
@@ -2077,6 +2144,8 @@ async def main() -> None:
     perception.awake = lambda: time.time() < awake_until
     perception.paused = lambda: ((ears is not None and ears.transcribing) or body.moving()   # (moving: blur, fake waves)
                                  or time.time() < roam_moving_until or dancer.dancing)
+    perception.wants_gaze = lambda: opener_allowed() and not opener.opening
+    perception.on_gaze = opener.look
     perception.enabled = config.PERCEPTION
     tracker.perception = perception   # its boxes go on the live view
     tracker.people = people.recognizer   # who each face is: notes for the model, names on the live view
@@ -2105,6 +2174,7 @@ async def main() -> None:
         head_task = asyncio.create_task(head_loop())
         rate_task = asyncio.create_task(camera_rate_loop())
         mic_task = asyncio.create_task(mic_watch())
+        opener_task = asyncio.create_task(opener_loop())
         hello_task = asyncio.create_task(first_hello_loop()) if first_hello.name else None
         if config.LISTEN_ON_START:
             await start_listening()
@@ -2116,6 +2186,7 @@ async def main() -> None:
             head_task.cancel()
             rate_task.cancel()
             mic_task.cancel()
+            opener_task.cancel()
             if hello_task is not None:
                 hello_task.cancel()
             if ears is not None:

@@ -424,6 +424,14 @@ also watch the stream a few times a second:
   ("one person about 1 m away, looking at you, smiling").
 - **Hands**: MediaPipe's hand model, watching for a wave. A wave wakes him
   up.
+- **A look**: face him for about 2 seconds without a word and he starts the
+  conversation (`brain/opener.py`; within about a metre). At most every 10
+  minutes, less often when nobody answers, and not while people talk, at
+  night, or for an hour after "be quiet". "Hey Rocky, stop starting
+  conversations" turns it off, "you can start conversations" back on. While
+  he sleeps his camera is off, so he only notices if you also turn on
+  Settings > Vision > Also while he sleeps: it then comes on for a few
+  seconds about 5 times a minute, which warms him.
 
 The dashboard's Live tab shows what they notice (with boxes on the camera
 view), and Settings > Vision turns them on or off. The models (about 12 MB)
@@ -898,7 +906,8 @@ photos help.
   long (see its data controls; eligible accounts can get Zero Data Retention).
 - **Camera and microphone:** while the brain is connected the robot streams
   both to it, also while he sleeps on the clock (the camera at 5 frames a
-  second, so a wave can wake him; the mic, so his name can). They stop when
+  second, so a wave can wake him, unless `CAMERA_FPS_ASLEEP` is 0: then it
+  is off, apart from short peeks if you turned those on; the mic, so his name can). They stop when
   the brain disconnects. There is no light that shows it.
 - **What is stored:** the in-memory conversation and your dashboard
   settings (`server/settings.json`, and the clock part in the robot's

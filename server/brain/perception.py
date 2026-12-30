@@ -34,6 +34,7 @@ from pathlib import Path
 import numpy as np
 
 from . import config
+from .opener import Gaze
 
 MODELS = Path(__file__).resolve().parent.parent / "models"
 DOWNLOADS = {  # file: (url, sha256)
@@ -79,6 +80,9 @@ class Perception:
         self.on_gesture = on_gesture       # called (from this thread) with "wave"
         self.awake: Callable[[], bool] = lambda: True   # main.py: is Rocky awake? Asleep = hands only
         self.paused: Callable[[], bool] = lambda: False  # main.py: hold off (your words are being transcribed)
+        self.wants_gaze: Callable[[], bool] = lambda: False   # main.py: is he on the lookout for a look at him?
+        self.on_gaze: Callable[[bool, float], None] | None = None   # each picture then: is someone looking at him?
+        self.gaze = Gaze()
         self.enabled = True
         self.ready = False
         self.error = ""
@@ -128,6 +132,8 @@ class Perception:
                 continue
             try:
                 self._look(img, self.eyes.frame_at, cv2)
+                if self.on_gaze is not None and self.wants_gaze():
+                    self.on_gaze(self.gaze.looking(img, self._faces), now)
             except Exception as e:
                 if not warned:
                     print(f"perception: a frame failed ({e})")

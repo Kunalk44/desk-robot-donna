@@ -1,0 +1,227 @@
+"""Openers: someone looks at him for a couple of seconds without a word, and he starts the conversation.
+
+Gaze says whether a face is turned to him; Opener counts the seconds and holds him back when it would be annoying.
+main.py does the talking (opener_loop).
+
+    OPENERS          on or off (dashboard, or "hey Rocky, stop starting conversations")
+    OPENERS_ASLEEP   also while he's asleep. His camera is off then, because it heats him, so he peeks: on for
+                     PEEK_FOR seconds every PEEK_EVERY, and longer only while someone is looking back
+
+He keeps quiet: before the first hello (first_hello.py) has happened; for QUIET_S after anyone, him included, has
+talked; for GAP_S after his last opener, twice as long each time nobody answered it; until you look away and back; at
+night (the dashboard's night hours); once told to be quiet (HUSH_S) or to sleep (until you say his name); and when hot.
+"""
+
+from __future__ import annotations
+
+import math
+import random
+import time
+from collections import deque
+
+from . import config
+
+LOOK_S = 2.0          # a look this long ...
+LOOKS = 4             # ... with at least this many pictures of it ...
+SHARE = 0.7           # ... this much of them looking at him: one blink or bad picture doesn't undo it
+LOST_S = 1.0          # no look at him for this long: that look is over
+AWAY_S = 0.8          # pictures of nobody looking for this long: they really did look away
+QUIET_S = 30.0        # since anyone last talked
+GAP_S = 600.0         # between openers
+GAP_MAX_S = 7200.0    # ... however many went unanswered
+ANSWER_S = 40.0       # no answer in this long: it went unanswered
+LISTEN_S = 25.0       # woken by a look, he listens this long for an answer, then goes back to sleep
+HUSH_S = 3600.0       # "be quiet"
+PEEK_EVERY, PEEK_FOR = 12.0, 2.0   # the robot turns the camera off 2 s after the last picture, so it's on for ~4 s
+PEEK_FPS = 4
+PEEK_MOST = 6.0       # s a look that isn't settling can keep the camera on
+PEEK_HOT_C, PEEK_COOL_C = 70.0, 67.0   # no peeking from the first until down to the second
+
+# What he opens with: one of these, a different one each time.
+IDEAS = [
+    "Ask them one curious question about humans or Earth, the kind only an alien engineer would think of.",
+    "Tell them one small, true, surprising fact about science or space, and why it delights you.",
+    "Ask what they are working on, and offer to be useful.",
+    "Give them a tiny puzzle or riddle that can be answered in a few words.",
+    "Say one funny thing about being a small robot on a desk.",
+    "Ask what they think about something small and fun: a would-you-rather, or a silly choice.",
+]
+
+
+def note(idea: str) -> str:
+    """What the model is told, in place of a question."""
+    return ("(Nobody said anything. The person near you has turned to you and is waiting quietly, so you start the "
+            f"conversation. {idea} One or two short lines, warm, in your own way. Don't say you were asked to, don't "
+            "make them feel watched, and don't claim to remember other days. Use no abilities.)")
+
+
+# ── is a face turned to him? ─────────────────────────────────────────────────
+
+MIN_WIDTH = 0.055     # of the picture: about 1.2 m away. Smaller faces are guesswork
+EYES_WIDTH = 0.10     # from here (about 0.6 m) the eyes are sharp enough to count; further off, only the head
+MAX_ANGLE = 16.0      # degrees off him, sideways or up and down
+EYE_YAW, EYE_PITCH = 35.0, 30.0   # degrees at an eye's full swing (the face model's scores run 0..1)
+
+
+def gaze(matrix, shapes: dict[str, float], eyes: bool) -> tuple[float, float]:
+    """(sideways, up) in degrees between where someone is looking and the camera, from the face model's answer for a
+    picture cropped around the face: seen square on in it = turned to the camera, wherever in the room they are."""
+    x, y, z = (float(matrix[i][2]) for i in range(3))   # the way the face points
+    yaw, pitch = math.degrees(math.atan2(x, z)), math.degrees(math.atan2(y, math.hypot(x, z)))
+    if eyes:
+        s = lambda k: shapes.get("eyeLook" + k, 0.0)
+        yaw += EYE_YAW * (s("OutLeft") + s("InRight") - s("InLeft") - s("OutRight")) / 2
+        pitch += EYE_PITCH * (s("UpLeft") + s("UpRight") - s("DownLeft") - s("DownRight")) / 2
+    return yaw, pitch
+
+
+class Gaze:
+    """Finds faces with the tracker's small detector, then gives the face model a crop of each: on the whole picture it
+    misses any face further than about 40 cm through his wide lens."""
+
+    def __init__(self) -> None:
+        self._det = None
+        self._size = (0, 0)
+        self.last = ""     # the last reading, for the log
+
+    def looking(self, img, landmarker) -> bool:
+        """Is anyone in this picture (BGR) looking at him? landmarker: perception's face model."""
+        import cv2
+        import mediapipe as mp
+        import numpy as np
+
+        from .tracker import MODEL
+        h, w = img.shape[:2]
+        if self._size != (w, h):
+            self._det, self._size = cv2.FaceDetectorYN.create(str(MODEL), "", (w, h), score_threshold=0.6), (w, h)
+        _, rows = self._det.detect(img)
+        rows = [r for r in (rows if rows is not None else []) if r[2] >= MIN_WIDTH * w]
+        for x, y, fw, fh in (r[:4] for r in sorted(rows, key=lambda r: -r[2] * r[3])[:2]):
+            half = int(max(fw, fh) * 1.1)
+            cx, cy = int(x + fw / 2), int(y + fh / 2)
+            # a border where the crop runs off the picture, so the face stays in the middle of it
+            pad = cv2.copyMakeBorder(img[max(0, cy - half):cy + half, max(0, cx - half):cx + half],
+                                     max(0, half - cy), max(0, cy + half - h), max(0, half - cx), max(0, cx + half - w),
+                                     cv2.BORDER_CONSTANT)
+            crop = cv2.cvtColor(cv2.resize(pad, (256, 256)), cv2.COLOR_BGR2RGB)
+            res = landmarker.detect(mp.Image(image_format=mp.ImageFormat.SRGB, data=np.ascontiguousarray(crop)))
+            if not res.face_landmarks or not res.facial_transformation_matrixes:
+                continue
+            shapes = {c.category_name: c.score for c in res.face_blendshapes[0]} if res.face_blendshapes else {}
+            if min(shapes.get("eyeBlinkLeft", 0), shapes.get("eyeBlinkRight", 0)) > 0.6:
+                continue   # eyes closed
+            yaw, pitch = gaze(res.facial_transformation_matrixes[0], shapes, fw >= EYES_WIDTH * w)
+            self.last = f"{yaw:+.0f} deg sideways, {pitch:+.0f} up, face {fw / w:.0%} of the picture"
+            if abs(yaw) <= MAX_ANGLE and abs(pitch) <= MAX_ANGLE:
+                return True
+        return False
+
+
+# ── when to say something ────────────────────────────────────────────────────
+
+class Opener:
+    def __init__(self) -> None:
+        self.opening = False          # saying one now
+        self.misses = 0               # openers in a row nobody answered
+        self._looks: deque[tuple[float, bool]] = deque(maxlen=60)
+        self._since = 0.0             # when this look began (0: nobody is looking)
+        self._last = 0.0              # when someone was last seen looking
+        self._used = False            # he has answered this look: look away first
+        self._away = (0.0, 0.0)       # the latest run of pictures with nobody looking: its first and last
+        self._opened_at = 0.0
+        self._waiting = False         # for an answer to it
+        self._sound_at = 0.0
+        self._hush_until = 0.0
+        self._too_warm = False
+        self._ideas: list[str] = []
+
+    # ── what he notices ──
+
+    def look(self, looking: bool, now: float) -> None:
+        """One picture: is someone looking at him? (perception's thread)"""
+        if self._last and now - self._last > LOST_S:
+            self._since = self._last = 0.0
+        if looking:
+            self._away = (0.0, 0.0)
+            if not self._since:
+                self._looks.clear()
+                self._since = now
+            self._last = now
+        else:
+            first, last = self._away
+            self._away = (first if first and now - last <= LOST_S else now, now)
+            if now - self._away[0] >= AWAY_S:   # seen, not just the camera being off between two peeks
+                self._used = False
+        if self._since:
+            self._looks.append((now, looking))
+
+    def held(self, now: float) -> bool:
+        """Someone has been looking at him for LOOK_S, and still is."""
+        looks = [on for t, on in list(self._looks) if now - t <= LOOK_S + 0.5]
+        return (bool(self._since) and not self._used and self._last - self._since >= LOOK_S
+                and now - self._last <= LOST_S and len(looks) >= LOOKS and sum(looks) >= SHARE * len(looks))
+
+    def sound(self, now: float) -> None:
+        """Someone (or he) is talking."""
+        self._sound_at = now
+
+    def heard(self, now: float, by_name: bool) -> None:
+        """Something said to him: an answer, if he just opened. His name ends "go to sleep"."""
+        self.sound(now)
+        if self._waiting:
+            self._waiting, self.misses = False, 0
+        if by_name and self._hush_until == math.inf:
+            self._hush_until = 0.0
+
+    def unhush(self) -> None:
+        self._hush_until = 0.0
+
+    def hush(self, now: float, seconds: float = HUSH_S) -> None:
+        self._hush_until = max(self._hush_until, now + seconds)
+
+    # ── may he? ──
+
+    def resting(self, now: float) -> bool:
+        """Too soon, or told to be quiet: no point in looking either."""
+        if self._waiting and now - self._opened_at > ANSWER_S:
+            self._waiting = False
+            self.misses += 1
+        gap = min(GAP_MAX_S, GAP_S * 2 ** min(self.misses, 10))
+        return now < self._hush_until or bool(self._opened_at) and now - self._opened_at < gap
+
+    def ready(self, now: float) -> bool:
+        return not self.opening and not self.resting(now) and now - self._sound_at >= QUIET_S and self.held(now)
+
+    def peek(self, now: float, temperature: float | None) -> bool:
+        """Asleep: should the camera be on right now?"""
+        if temperature is not None:
+            if temperature >= PEEK_HOT_C:
+                self._too_warm = True
+            elif temperature <= PEEK_COOL_C:
+                self._too_warm = False
+        if self._too_warm or self.resting(now) or now - self._sound_at < QUIET_S:
+            return False
+        checking = self._since and now - self._last <= LOST_S and now - self._since <= PEEK_MOST
+        return bool(checking) or now % PEEK_EVERY < PEEK_FOR
+
+    # ── saying it ──
+
+    def began(self, now: float) -> str:
+        """He's opening: what the model is told."""
+        self.opening = self._used = True
+        self._opened_at = now
+        if not self._ideas:
+            self._ideas = random.sample(IDEAS, len(IDEAS))
+        return note(self._ideas.pop())
+
+    def ended(self, now: float) -> None:
+        self.opening, self._waiting = False, True
+        self._opened_at = now
+        self.sound(now)
+
+
+def at_night(screen: dict, now: float | None = None) -> bool:
+    """In the dashboard's night hours (settings, "screen")?"""
+    t = time.strftime("%H:%M", time.localtime(now))
+    start, end = screen["night_start"], screen["night_end"]
+    return start <= t < end if start <= end else t >= start or t < end
