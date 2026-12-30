@@ -414,7 +414,7 @@ TRACK_FOLLOW_TILT = (-30.0, 60.0)
 TRACK_LATENCY_S = 0.4      # camera -> brain delay plus servo lag, seconds (measured 0.18-0.38)
 TRACK_PAN_SPEED, TRACK_PAN_ACCEL = 150.0, 450.0     # = PAN_MAX_SPEED, PAN_ACCEL
 TRACK_TILT_SPEED, TRACK_TILT_ACCEL = 160.0, 600.0   # = TILT_MAX_SPEED, TILT_ACCEL
-NECK_REST_S = 600.0        # the camera says a turn didn't happen: no following or looking round for this long
+NECK_REST_S = 600.0        # the neck failed to turn three times in a row: leave it alone this long (tracker.RESTS)
 
 # Facing whoever talks to him (finder.py): spoken to and no one he knows in view, he looks round until he finds them,
 # then stays on them. Off until switched on: Settings > Vision, or "look at us when we talk".
