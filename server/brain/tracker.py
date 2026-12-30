@@ -115,7 +115,9 @@ class Motion:
 
     def rested(self, when: float) -> bool:
         """Was it already standing still at `when`, where it is now?"""
-        return self.pos == self.target and not self.vel and self.at(when) == self.pos
+        # (all the time since then: a nod is back where it began)
+        return self.pos == self.target and not self.vel and self.at(when) == self.pos and all(
+            pos == self.pos for t, pos in self.hist if t > when)
 
     def arrival_in(self, now: float) -> float:
         """Seconds until the head stops at its target (0 if it's there already)."""
