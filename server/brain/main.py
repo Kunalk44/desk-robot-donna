@@ -1189,6 +1189,7 @@ class SpokenReply:
         self.pcm: list[bytes] = []
         self.track = SpeechTrack()
         self.interruptible = False
+        self.speaking = False      # it's his turn to be heard: from here on he finishes it
         self.stopped = False       # someone talked over him and he stopped
 
     @property
@@ -1273,9 +1274,17 @@ class SpokenReply:
                 return False
             await asyncio.wait({get}, timeout=0.05)
         first = get.result()
+        if self.cancel.is_set():
+            return False         # dropped meanwhile: a hello, and you had a question
         if first is None:
             return True  # nothing to say
+        async with _one_voice():
+            await self._speak(first)
+        return True
+
+    async def _speak(self, first: bytes) -> None:
         global speech_now
+        self.speaking = True
         if ears is not None:
             ears.muted.set()
         speech_now = self.track
@@ -1296,7 +1305,6 @@ class SpokenReply:
             if ears is not None:
                 ears.muted.clear()
         self.tl.mark("done")
-        return True
 
     def _abort(self) -> None:
         self.cancel.set()
@@ -1501,22 +1509,58 @@ def speaking_now() -> bool:
 _greeted_at = 0.0
 
 
+_voice: tuple[object, asyncio.Lock] | None = None
+
+
+def _one_voice() -> asyncio.Lock:
+    """Held while he says something: two lines at once would come out of the robot cut up and mixed."""
+    global _voice
+    loop = asyncio.get_running_loop()
+    if _voice is None or _voice[0] is not loop:
+        _voice = (loop, asyncio.Lock())
+    return _voice[1]
+
+
+_answering = False                       # something you said is being dealt with
+_hello: asyncio.Task | None = None       # a hello to someone who just came into view, until it's over
+_hello_reply = None                      # its SpokenReply, once there is one
+_hello_off = False                       # you said something before it could be heard: no hello
+
+
+async def _question_first() -> None:
+    """You said something while a hello to someone was on its way. Not to be heard yet: dropped. Being said: it's
+    short, so the answer comes after it."""
+    global _hello_off
+    if _hello is None or _hello.done():
+        return
+    _hello_off = True
+    if _hello_reply is not None and not _hello_reply.speaking:
+        _hello_reply._abort()
+    await asyncio.wait({_hello}, timeout=20)
+
+
 async def person_arrived(name: str) -> None:
     """Someone he knows by face shows up after a while away (people.py): a short hello by name, if he's awake and
     free. Asleep, busy, or someone was just greeted: no hello, but the note with the next question still names them."""
-    global _greeted_at
+    global _greeted_at, _hello, _hello_reply, _hello_off
     now = time.time()
     if first_hello.hides(name) or first_hello.armed or first_hello.delivering:
         return   # the special one comes first, and nothing gets in its way
     if (robot_socket is None or now >= awake_until or thinking or speaking_now() or focus.active or watcher.active
             or game.playing or (dancer is not None and dancer.dancing) or (ears is not None and ears.hearing)
             or now - _greeted_at < 60 or lesson.active
+            or _answering or (heard is not None and not heard.empty()) or (ears is not None and ears.transcribing)
             or now < _call_until):   # you just called him: a hello now would talk over your question
         return
     _greeted_at = now
     print(f"(recognized {name} — {config.ROBOT_NAME} says hello)")
-    await converse(f"({people.describe(name)}, just came into view of your camera after a while away. Greet them "
-                   "by name in one short line, warmly, in your own way. Don't ask a question unless it's natural.)")
+    _hello, _hello_reply, _hello_off = asyncio.current_task(), None, False
+    try:
+        await converse(f"({people.describe(name)}, just came into view of your camera after a while away. Greet them "
+                       "by name in one short line, warmly, in your own way. Don't ask a question unless it's natural.)",
+                       hello=True)
+    finally:
+        _hello = _hello_reply = None
 
 
 async def say_first_hello(practice: bool = False) -> bool:
@@ -1908,14 +1952,16 @@ async def gesture_seen(name: str) -> None:
 
 
 async def converse(question: str, ended_at: float | None = None, heard_at: float | None = None,
-                   interruptible: bool = True, keep_up: bool = True, spoken_at: float | None = None) -> bool:
+                   interruptible: bool = True, keep_up: bool = True, spoken_at: float | None = None,
+                   hello: bool = False) -> bool:
     """Ask the brain, show the face, and speak the answer as it forms.
     Returns False if the human started talking again before Rocky spoke
     (the reply was dropped and the question is still open). Not
     interruptible: focus mode's lines, which talk nearby doesn't cancel.
     keep_up: he listens for AWAKE_SECONDS after it (unless he was put to sleep meanwhile).
-    spoken_at: when the turn that asked began, so he can tell whose voice it was."""
-    global awake_until
+    spoken_at: when the turn that asked began, so he can tell whose voice it was.
+    hello: to someone who just came into view; anything you say goes first (_question_first)."""
+    global awake_until, _hello_reply
     sleeps = times_put_to_sleep
     computer.controller.new_turn(question)
     loop = asyncio.get_running_loop()
@@ -1958,7 +2004,11 @@ async def converse(question: str, ended_at: float | None = None, heard_at: float
     notes = " ".join(n for n in (faces_note, voice_note, personality.language_note(question), notes) if n)
     if notes:
         print("  " + notes)
+    if hello and _hello_off:
+        return False
     reply = SpokenReply(loop, tl)
+    if hello:
+        _hello_reply = reply
     reply.think_and_speak(question, jpeg, camera_wanted, notes, passive)
     if body is not None:
         body.ponder()   # after the picture: a glance up while he thinks
@@ -1974,7 +2024,8 @@ async def converse(question: str, ended_at: float | None = None, heard_at: float
         if body is not None:
             body.quiet()
     if not finished:
-        print("  (you kept talking — Rocky will hear the rest and answer once)")
+        print("  (you said something first: no hello)" if hello else
+              "  (you kept talking — Rocky will hear the rest and answer once)")
         await send_to_robot({"type": "emotion", "name": "neutral"})
         return False
     if reply.text:
@@ -2557,14 +2608,18 @@ async def voice_loop() -> None:
     """Turns what the ears hear into conversations. A bug in one turn must
     not kill the loop (then nothing you say would get through), so each turn
     is guarded."""
+    global _answering
     while True:
         item = await heard.get()
+        _answering = True
         try:
             await _handle_heard(item)
         except Exception as e:
             import traceback
             traceback.print_exc()
             print(f"(voice loop error, ignoring that turn: {e})")
+        finally:
+            _answering = False
 
 
 async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
@@ -2603,6 +2658,7 @@ async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
     if await _music_talking(woke, called):
         print("(heard words over the music without his name: ignored)")
         return
+    await _question_first()
     print(f"{config.HUMAN_NAME}: {text}")
     eyes.last_heard = text
     watcher.heard()   # your answer to "the water is boiling!": no more reminders
