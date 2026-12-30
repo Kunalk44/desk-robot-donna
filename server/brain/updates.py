@@ -50,14 +50,17 @@ _RESTART = rf"(?:restart|reboot){_SELF}?"
 _ASK_CHECK = re.compile(rf"{_POLITE}{_CHECK}{_END}")
 _ASK_BOTH = re.compile(rf"{_POLITE}(?:{_RESTART} and (?:then )?{_CHECK}|{_CHECK} and (?:then )?{_RESTART}){_END}")
 _ASK_RESTART = re.compile(rf"{_POLITE}{_RESTART}{_END}")
+_NAMED = re.compile(r"(?:(?:hey|hi|ok|okay) )?rocky ")
 _NO = re.compile(r"\b(?:no|nope|nah|not|don't|dont|never|later|wait|stop|cancel|tomorrow)\b")
 _INSTALL = re.compile(r"(?:install|update|get|take|want|do) (?:it|that|now|yourself)\b|i want it\b")
 
 
 def asked(norm: str, called: bool, playing: bool = False) -> set[str]:
     """{"check"}, {"restart"}, both, or nothing, from what you said (ears.normalize'd, without the "hey Rocky").
-    `called`: it came with his name. Without it, only a request that names him ("restart yourself") or updates
+    `called`: it came with "hey Rocky" (his name alone in front counts too). Without it, only a request that names him ("restart yourself") or updates
     counts, and mid-game "restart" means the game."""
+    if m := _NAMED.match(norm):     # "Rocky, restart", without the "hey"
+        norm, called = norm[m.end():], True
     if _ASK_BOTH.fullmatch(norm):
         return {"check", "restart"}
     if _ASK_CHECK.fullmatch(norm):

@@ -40,6 +40,10 @@ class PhraseTests(unittest.TestCase):
         self.assertEqual(updates.asked("restart", called=False), set())
         self.assertEqual(updates.asked("restart", called=True, playing=True), set())
         self.assertEqual(updates.asked("restart yourself", called=False), {"restart"})
+        self.assertEqual(updates.asked("rocky restart", called=False), {"restart"})      # without the "hey"
+        self.assertEqual(updates.asked("rocky check for updates", called=False), {"check"})
+        self.assertEqual(updates.asked("rocky restart", called=False, playing=True), set())
+        self.assertEqual(updates.asked("rocky how do i restart my router", called=False), set())
 
     def test_the_answer(self):
         now = time.time()
