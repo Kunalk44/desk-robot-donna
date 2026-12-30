@@ -189,6 +189,26 @@ class StoppingTests(unittest.TestCase):
             self.assertEqual(pause(0.8), 0)
         self.assertEqual(pause(0), 0)                                 # nobody can interrupt him: no pauses
 
+    def test_still_talking_as_he_finishes(self):
+        now = time.time()
+        with mock.patch.object(main, "can_be_interrupted", return_value=True), \
+                mock.patch.object(main, "_listened_on", 0.0), mock.patch.object(main, "awake_until", now - 5):
+            main._listen_on(now - 30, now - 5)                        # it ran out while he talked
+            self.assertGreater(main.awake_until, now + 3)
+            was = main.awake_until
+            with mock.patch.object(main.time, "time", return_value=was + 9):
+                main._listen_on(was - 1, was)                         # only once: not for a TV that goes on
+            self.assertEqual(main.awake_until, was)
+            main.awake_until = 0.0                                    # put to sleep meanwhile
+            main._listen_on(now - 30, now - 5)
+            self.assertEqual(main.awake_until, 0.0)
+            main.awake_until = now - 40                               # he wasn't listening when he began (a reminder)
+            main._listen_on(now - 30, now - 40)
+            self.assertEqual(main.awake_until, now - 40)
+            main.awake_until = now + 30                               # plenty of time left
+            main._listen_on(now - 30, now + 30)
+            self.assertEqual(main.awake_until, now + 30)
+
     def test_only_asking_him_to_stop(self):
         for text, just in (("stop", True), ("okay rocky stop", True), ("that's enough", True), ("no wait", True),
                            ("stop the music", False), ("what about tomorrow", False)):
