@@ -156,6 +156,13 @@ TTS_MAX_GAIN = 6.0
 # 9 dB gain asks for about 1.6 W into an 8 ohm speaker at full scale but stays clean only to about 1.4 W, and less
 # when the servos pull the 5 V supply down, so the very top is reserved: peaks stop about 2 dB short of it.
 TTS_PEAK = 0.8
+# Quieter to someone close by (loudness.py). The volume that's set is for LOUDNESS_FULL_M and farther.
+LOUDNESS_BY_DISTANCE = True
+LOUDNESS_FULL_M = 2.5
+LOUDNESS_DB = 3.0           # this much quieter each time the distance halves ...
+LOUDNESS_CLOSE_DB = 6.0     # ... and never more than this
+LOUDNESS_STEP_DB = 2.0      # the most it changes from one answer to the next
+LOUDNESS_NOISY = 0.008      # the room this loud when he was asked (a TV, music): no quieter than set
 # Diagnostics, both off by default so nothing is written to disk. DEBUG_SAVE_TTS
 # saves each spoken clip and its text to server/debug/tts/ (git-ignored, keeps
 # the last 30); DEBUG_TTS_CHECK also transcribes each clip afterwards to flag

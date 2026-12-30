@@ -793,6 +793,15 @@ meanwhile, theirs stays, and a restart in the middle still brings it back.
 While music plays at its normal volume he answers only talk with his name in
 it, or he'd be answering the song. A TV's own sound he can't turn down.
 
+### Louder or softer by distance
+
+The speaker volume you set is for someone 2.5 m away or farther. Closer by he
+gets softer, 3 dB each time the distance halves and 6 dB at most, a little at
+a time from answer to answer. With a TV or music on he stays at the set volume. He
+judges the distance by how big your face is in his picture. `/status` shows
+it (`loudness`), and `LOUDNESS_BY_DISTANCE = False` in `server/brain/config.py`
+turns it off.
+
 ### Talking over him
 
 Hold up an open hand, palm towards him, and he stops talking and listens. It
