@@ -147,6 +147,14 @@ class WhoHearsWhat(Base):
         self.assertNotIn("gift for Sonia", self.say("Kunal", ["Kunal", "Sonia"], action="list"))
         self.assertNotIn("Sonia likes chai", self.say(None, action="list"))
 
+    def test_the_dashboard_hides_private_words(self):
+        st = self.m.status()
+        private = [n for n in st["notes"] if n["private"]]
+        self.assertEqual([(n["about"], n["text"]) for n in private], [("Kunal", "(private)")])
+        self.assertNotIn("closet", json.dumps(st))
+        self.assertIn("Sonia likes chai", json.dumps(st))
+        self.assertTrue(self.m.delete(private[0]["id"]))
+
     def test_he_says_plainly_that_he_remembers(self):
         p = self.m.prompt(Context("Sonia", ["Sonia"]))
         self.assertIn("You remember things from one day to the next", p)

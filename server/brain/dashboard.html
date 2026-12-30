@@ -664,8 +664,8 @@
         <div class="card" id="memcard" hidden>
           <h2 class="label"><span>Long memory</span><span class="sonar-state" id="memstate">—</span></h2>
           <ul class="results" id="memlist" aria-live="polite"></ul>
-          <p class="hint">Notes and conversation summaries, kept only on this computer. Private ones are only said to
-            their person. Delete anything here; by voice: "forget that", "what do you know about me?"</p>
+          <p class="hint">Notes and conversation summaries, kept only on this computer. Private ones show only whose they
+            are; only their person hears them. Delete anything here; by voice: "forget that", "what do you know about me?"</p>
         </div>
         <div class="card">
           <h2 class="label"><span>Focus</span><span class="sonar-state" id="focusstate">—</span></h2>
@@ -1671,10 +1671,10 @@ const FaceKit = (() => {
     $("memcard").hidden = !m || !m.on;
     if (!m || !m.on) return;
     const items = [...m.notes.map(n => ({ id: n.id, at: n.confirmed || n.created,
-                     text: (n.about === "household" ? "Household" : n.about) + (n.private ? " (private)" : "") + ": " + n.text })),
+                     text: (n.about === "household" ? "Household" : n.about) + (n.private ? ": a private note" : ": " + n.text) })),
                    ...m.summaries.map(x => ({ id: x.id, at: x.at,
                      text: new Date(x.at * 1000).toLocaleDateString() + " talk with " + ((x.people || []).join(", ") || "someone")
-                           + (x.private ? " (private)" : "") + ": " + x.text }))].sort((a, b) => b.at - a.at);
+                           + (x.private ? ": private" : ": " + x.text) }))].sort((a, b) => b.at - a.at);
     $("memstate").textContent = m.notes.length + " notes, " + m.summaries.length + " talks";
     const key = items.map(i => i.id).join();
     if (key === memShown) return;   // only redraw when something changed
