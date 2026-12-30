@@ -766,7 +766,13 @@ void setup() {
 // Cooler asleep (config.h): a slower chip, a resting radio, a slower camera. Full speed again before he wakes or talks.
 void updatePower() {
   static int resting = -1;
-  int want = face.asleep() && !speaker.speaking() ? 1 : 0;
+  static uint32_t upSinceMs = 0;   // rest only once the link is up and settled: joining needs the radio's full attention
+  uint32_t now = millis();
+#if HAVE_BRAIN
+  if (!brainLink.connected()) upSinceMs = 0;
+  else if (upSinceMs == 0) upSinceMs = now;
+#endif
+  int want = face.asleep() && !speaker.speaking() && upSinceMs && now - upSinceMs > 5000 ? 1 : 0;
   if (want == resting) return;
   resting = want;
   setCpuFrequencyMhz(want ? CPU_MHZ_ASLEEP : CPU_MHZ_AWAKE);

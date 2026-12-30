@@ -9,11 +9,12 @@
 #define WIFI_SAVE_TX_POWER 1
 
 // Cooler: the closed head traps the chip's heat (77 C and rising after 7 minutes, asleep at 2 pictures a second).
-// Awake, the chip runs at CPU_MHZ_AWAKE instead of 240. Asleep, at CPU_MHZ_ASLEEP, with the WiFi radio resting
-// between the router's beacons (a command then takes up to ~0.1-0.3 s longer to arrive) and the camera's clock halved.
-// WiFi needs 80 or more. To go back: 240, 240, 0, 20.
+// The chip runs at 160 MHz instead of 240. Asleep, and connected for 5 s, the WiFi radio also rests between the
+// router's beacons (a command then takes up to ~0.1-0.3 s longer to arrive) and the camera's clock is halved.
+// (At 80 MHz asleep, tried once on a weak signal, he didn't get back on WiFi. WiFi needs 80 at the very least.)
+// To go back: 240, 240, 0, 20.
 constexpr uint32_t CPU_MHZ_AWAKE = 160;
-constexpr uint32_t CPU_MHZ_ASLEEP = 80;
+constexpr uint32_t CPU_MHZ_ASLEEP = 160;
 #define WIFI_REST_ASLEEP 1
 constexpr int CAMERA_MHZ_ASLEEP = 10;      // 20 awake
 
