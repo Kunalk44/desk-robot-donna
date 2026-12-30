@@ -813,6 +813,8 @@ off until you've measured yours:
 3. Run `python -m brain.interrupt` in `server`. `left_loudest` should be well
    under `needed_level` in the quiet ones, `mic_peak` under 1.0, and `stopped`
    true only where you talked over him.
+   The `robot` lines say how the robot coped: `dry_ms` (gaps in his voice)
+   should stay 0.
 4. If so, `INTERRUPT=on`. If not, a lower speaker volume helps most.
 
 It keeps numbers only, never sound.

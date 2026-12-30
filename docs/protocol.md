@@ -23,10 +23,12 @@ frames start with one type byte: `0x01` = mic audio, `0x02` = camera JPEG,
                                   // face frames, both in ms. Older firmware sends the first four.
 {"type": "state", "pan": 12.5, "emotion": "neutral"}
 {"type": "temp", "c": 52.0}       // chip temperature, sent every ~10 s
-{"type": "speak_done", "dry_ms": 0, "wait_ms": 210, "next_ms": 200, "rssi": -58}
+{"type": "speak_done", "dry_ms": 0, "wait_ms": 210, "next_ms": 200, "rssi": -58, "mic_ms": 12, "mic_skipped": 0}
                                   // finished playing the last reply: how long the audio ran dry mid-reply,
                                   // how long it buffered before playing, the next reply's head start (ms),
-                                  // and the WiFi signal (dBm). Firmware before 0.4.1 sends only the type.
+                                  // and the WiFi signal (dBm). Firmware before 0.4.1 sends only the type. From 0.4.7:
+                                  // the longest a 0x04 message took to send (ms), and how many 30 ms pieces of
+                                  // microphone sound were left out so his voice wouldn't have to wait.
 ```
 
 Binary `0x01` frames: microphone audio, 16 kHz mono signed 16-bit PCM,

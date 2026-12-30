@@ -1675,7 +1675,8 @@ const FaceKit = (() => {
                    ...m.summaries.map(x => ({ id: x.id, at: x.at,
                      text: new Date(x.at * 1000).toLocaleDateString() + " talk with " + ((x.people || []).join(", ") || "someone")
                            + (x.private ? ": private" : ": " + x.text) }))].sort((a, b) => b.at - a.at);
-    $("memstate").textContent = m.notes.length + " notes, " + m.summaries.length + " talks";
+    $("memstate").textContent = (m.mode === "full" ? "full: " : "only when asked: ") + m.notes.length + " notes"
+      + (m.mode === "full" || m.summaries.length ? ", " + m.summaries.length + " talks" : "");
     const key = items.map(i => i.id).join();
     if (key === memShown) return;   // only redraw when something changed
     memShown = key;

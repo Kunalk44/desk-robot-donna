@@ -28,6 +28,8 @@ class Speaker {
   bool speaking() const { return speaking_; }
   // Samples of the current line handed to the amp so far (gaps where the buffer ran dry not counted).
   uint32_t played() const { return played_; }
+  // Audio waiting to be played, in ms.
+  uint32_t bufferedMs() const { return available() / 32; }
   void setVolume(float v) { volume_ = constrain(v, 0.0f, 1.0f); }
   // Loudness (RMS 0..1) of the audio being played right now; 0 when silent.
   float level() const { return speaking_ ? level_ : 0.0f; }
