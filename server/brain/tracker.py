@@ -170,6 +170,9 @@ class Tracker:
         self._ready = 0          # pictures in a row that said "turn"
         self._turns: deque[tuple[float, int]] = deque(maxlen=4)   # recent pan turns: when, which way
         self._calm_until = 0.0
+        self._vain: list = []    # turns the same way, one after the other, that brought the face no nearer the middle:
+        #                          [which way, how far off it was, how many, the picture and head angle before them, when, and the pan sent before]
+        self._vain_rest = 10.0   # s to rest when the picture can't tell; longer each time, until a turn works again
         self._gain = 1.0         # how much of the way a turn goes: less after overshooting
         self._check: tuple[object, float, float] | None = None   # before the last big turn: picture, head angle, when
         self.motion = {"pan": Motion(config.TRACK_PAN_SPEED, config.TRACK_PAN_ACCEL, config.TRACK_PAN_PLAY),
@@ -353,6 +356,8 @@ class Tracker:
                 self._gain = max(0.3, self._gain * 0.6)
             pan = round(self.pan + (pan - self.pan) * self._gain, 1)
             t.append((now, way))
+            if self._in_vain(way, abs(face.off_pan), now):
+                return
             if len(t) == 4 and now - t[0][0] < 10 and all(t[i][1] != t[i + 1][1] for i in range(3)):
                 self._calm_until = now + 10      # left, right, left, right: something's off, so rest
                 t.clear()
@@ -360,6 +365,35 @@ class Tracker:
                 return
         self.note_pose(pan, tilt)
         self.on_pose(pan, tilt, True)
+
+    def _in_vain(self, way: int, off: float, now: float) -> bool:
+        """About to turn this way again although the last turns didn't bring the face nearer: is the head following at
+        all? Small turns are too small for _did_it_turn, but together they'd drive a stuck neck to the end of its
+        reach. Someone walking looks the same, so the picture decides; if it can't tell, rest a while."""
+        head, v = self.motion["pan"].head, self._vain
+        if not v or v[0] != way or now - v[5] > 5.0 or off < 0.6 * v[1]:
+            if v and v[0] == way and off < 0.6 * v[1]:
+                self._vain_rest = 10.0
+            self._vain = [way, off, 0, self.view.gray, head, now, self.pan]
+            return False
+        v[1], v[2], v[5] = off, v[2] + 1, now
+        if v[2] < 2:
+            return False
+        expected = head - v[4]
+        real = self.measure(v[3], self.view.gray)
+        self._vain = []
+        if real is not None and real * way >= 0.4 * abs(expected):
+            return False                # it turns: they're on the move
+        rest = config.NECK_REST_S if real is not None else self._vain_rest
+        self._vain_rest = min(config.NECK_REST_S, self._vain_rest * 6)
+        self.stuck_until = now + rest
+        said = "the camera can't tell" if real is None else f"the camera says {real:.0f}"
+        print(f"neck: turned {expected:.0f} deg after a face that got no nearer ({said}) — leaving it alone for "
+              f"{rest:.0f} s")
+        if real is None:                # take those turns back, so that tries after a rest don't add up
+            self.note_pose(pan=v[6])
+            self.on_pose(v[6], None, True)
+        return True
 
     def aim_at(self, face: Face) -> tuple[float, float]:
         """The pan and tilt to send for the head to face someone (an axis that's close enough stays as it is)."""

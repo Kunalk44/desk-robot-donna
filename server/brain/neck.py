@@ -73,7 +73,24 @@ def turned(before, after, fov: float | None = None) -> float | None:
         return None
     xa, xb, width = m
     fov = fov or pan_fov()
-    return _agreed((bearing(xa, width, fov) - bearing(xb, width, fov)) * config.TRACK_PAN_SIGN)
+    turn = _agreed((bearing(xa, width, fov) - bearing(xb, width, fov)) * config.TRACK_PAN_SIGN)
+    if turn is not None and abs(turn) < 8.0 and not _alike(before, after, turn, fov):
+        return None      # what matched is on him (the edge of his dome, a smudge), not in the room
+    return turn
+
+
+def _alike(before, after, turn: float, fov: float) -> bool:
+    """If the head turned only this little, the middle of the picture must look the same, shifted that much."""
+    import cv2
+    h, w = before.shape
+    shift = round(w / 2 * math.tan(math.radians(turn * config.TRACK_PAN_SIGN)) / math.tan(math.radians(fov / 2)))
+    x0, x1, y0, y1 = w // 5, w * 4 // 5, h // 5, h * 4 // 5
+    a = cv2.GaussianBlur(before, (0, 0), 6)[y0:y1, max(0, x0 + shift):x1 + shift].astype(np.float32)
+    b = cv2.GaussianBlur(after, (0, 0), 6)[y0:y1, max(0, x0):x1].astype(np.float32)
+    b = b[:, :a.shape[1]]
+    a, b = a[:, :b.shape[1]] - a.mean(), b - b.mean()
+    size = math.sqrt(float((a * a).sum()) * float((b * b).sum()))
+    return size > 0 and float((a * b).sum()) / size > 0.6
 
 
 def stuck(expected: float, real: float | None) -> bool:

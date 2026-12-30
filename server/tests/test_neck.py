@@ -51,12 +51,30 @@ class TurnedTests(unittest.TestCase):
         self.assertIsNone(neck.turned(dark, dark, 92.0))
         self.assertIsNone(neck.turned(None, picture(0), 92.0))
 
+    def test_his_own_dome_in_the_picture_is_not_the_room(self):
+        """The edge of the hole he looks through stays put however far he turns."""
+        def through_the_dome(img):
+            rng = np.random.default_rng(9)
+            for y in range(0, H, 16):
+                for x in (4, W - 26):
+                    cv2.rectangle(img, (x, y), (x + int(rng.integers(6, 20)), y + int(rng.integers(5, 14))),
+                                  int(rng.integers(0, 255)), -1)
+            return img
+        blank = np.full((900, 3600), 120, np.uint8)
+        blank[:, 1800:] = np.linspace(60, 200, 1800).astype(np.uint8)
+        a, b = (through_the_dome(picture(p, wall=blank, seed=p)) for p in (0, 60))
+        self.assertIsNone(neck.turned(a, b, 92.0))
+        same = through_the_dome(picture(0, seed=5))
+        self.assertAlmostEqual(neck.turned(through_the_dome(picture(0)), same, 92.0), 0, delta=1)
+
     def test_stuck(self):
         self.assertTrue(neck.stuck(47, 0))
         self.assertTrue(neck.stuck(47, 23))        # half way: what the real neck did on 2026-12-30
         self.assertTrue(neck.stuck(-47, 10))
         self.assertFalse(neck.stuck(47, 38))       # play
         self.assertFalse(neck.stuck(-47, -40))
+        for turn in (20, 35, 53, 95, 148):         # a steady 12 deg short, as measured with the dome on
+            self.assertFalse(neck.stuck(turn, turn - 12), turn)
         self.assertFalse(neck.stuck(47, None))     # not known
         self.assertFalse(neck.stuck(10, 0))        # too small to say
 

@@ -28,7 +28,7 @@ class Sim:
     """The robot, the room and the clock. `sleep` runs the world forward."""
 
     def __init__(self, people=(), play=15.0, lag=0.25, fps=10.0, fov=None, stuck_at=None, seed=1,
-                 see_bodies=False):
+                 see_bodies=False, off=0.0):
         self.now, self.people, self.lag, self.fps, self.stuck_at = 1000.0, list(people), lag, fps, stuck_at
         self.fov = fov or neck.pan_fov()                  # the lens it really has
         self.rng = random.Random(seed)
@@ -43,7 +43,7 @@ class Sim:
         self.finder = Finder(self.tracker, self.send)
         self.finder.clock, self.finder.sleep = (lambda: self.now), self.sleep
         self.sent, self.next_frame, self.stall_until, self.track = [], self.now, 0.0, []
-        self.queue = []
+        self.queue, self.off = [], off
         self.bodies = {}
         if see_bodies:
             self.tracker.bodies = lambda img: self.bodies[id(img)][1]
@@ -55,6 +55,7 @@ class Sim:
     def on_pose(self, pan, tilt, tracking):
         if pan is not None:
             self.turn("pan", pan)
+        if tilt is not None:
             self.turn("tilt", tilt)
 
     async def send(self, msg):
@@ -63,7 +64,7 @@ class Sim:
     def head(self, axis="pan"):
         m = self.real[axis]
         m.advance(self.now)
-        h = m.head
+        h = m.head + (self.off if axis == "pan" else 0.0)
         return max(-self.stuck_at, min(h, self.stuck_at)) if axis == "pan" and self.stuck_at is not None else h
 
     def picture(self):
@@ -248,6 +249,34 @@ class FollowTests(unittest.TestCase):
                     sim.run(20)
                     self.assertEqual(len(sim.moves()), n, (play, fov, lag))
                     self.assertLess(abs(sim.head() - 26), 14, (play, fov, lag))
+
+    def test_a_neck_that_sticks_is_not_pushed_on_by_small_turns(self):
+        for tells in (True, False):
+            for off in (12, 18, 25):
+                sim = self.follow(Sim([Person("Alex", 5 + off)], stuck_at=5.0))
+                if not tells:
+                    sim.tracker.measure = lambda a, b: None
+                sim.run(9)
+                self.assertLessEqual(len(sim.moves()), 3, (tells, off))
+                sim.run(120)
+                self.assertLess(max(abs(d) for _, _, d in sim.moves()), 60, (tells, off, sim.moves()))
+                self.assertGreater(sim.tracker.stuck_until, sim.now)
+
+    def test_lands_short_from_one_side_only(self):
+        """The real neck with its dome on: right on target turning left, 12 degrees short turning right."""
+        for where in (-14, 14):
+            sim = self.follow(Sim([Person("Alex", where)], play=12, off=-6))
+            for goes in (where, -where, where):
+                sim.people[0].pan = goes * 0.9
+                sim.run(8)
+                self.assertLess(abs(sim.head() - goes * 0.9), 12, (where, goes, sim.head()))
+            self.assertEqual(sim.tracker.stuck_until, 0.0)
+            self.assertLessEqual(len(sim.moves()), 8)
+        for where in range(-115, 116, 23):
+            sim = Sim([Person("Alex", where)], play=12, off=-6)
+            sim.run(1)
+            self.assertEqual(sim.find()[0], "Alex", where)
+            self.assertEqual(sim.tracker.stuck_until, 0.0)
 
     def test_wifi_stalls_do_not_make_it_swing(self):
         sim = self.follow(Sim([Person("Alex", 26)]))
