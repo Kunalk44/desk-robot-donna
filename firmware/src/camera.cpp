@@ -72,6 +72,7 @@ bool Camera::initSensor() {
   cfg.pin_pwdn = PIN_PWDN;
   cfg.pin_reset = PIN_RESET;
   cfg.xclk_freq_hz = 20000000;
+  clock_ = 20;
   cfg.pixel_format = PIXFORMAT_JPEG;
   // Buffers sized for the biggest still (UXGA, 1600x1200); the stream runs at VGA or QVGA (the brain picks) and a
   // snapshot switches up for one frame.
@@ -192,6 +193,13 @@ void Camera::task() {
       if (s != nullptr) s->set_framesize(s, static_cast<framesize_t>(streamSize_));
       camera_fb_t* fb = esp_camera_fb_get();   // the old size, still in the pipe
       if (fb) esp_camera_fb_return(fb);
+      lastGoodMs_ = millis();
+      continue;
+    }
+    if (clock_ != clockWanted_) {
+      clock_ = clockWanted_;
+      sensor_t* s = esp_camera_sensor_get();
+      if (s != nullptr && s->set_xclk != nullptr) s->set_xclk(s, LEDC_TIMER_2, clock_);
       lastGoodMs_ = millis();
       continue;
     }

@@ -20,7 +20,7 @@ void Link::begin(const char* ssid, const char* pass, const char* host,
   onState_ = std::move(onState);
 
   WiFi.mode(WIFI_STA);
-  WiFi.setSleep(false);  // lower latency; we're on wall power anyway
+  WiFi.setSleep(false);  // lower latency; main.cpp lets it rest while he's asleep (setRest)
   // Hear every channel before joining, then pick the strongest access point with this name. The default stops at
   // the first one it hears, which with a mesh or a second router can be a far one: a slow, gappy link until it drops.
   WiFi.setScanMethod(WIFI_ALL_CHANNEL_SCAN);
@@ -90,6 +90,8 @@ void Link::update(uint32_t nowMs) {
   uint32_t t0 = millis();
   for (int i = 0; connected_ && i < 32 && millis() - t0 < 12; ++i) ws_.loop();
 }
+
+void Link::setRest(bool on) { WiFi.setSleep(on ? WIFI_PS_MIN_MODEM : WIFI_PS_NONE); }
 
 void Link::sendJson(const String& json) {
   if (!connected_) return;

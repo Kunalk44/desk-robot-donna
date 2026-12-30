@@ -25,6 +25,9 @@ class Camera {
   bool setStreamSize(const char* size);
   const char* streamSize() const;
   bool streaming() const { return streaming_; }
+  // The sensor's clock in MHz (the camera task applies it). It takes pictures all the time and we send only some, so
+  // a slower clock is what makes the sensor itself work less.
+  void setClock(int mhz) { clockWanted_ = mhz; }
 
   // Copies the newest unsent JPEG into `out` (capacity `cap`); returns its
   // size, or 0 if there's nothing new or it didn't fit.
@@ -63,6 +66,8 @@ class Camera {
   volatile int snapWanted_ = -1;   // a framesize_t, or -1
   volatile int streamSize_ = 0;    // framesize_t of the stream (set to FRAMESIZE_QVGA in begin())
   volatile bool streamSizeChanged_ = false;
+  volatile int clockWanted_ = 20;  // MHz
+  int clock_ = 20;                 // what the sensor runs at now
   uint8_t* snap_ = nullptr;        // PSRAM
   volatile size_t snapLen_ = 0;
   volatile bool snapReady_ = false;

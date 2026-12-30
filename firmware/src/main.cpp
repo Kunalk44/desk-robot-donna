@@ -758,7 +758,22 @@ void setup() {
   xTaskCreatePinnedToCore(screenTask, "screen", 8192, nullptr, 2, &screenTaskHandle, 1);
 }
 
+// Cooler asleep (config.h): a slower chip, a resting radio, a slower camera. Full speed again before he wakes or talks.
+void updatePower() {
+  static int resting = -1;
+  int want = face.asleep() && !speaker.speaking() ? 1 : 0;
+  if (want == resting) return;
+  resting = want;
+  setCpuFrequencyMhz(want ? CPU_MHZ_ASLEEP : CPU_MHZ_AWAKE);
+  camera.setClock(want ? CAMERA_MHZ_ASLEEP : 20);
+#if WIFI_REST_ASLEEP && HAVE_BRAIN
+  brainLink.setRest(want);
+#endif
+  Serial.printf("power: %s, chip at %u MHz\n", want ? "resting" : "awake", static_cast<unsigned>(getCpuFrequencyMhz()));
+}
+
 void loop() {
+  updatePower();
   // Serial console.
   static String lineBuf;
   while (Serial.available()) {

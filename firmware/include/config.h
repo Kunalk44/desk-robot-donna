@@ -2,11 +2,20 @@
 
 // desk-robot firmware for the V2 robot: printed pan/tilt neck (38/30 geared pan), 2.42" SSD1309 face, camera on
 // its side in the head, Dayton CE32A-8 speaker. V1 (Adafruit bracket, 1.3" SH1106) is the v1.0 tag.
-#define FW_VERSION "0.4.4"
+#define FW_VERSION "0.4.5"
 
 // Turn the WiFi transmit power down to 11 dBm while the router is loud (less heat). Full power made no difference to
 // the 2026-10-23 slow link (that was the power supply), so it stays on.
 #define WIFI_SAVE_TX_POWER 1
+
+// Cooler: the closed head traps the chip's heat (77 C and rising after 7 minutes, asleep at 2 pictures a second).
+// Awake, the chip runs at CPU_MHZ_AWAKE instead of 240. Asleep, at CPU_MHZ_ASLEEP, with the WiFi radio resting
+// between the router's beacons (a command then takes up to ~0.1-0.3 s longer to arrive) and the camera's clock halved.
+// WiFi needs 80 or more. To go back: 240, 240, 0, 20.
+constexpr uint32_t CPU_MHZ_AWAKE = 160;
+constexpr uint32_t CPU_MHZ_ASLEEP = 80;
+#define WIFI_REST_ASLEEP 1
+constexpr int CAMERA_MHZ_ASLEEP = 10;      // 20 awake
 
 // ─── Pin map (XIAO ESP32S3 Sense) ────────────────────────────────────────────
 // Silkscreen label → GPIO number. The camera and PDM mic on the Sense
