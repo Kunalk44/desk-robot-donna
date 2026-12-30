@@ -637,6 +637,12 @@
         </div>
         <div class="card">
           <h2 class="label"><span>Head</span><span class="sub" id="headnote"></span></h2>
+          <div class="notice" id="tiltlock" role="status" hidden>
+            <p>His head didn't tilt when told to, twice in a row, so it stays still until a tilt check passes. Is something blocking it, or loose? Watch him during both of these.</p>
+            <p class="hint" id="tiltnote"></p>
+            <div class="row"><button type="button" id="tiltcheck">Check the tilt</button>
+            <button type="button" id="tiltfree">Try to free it slowly</button></div>
+          </div>
           <div class="field"><label class="k" for="pan">Pan</label><input type="range" id="pan" min="-95" max="95" step="1" value="0"><span class="v" id="panv">0°</span></div>
           <div class="field"><label class="k" for="tilt">Tilt</label><input type="range" id="tilt" min="-85" max="85" step="1" value="0"><span class="v" id="tiltv">0°</span></div>
           <div class="row">
@@ -744,6 +750,11 @@
           <div class="set"><label class="check"><input type="checkbox" name="vision.perception" aria-describedby="vphint"> Notice faces and waves</label>
             <p class="hint" id="vphint">Two small models on this computer (nothing leaves it): faces (smiling, looking at him, how far; a one-line note next to the picture when you ask what he sees) and hands, for a wave. Objects and what you hold he reads from the picture itself.</p>
             <label class="check"><input type="checkbox" name="vision.gestures"> A wave wakes him</label></div>
+          <div class="set"><label for="tiltup">Highest he looks up</label>
+            <div class="slide"><input type="range" id="tiltup" name="vision.tilt_up" min="15" max="85" step="1"><output for="tiltup" data-unit="°"></output></div>
+            <label for="tiltdown">Lowest he looks down</label>
+            <div class="slide"><input type="range" id="tiltdown" name="vision.tilt_down" min="15" max="85" step="1" aria-describedby="tilthint"><output for="tiltdown" data-unit="°"></output></div>
+            <p class="hint" id="tilthint">For every move of his head. 85° is all his neck can do.</p></div>
           <div class="set"><label class="check"><input type="checkbox" name="rocky.openers" aria-describedby="ophint"> Starts a conversation when you look at him</label>
             <p class="hint" id="ophint">After about 2 seconds, at most every 10 minutes, less often if nobody answers, and not within 5 minutes of a talk with him, unless it's to go on with that talk. Not while people are talking or music plays, not in the night hours, and not for an hour after "be quiet". Needs "Notice faces and waves".</p>
             <label class="check"><input type="checkbox" name="rocky.openers_asleep" aria-describedby="oahint"> Also while he sleeps</label>
@@ -1639,6 +1650,8 @@ const FaceKit = (() => {
     clearTimeout(headTimer);
     headTimer = setTimeout(() => act("head", { pan: +$("pan").value, tilt: +$("tilt").value }), 120);
   }
+  $("tiltcheck").onclick = () => act("neck_check", { axis: "tilt", reach: 30 });
+  $("tiltfree").onclick = () => act("tilt_free", {});
   for (const id of ["pan", "tilt"]) {
     $(id).addEventListener("input", headChanged);
     $(id).addEventListener("pointerdown", () => dragging.add(id));
@@ -1832,6 +1845,10 @@ const FaceKit = (() => {
     $("viewport").classList.toggle("dark", !fresh); $("viewport").classList.toggle("speaking", !!s.speaking);
     $("framenote").textContent = fresh ? "" : "no fresh frame";
     const pan = s.pan ?? 0, tilt = s.tilt ?? 0;
+    $("tiltlock").hidden = !s.tilt_locked;
+    $("tiltcheck").disabled = $("tiltfree").disabled = !!s.neck_busy || !linked;
+    $("tiltnote").textContent = s.neck_busy ? "Trying…" : s.tilt_free ? (s.tilt_free.ok ? "It moves again. Check the tilt next." : "Last try: " + s.tilt_free.why + ".")
+      : s.neck_check && !s.neck_check.ok ? "Last check: " + s.neck_check.why + "." : "";
     $("rpan").textContent = "pan " + Math.round(pan) + "°"; $("rtilt").textContent = "tilt " + Math.round(tilt) + "°";
     $("rtrack").textContent = s.tracking ? "face locked" : s.tracking_enabled ? "looking for a face" : s.head_held ? "holding" : "not tracking";
     $("rtrack").className = s.tracking ? "" : "off";

@@ -468,6 +468,14 @@ still asleep (listening only for "hey Rocky", sending no pictures), and at
 night he centres his head and shows the clock instead. Looks near level last
 longer, because that is where the tilt servo can rest quietly.
 
+### If his head gets stuck
+
+If his head doesn't tilt when told to, twice in a row, it goes level and stays
+still, and the dashboard's Head card says so. **Check the tilt** there ends
+that if he passes; **Try to free it slowly** makes a few small slow tilts. How
+far he looks up and down is in Settings > Vision. To measure it, with someone
+watching: `POST /api/neck_check {"axis": "tilt", "reach": 85}`.
+
 ### Music on your Sonos
 
 Set `SONOS_SPEAKER=auto` in `server/.env` (or a room's name from the Sonos

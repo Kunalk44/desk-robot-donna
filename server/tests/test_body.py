@@ -15,8 +15,11 @@ class FakeTracker:
         self.pan, self.tilt = pan, tilt
         self.motion = {"pan": Motion(config.TRACK_PAN_SPEED, config.TRACK_PAN_ACCEL),
                        "tilt": Motion(config.TRACK_TILT_SPEED, config.TRACK_TILT_ACCEL)}
-        self.enabled = self.attending = False
+        self.enabled = self.attending = self.tilt_locked = False
         self._move, self.offset = None, (0.0, 0.0)
+
+    def may_tilt(self):
+        return True
 
     lean, _offset, clock = Tracker.lean, Tracker._offset, staticmethod(time.time)
 

@@ -13,7 +13,7 @@ import numpy as np
 
 from brain import config, main, neck
 from brain.finder import Finder
-from brain.tracker import Motion, Tracker
+from brain.tracker import Motion, Move, Tracker
 
 W, H = 480, 640
 
@@ -397,13 +397,62 @@ class FollowTests(unittest.TestCase):
             sim = self.follow(Sim([Person("Alex", 20, tilt=8)]))
             sim.tilt_stays = stays
             sim.run(60)
-            tilts = [d for _, k, d in sim.sent if k == "tilt"]
-            self.assertLess(max(map(abs, tilts)), 32, tilts)
-            self.assertEqual(tilts[-1], 0)                # where it was, not at the end of its range
-            self.assertLess(len(tilts), 10, tilts)
-            sim.people[0].pan = -10                       # and he still follows them from side to side
+            tilts = [(t, d) for t, k, d in sim.sent if k == "tilt"]
+            self.assertTrue(sim.tracker.tilt_locked)
+            self.assertLess(max(abs(d) for _, d in tilts), 45, tilts)        # it doesn't creep to the end of its range
+            self.assertLessEqual(len(tilts), 8, tilts)
+            sim.people[0].pan, n = -10, len(sim.sent)     # from then on nothing moves, whoever asks
+            self.assertIsNone(sim.tracker.lean(0, 4))
+            self.assertIsNone(sim.tracker.lean(0, 0, home=True))
+            sim.run(20)
+            self.assertFalse(sim.tracker.called())
+            asyncio.run(sim.finder.find())
+            self.assertEqual(sim.sent[n:], [])
+            sim.tracker.unlock_tilt()                     # a tilt check passed
+            sim.tilt_stays = None
+            sim.tracker.attending = True
             sim.run(8)
             self.assertLess(abs(sim.head() + 10), 14)
+
+    def test_no_tilt_at_all_while_it_rests(self):
+        sim = self.follow(Sim([Person("Alex", 20, tilt=25)]))
+        sim.tilt_stays = 0
+        while not sim.tracker._tilt_fails and sim.now < 1030:
+            sim.step()
+        t, now, n = sim.tracker, sim.now, len(sim.sent)
+        self.assertEqual(t._tilt_fails, 1)
+        while sim.now < now + config.TILT_REST_S - 0.1:
+            sim.step()
+            if round(sim.now * 100) % 40 == 0:            # gestures go on, but only from side to side
+                before = t.motion["tilt"].target
+                pose = t.lean(3, 6)
+                self.assertTrue(pose is None or pose[1] == before)
+                t.note_pose(tilt=-20)
+                self.assertEqual(t.motion["tilt"].target, before)
+        self.assertEqual([s for s in sim.sent[n:] if s[1] == "tilt"], [])
+        self.assertFalse(t.tilt_locked)
+
+    def test_the_way_down_from_high_up_begins_with_play(self):
+        for want, seen, fails in ((-10, 0, 0), (-18, 0, 0), (-25, -9, 0), (-25, 0, 1), (-45, -12, 1)):
+            sim = Sim([])
+            t = sim.tracker
+            t.tilt = 45.0 + want
+            mv = Move(None, True, 0.0, 0.0, 0.0, False, tilted=(45.0, 45.0 + want), at=sim.now)
+            t._check_tilt(mv, seen, sim.now)
+            self.assertEqual(t._tilt_fails, fails, (want, seen))
+            self.assertEqual(sim.sent, [(sim.now, "tilt", 0.0)] if fails else [])     # one move to level, then rest
+            self.assertEqual(t.may_tilt(), not fails)
+
+    def test_never_past_the_two_tilt_settings(self):
+        for tilt in (70, -70):
+          with mock.patch.object(config, "TRACK_TILT_MAX", 30.0), mock.patch.object(config, "TRACK_TILT_MIN", -30.0):
+            sim = self.follow(Sim([Person("Alex", 0, tilt=tilt)]))
+            sim.tracker.motion["tilt"].set_target(math.copysign(30, tilt), sim.now)
+            sim.real["tilt"].set_target(math.copysign(30, tilt), sim.now)
+            sim.tracker.tilt = math.copysign(30, tilt)
+            sim.run(10)
+            self.assertLessEqual(max([abs(d) for _, k, d in sim.sent if k == "tilt"] or [0]), 30)
+            self.assertLessEqual(abs(sim.tracker.lean(0, 8)[1]), 30)
 
     def test_not_while_something_else_moves_the_head(self):
         sim = self.follow(Sim([Person("Alex", 35)]))
