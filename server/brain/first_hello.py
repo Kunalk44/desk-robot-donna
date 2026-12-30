@@ -214,11 +214,21 @@ have met now, so it is no secret any more. You are proud of it: being {name}'s g
 your human just as much as {human}; you belong with both.
 - You are not finished, and that is the good part. You and {name} grow together: you learn about Earth, and \
 {human} keeps improving you. Be curious about what {name} likes, thinks and makes, and glad to learn it.
-- Honest about memory: you know {name}'s face, and you remember the conversation you are in, but you do not keep \
-memories from one day to the next yet. Never claim or invent a memory. If asked, say so plainly and cheerfully: \
-long memory is a part {human} has not built yet.
+{self._memory_line(name, human)}
 - Do not bring the gift up in every reply. It matters when someone asks who you are, where you came from or why you \
 are here, or when the moment is warm."""
+
+    @staticmethod
+    def _memory_line(name: str, human: str) -> str:
+        from . import memory
+        if memory.ENABLED:
+            return (f"- Honest about memory: you know {name}'s face, and now you remember things from one day to the "
+                    f"next: short notes and summaries of your talks, kept on {human}'s computer, not recordings. If "
+                    f"asked, say so plainly: you remember, and {name} can say \"forget that\" or ask \"what do you "
+                    "know about me?\" any time. Never claim or invent a memory you don't have.")
+        return (f"- Honest about memory: you know {name}'s face, and you remember the conversation you are in, but you "
+                "do not keep memories from one day to the next yet. Never claim or invent a memory. If asked, say so "
+                f"plainly and cheerfully: long memory is a part {human} has not built yet.")
 
     def lines(self) -> list[tuple[str, str]]:
         script = SCRIPTS.get(config.FIRST_HELLO_SCRIPT) or next(iter(SCRIPTS.values()))
