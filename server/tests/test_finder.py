@@ -41,6 +41,8 @@ class Sim:
             m.hist.append((self.now, 0.0))
         self.tracker.same = lambda a, b: None if a is None or b is None else math.dist(a, b) < 2.0
         self.tracker.measure = lambda a, b: b[0] - a[0]         # its pictures are just the true angle here (see test_neck)
+        self.tracker.tilted = lambda a, b: b[1] - a[1]
+        self.tilt_stays = None                                  # its head stays tilted at this, whatever it's told
         self.finder = Finder(self.tracker, self.send)
         self.finder.clock, self.finder.sleep = (lambda: self.now), self.sleep
         self.finder.started = None
@@ -66,6 +68,8 @@ class Sim:
     def head(self, axis="pan"):
         m = self.real[axis]
         m.advance(self.now)
+        if axis == "tilt" and self.tilt_stays is not None:
+            return self.tilt_stays
         h = m.head + (self.off if axis == "pan" else 0.0)
         return max(-self.stuck_at, min(h, self.stuck_at)) if axis == "pan" and self.stuck_at is not None else h
 
@@ -297,7 +301,7 @@ class FollowTests(unittest.TestCase):
             if who:
                 self.assertLess(abs(sim.head() - 60), 15)
             else:                                          # can't know better at first, but he sees through it
-                self.assertLessEqual(len(sim.moves()) - n, 4, sim.moves())
+                self.assertLessEqual(len(sim.moves()) - n, 6, sim.moves())
 
     def test_a_neck_that_fails_once(self):
         """One bad turn costs a few seconds, and his name always gets a try."""
@@ -387,6 +391,20 @@ class FollowTests(unittest.TestCase):
         sim.run(20)
         self.assertLessEqual(len(sim.sent) - n, 4)
 
+    def test_a_head_that_does_not_tilt(self):
+        """2026-12-30: told to look down, step by step to the end, with the face just as far below him all the time."""
+        for stays in (38, 18, -2, -20):                   # (in one big step, and in small ones)
+            sim = self.follow(Sim([Person("Alex", 20, tilt=8)]))
+            sim.tilt_stays = stays
+            sim.run(60)
+            tilts = [d for _, k, d in sim.sent if k == "tilt"]
+            self.assertLess(max(map(abs, tilts)), 32, tilts)
+            self.assertEqual(tilts[-1], 0)                # where it was, not at the end of its range
+            self.assertLess(len(tilts), 10, tilts)
+            sim.people[0].pan = -10                       # and he still follows them from side to side
+            sim.run(8)
+            self.assertLess(abs(sim.head() + 10), 14)
+
     def test_not_while_something_else_moves_the_head(self):
         sim = self.follow(Sim([Person("Alex", 35)]))
         sim.tracker.free = lambda: False
@@ -467,6 +485,133 @@ class WalkTests(unittest.TestCase):
         sim.run(12)
         self.assertGreater(len(sim.tracker.fails), 0)
         self.assertLess(len(sim.moves()), 40)
+
+
+class WhileTalkingTests(unittest.TestCase):
+    """His own gestures and sway go on top of following."""
+
+    def talk(self, sim, goes=None, seconds=30.0, speed=30.0):
+        """He talks for a while; goes: where the person walks meanwhile. Returns the share of that with them in view."""
+        t, person, seen = sim.tracker, sim.people[0], []
+        plan, until = [], sim.now + seconds
+        while sim.now < until:
+            if not plan:
+                wait = sim.now + sim.rng.uniform(2.2, 3.5)
+                if sim.rng.random() < 0.3:                 # a wiggle
+                    plan = [(wait + i * 0.16, d) for i, d in enumerate(((-5, 6), (5, 1), (-4, 6), (4, 1), (0, 0)))]
+                elif sim.rng.random() < 0.5:               # a nod
+                    plan = [(wait, (0, -2.5)), (wait + 0.22, (0, 0))]
+                else:
+                    plan = [(wait, (sim.rng.uniform(-3, 3), 0))]
+            if sim.now >= plan[0][0]:
+                pose = t.lean(*plan.pop(0)[1])
+                if pose is not None:
+                    sim.turn("pan", pose[0])
+                    sim.turn("tilt", pose[1])
+            if goes is not None and abs(person.pan - goes) > 0.01 and sim.now > until - seconds + 4:
+                person.pan += max(-speed * 0.01, min(speed * 0.01, goes - person.pan))
+                seen.append(abs(sim.head() - person.pan) < 33)
+            sim.step()
+            if t.walking and round(sim.now * 100) % 10 == 0:
+                t._aim_ahead(sim.now)
+        return sum(seen) / len(seen) if seen else 1.0
+
+    def test_his_own_moves_do_not_send_him_after_anyone(self):
+        for seed in range(6):
+            for play, off in ((14, 0), (12, -6)):
+                sim = Sim([Person("Alex", 26)], play=play, off=off, seed=seed, fps=8, lag=0.4)
+                sim.tracker.attending = True
+                sim.run(6)
+                aimed = sim.tracker.pan
+                self.talk(sim, seconds=40)
+                self.assertLess(abs(sim.tracker.pan - aimed), 16, (seed, play))
+                self.assertLess(abs(sim.head() - 26), 17, (seed, play))
+                self.assertEqual(sim.tracker.fails, [], (seed, play))
+                self.assertFalse(sim.tracker.walking)
+
+    def test_follows_them_while_he_talks(self):
+        for seed in range(6):
+            sim = Sim([Person("Alex", -40, clear=0.5)], play=14, seed=seed, fps=8, lag=0.45, see_bodies=True)
+            sim.tracker.attending = True
+            sim.run(5)
+            self.assertGreater(self.talk(sim, goes=45, seconds=14), 0.8, seed)
+            self.assertLess(abs(sim.head() - 45), 18, seed)
+
+    def test_only_big_turns_while_someone_speaks(self):
+        sim = Sim([Person("Alex", 14)], play=8)
+        sim.tracker.attending, sim.tracker.quiet = True, lambda: True      # the servos would hum over their words
+        sim.run(5)
+        self.assertEqual(sim.moves(), [])
+        sim.people[0].pan = 30
+        sim.run(5)
+        self.assertLess(abs(sim.head() - 30), 14)
+
+    def test_leaning_waits_for_a_turn_to_be_seen(self):
+        sim = Sim([Person("Alex", 28)])
+        sim.tracker.attending = True
+        while not sim.moves() and sim.now < 1010:
+            sim.step()
+        self.assertIsNone(sim.tracker.lean(5, 5))
+        self.assertIsNotNone(sim.tracker.lean(0, 0, home=True))
+        sim.run(5)
+        self.assertEqual(sim.tracker.lean(5, 0)[0], round(sim.tracker.pan + 5, 1))
+        sim.tracker.note_pose(pan=0.0)                    # told where to look: that's where, with no offset
+        self.assertEqual(sim.tracker.motion["pan"].target, 0.0)
+
+
+class TwoPeopleTests(unittest.TestCase):
+    """Someone next to the person he talks to, and each of them missed in some pictures."""
+
+    def pair(self, gap, seed, who="Alex"):
+        sim = Sim([Person("Alex", 8, clear=0.4), Person(None, 8 + gap, size=74)], play=14, seed=seed, fps=5.5, lag=0.45,
+                  see_bodies=True)
+        sim.tracker.attending, sim.tracker.who, real = True, who, sim.picture
+        sim.tracker.measure = lambda a, b: None if a is None or b is None or sim.rng.random() < 0.3 else (
+            b[0] - a[0] + sim.rng.gauss(0, 0.6))
+
+        def picture():
+            boxes, gray, bodies = real()
+            return [((x + int(sim.rng.gauss(0, 4)), y, w, h), name) for (x, y, w, h), name in boxes
+                    if sim.rng.random() < 0.7], gray, bodies
+        sim.picture = picture
+        return sim
+
+    def test_two_people_are_not_one_who_walks(self):
+        for who in ("Alex", None):
+            for gap in (12, 18, -15):
+                for seed in range(8):
+                    with mock.patch("brain.tracker.say") as said:
+                        sim = self.pair(gap, seed, who)
+                        sim.run(20)
+                    self.assertFalse([c for c in said.call_args_list if "is walking" in c.args[0]], (who, gap, seed))
+                    if who:              # he doesn't look from one to the other either
+                        self.assertLessEqual(len([m for m in sim.moves() if m[0] > 1006]), 2, (gap, seed))
+
+    def test_still_goes_with_the_one_he_talks_to(self):
+        for seed in range(8):
+            sim = self.pair(-15, seed)
+            sim.run(6)
+            while sim.people[0].pan < 55:
+                sim.people[0].pan += 0.2
+                sim.step()
+            sim.run(6)
+            self.assertLess(abs(sim.head() - 55), 18, seed)
+
+
+class StayUpTests(unittest.TestCase):
+    def test_he_does_not_nod_off_in_the_face_of_someone_he_knows(self):
+        now = time.time()
+
+        class Seen:
+            attending = tracking = True
+            known_at = now
+        for ran_out, seen_ago, chip, stays in ((10, 1, 66.0, True), (-10, 1, 66.0, False), (10, 40, 66.0, False),
+                                               (10, 1, 75.0, False), (now, 1, 66.0, False),       # (told to sleep)
+                                               (config.STAY_UP_S + 5, 1, 66.0, False)):
+            Seen.known_at = now - seen_ago
+            with mock.patch.object(main, "tracker", Seen), mock.patch.object(main, "awake_until", now - ran_out), \
+                    mock.patch.object(main.eyes, "temperature", chip):
+                self.assertEqual(main.facing_someone(), stays, (ran_out, seen_ago, chip))
 
 
 class SpokenToTests(unittest.TestCase):

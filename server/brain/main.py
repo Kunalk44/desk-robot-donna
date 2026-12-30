@@ -498,7 +498,7 @@ def let_go() -> None:
         finder.stop()
 
 
-async def neck_check(reach: float) -> None:
+async def neck_check(reach: float, axis: str = "pan") -> None:
     """Turn a little each way and say how far the head really went (neck.py). Someone should be watching him."""
     global awake_until
     awake_until = max(awake_until, time.time() + 60 + config.AWAKE_SECONDS)
@@ -509,9 +509,9 @@ async def neck_check(reach: float) -> None:
     if body is not None:
         body.stop()
 
-    async def go(pan: float):
-        await send_to_robot({"type": "pan", "deg": pan})
-        tracker.note_pose(pan=pan)
+    async def go(deg: float):
+        await send_to_robot({"type": axis, "deg": deg})
+        tracker.note_pose(**{axis: deg})
         sent = time.time()
         while time.time() - sent < 7.0:
             await asyncio.sleep(0.05)
@@ -522,13 +522,16 @@ async def neck_check(reach: float) -> None:
     async with (body.hold() if body is not None else _no_hold()):
         tracker.judging = False      # this check does its own
         try:
-            result = await neck.measure(go, reach)
+            result = await (neck.measure_tilt if axis == "tilt" else neck.measure)(go, reach)
         finally:
             tracker.judging = True
     for s in result["steps"]:
-        print(f"neck check: {s['from']:+.0f} to {s['to']:+.0f}: turned {s['turned']}")
-    print(f"neck check: play {result['play']} deg, picture {result['fov']:.0f} deg wide (config says "
-          f"{result['fov_now']:.0f})" if result["ok"] else f"neck check stopped: {result['why']}")
+        print(f"neck check: {axis} {s['from']:+.0f} to {s['to']:+.0f}: turned {s['turned']}")
+    if axis == "tilt":
+        print("neck check: tilting works" if result["ok"] else f"neck check: {result['why']}")
+    else:
+        print(f"neck check: play {result['play']} deg, picture {result['fov']:.0f} deg wide (config says "
+              f"{result['fov_now']:.0f})" if result["ok"] else f"neck check stopped: {result['why']}")
     eyes.tracking_info["neck_check"] = result
 
 
@@ -2363,12 +2366,12 @@ async def _console_command(action: str, payload: dict) -> dict:
         await set_tracking(on)
     elif action == "neck_check":
         # {"reach": 20}: measure how far the head really turns, up to that many degrees each way (neck.py). The answer
-        # is in the log and in /status (neck_check)
+        # is in the log and in /status (neck_check). {"axis": "tilt", "reach": 30}: the same up and down
         reach = _number(payload, "reach", 15, config.TRACK_PAN_LIMIT)
         if robot_socket is None or tracker is None:
             raise ValueError("the robot isn't connected")
         eyes.tracking_info.pop("neck_check", None)
-        asyncio.create_task(neck_check(reach))
+        asyncio.create_task(neck_check(min(reach, 45.0), "tilt") if payload.get("axis") == "tilt" else neck_check(reach))
     elif action == "sleep":
         if payload.get("on", True):
             awake_until = 0.0
@@ -2532,7 +2535,9 @@ async def head_loop() -> None:
     while True:
         pan, tilt, tracking = await head_moves.get()
         if tracking is None:         # the neck didn't turn: back to where it really is, whoever moved it
-            await send_to_robot({"type": "pan", "deg": pan})
+            for axis, deg in (("pan", pan), ("tilt", tilt)):
+                if deg is not None:
+                    await send_to_robot({"type": axis, "deg": deg})
             continue
         if tracker is not None and not (tracker.enabled or tracker.attending):
             continue
@@ -2557,7 +2562,7 @@ async def send_camera_rate(only_if_changed: bool = False) -> None:
     busy = (tracker is not None and (tracker.enabled or tracker.lively(time.time()))) or watcher.active or \
         focus.active or (finder is not None and finder.active)
     was_hot = camera_pace.hot
-    fps = camera_pace.fps(time.time() < awake_until, busy, eyes.temperature)
+    fps = camera_pace.fps(time.time() < awake_until or facing_someone(), busy, eyes.temperature)
     if camera_pace.hot != was_hot:
         print(f"camera: chip at {eyes.temperature:.0f} C, " + ("fewer pictures until he cools down" if camera_pace.hot
                                                                else "cooled down, back to the normal rate"))
@@ -2578,6 +2583,15 @@ async def camera_rate_loop() -> None:
             await send_camera_rate(only_if_changed=True)
 
 
+def facing_someone() -> bool:
+    """He's looking at someone he knows: he doesn't nod off in their face, for STAY_UP_S at most and not when he's
+    warm. (He stays up only to look: talking to him takes his name again, as if he'd dozed off.)"""
+    now = time.time()
+    return (tracker is not None and tracker.attending and tracker.tracking and now - tracker.known_at < 15
+            and awake_until <= now < awake_until + config.STAY_UP_S
+            and (eyes.temperature is None or eyes.temperature < config.STAY_UP_MAX_C))
+
+
 async def doze_loop() -> None:
     """When the awake clock runs out, he nods off on his own (sleepy face,
     no announcement). Saying "hey Rocky" wakes him again. Not during a focus
@@ -2586,7 +2600,8 @@ async def doze_loop() -> None:
     while True:
         await asyncio.sleep(1)
         awake = (time.time() < awake_until or focus.active or watcher.active   # dozing would center the head
-                 or (was_awake and (thinking or speaking_now())))              # not in the middle of an answer
+                 or (was_awake and (thinking or speaking_now()))               # not in the middle of an answer
+                 or (was_awake and facing_someone()))
         if was_awake and not awake:
             print(f"({config.ROBOT_NAME} dozed off — say \"hey {config.ROBOT_NAME}\" to wake him)")
             await fall_asleep()
@@ -2943,8 +2958,8 @@ async def main() -> None:
         extra_prompt=lambda: first_hello.persona() + memory.store.prompt(memory.context))
     tracker = Tracker(eyes, lambda p, t, on: loop.call_soon_threadsafe(head_moves.put_nowait, (p, t, on)))
     body = Body(send_to_robot, tracker)
-    tracker.free = lambda: (robot_socket is not None and not body.moving() and not body.talking and not thinking
-                            and not finder.active and not (ears is not None and ears.hearing))   # (the servos hum)
+    tracker.free = lambda: robot_socket is not None and not finder.active    # (he follows them while he talks, too)
+    tracker.quiet = lambda: ears is not None and ears.hearing                 # (the servos hum)
     tracker.bodies = bodies.bodies.people
     finder = Finder(tracker, send_to_robot)
     finder.hold = lambda: body.hold(looked=False)   # (once he's found them, his head moves with what he says)

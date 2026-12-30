@@ -175,6 +175,20 @@ class TalkTests(unittest.TestCase):
         self.assertEqual(sum(d == 18.0 for _, _, d in sent), 2)
         self.assertGreater(sent[0][0], 0.8)
 
+    def test_comes_back_though_the_tracker_was_turning_just_then(self):
+        async def turn(b):
+            real = b.tracker.lean
+            seen = []
+
+            def lean(dpan, dtilt, home=False):
+                seen.append(dtilt)
+                return None if 2 <= len(seen) <= 4 and not home else real(dpan, dtilt, home)   # (after the first hop)
+            b.tracker.lean = lean
+        sent = self.talk([("Amaze amaze, it is a long line for a human.", 4.0)], during=turn)
+        self.assertEqual(sent[0][2], 18.0)
+        self.assertEqual(sent[1][2], 10.0)
+        self.assertLess(sent[1][0], 2.5, "not left up until he's done talking")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -24,6 +24,8 @@ He holds still:
   - asleep, or with the sleepy face (allowed() says no);
   - while face tracking is on: the tracker owns the head then;
   - while he looks round for whoever is talking (hold(looked=False)); once he's facing them he moves again;
+  - for as long as the tracker is turning after the person he's talking to (tracker.lean() says no): it follows them
+    while he talks, and the moves here ride on top of where it aims;
   - while a `look` is turning the head and taking its picture (hold()), and for the rest of that answer: he turned to
     look at something, so he keeps looking at it while he talks about it, servos quiet;
   - when someone moves the head by hand, or he falls asleep (stop());
@@ -146,6 +148,8 @@ class Body:
         self.talking = False
         self._cancel()
         self._sent = None
+        if self.tracker is not None:
+            self.tracker.offset = (0.0, 0.0)
 
     @contextlib.asynccontextmanager
     async def hold(self, looked: bool = True):
@@ -203,18 +207,21 @@ class Body:
         if self._holds or not (home or self._ok()):
             return False
         rp, rt = self._rest_pose()
-        pan = round(max(-config.TRACK_PAN_LIMIT, min(config.TRACK_PAN_LIMIT, rp + dpan)), 1)
-        tilt = round(max(config.TRACK_TILT_MIN, min(config.TRACK_TILT_MAX, rt + dtilt)), 1)
-        last = self._sent or (rp, rt)
+        t = self.tracker
+        last = (t.motion["pan"].target, t.motion["tilt"].target) if t is not None else self._sent or (rp, rt)
         now = time.time()
+        if t is not None:
+            pose = t.lean(dpan, dtilt, home)
+            if pose is None:
+                return True              # skipped: he's turning after the person he's talking to
+            pan, tilt = pose
+        else:
+            pan = round(max(-config.TRACK_PAN_LIMIT, min(config.TRACK_PAN_LIMIT, rp + dpan)), 1)
+            tilt = round(max(config.TRACK_TILT_MIN, min(config.TRACK_TILT_MAX, rt + dtilt)), 1)
         if pan != last[0]:
             await self.send({"type": "pan", "deg": pan})
-            if self.tracker is not None:
-                self.tracker.motion["pan"].set_target(pan, now)
         if tilt != last[1]:
             await self.send({"type": "tilt", "deg": tilt})
-            if self.tracker is not None:
-                self.tracker.motion["tilt"].set_target(tilt, now)
         self._sent = (pan, tilt) if (dpan or dtilt) else None
         self._moved_at = now
         return True
@@ -242,7 +249,8 @@ class Body:
     def _travel(self, dpan: float, dtilt: float) -> float:
         """How long the head takes to get there from where it is, with a margin for the way to the robot."""
         rp, rt = self._rest_pose()
-        pan, tilt = self._sent or (rp, rt)
+        m = self.tracker.motion if self.tracker is not None else None
+        pan, tilt = (m["pan"].target, m["tilt"].target) if m is not None else self._sent or (rp, rt)
         far, accel = max((abs(rp + dpan - pan), config.TRACK_PAN_ACCEL), (abs(rt + dtilt - tilt), config.TRACK_TILT_ACCEL))
         return 2 * math.sqrt(far / accel) + 0.12
 
@@ -287,6 +295,9 @@ class Body:
                     if moves is not None:
                         await self._play(moves, 0.0)
                         small_at = pause()
+                continue
+            if self._sent is not None and self._sounding(self._travel(0.0, 0.0)):
+                await self._go(0.0, 0.0)     # the way back was skipped: the tracker was turning after someone just then
                 continue
             style = STYLE.get(self._emotion, (1.0, 1.0))
             if style is None or self.hot() or time.time() < small_at:

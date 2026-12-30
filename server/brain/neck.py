@@ -72,6 +72,12 @@ def _agreed(turns: np.ndarray) -> float | None:
 def turned(before, after, fov: float | None = None) -> float | None:
     """How far the head turned between two grayscale pictures (deg, + = his right), or None if they don't tell: too
     dark, too plain, or too little in common (past about 45 degrees they hardly overlap)."""
+    m = moved(before, after, fov)
+    return None if m is None else m[0]
+
+
+def moved(before, after, fov: float | None = None) -> tuple[float, float] | None:
+    """How far it turned and how far it tilted (+ = up), as in turned()."""
     m = _match(before, after)
     if m is None:
         return None
@@ -89,7 +95,7 @@ def turned(before, after, fov: float | None = None) -> float | None:
                                       - np.degrees(np.arctan((a[agree, 1] - h / 2) / f)))))
     if not _looks_turned(before, after, math.radians(turn), up, f):
         return None
-    return turn * config.TRACK_PAN_SIGN
+    return turn * config.TRACK_PAN_SIGN, math.degrees(up) * config.TRACK_TILT_SIGN
 
 
 def _looks_turned(before, after, right: float, up: float, f: float) -> bool:
@@ -152,6 +158,24 @@ def fit_fov(pairs: list[tuple[tuple[np.ndarray, np.ndarray, int], float]]) -> fl
         if len(errors) == len(pairs) and pairs and (best is None or np.mean(errors) < best[0]):
             best = (float(np.mean(errors)), float(fov))
     return best[1] if best else None
+
+
+async def measure_tilt(go: Callable[[float], Awaitable[object]], reach: float = 30.0) -> dict:
+    """Tilt up in steps, down past level and back to level, comparing pictures as in measure(). go(tilt) works like its
+    go(pan). ok: every step went at least halfway."""
+    path = [reach / 2, reach, reach / 2, 0.0, -reach / 2, -reach, -reach / 2, 0.0]
+    steps: list[dict] = []
+    last, at = await go(0.0), 0.0
+    for tilt in path:
+        picture = await go(tilt)
+        m = moved(last, picture)
+        steps.append({"from": round(at, 1), "to": round(tilt, 1), "turned": None if m is None else round(m[1], 1)})
+        last, at = picture, tilt
+    known = [(s["to"] - s["from"], s["turned"]) for s in steps if s["turned"] is not None]
+    result = {"ok": len(known) == len(steps) and all(real / want >= 0.5 for want, real in known), "steps": steps}
+    if not result["ok"]:
+        result["why"] = "the pictures don't tell" if len(known) < len(steps) else "it didn't tilt as far as told"
+    return result
 
 
 async def measure(go: Callable[[float], Awaitable[object]], reach: float = 20.0) -> dict:

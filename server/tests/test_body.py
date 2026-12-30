@@ -1,12 +1,13 @@
 """Body language (brain/body.py): the moves it sends, that he always comes back, and when he must keep still."""
 
 import asyncio
+import time
 import unittest
 from unittest.mock import patch
 
 from brain import body as body_mod, config
 from brain.body import Body
-from brain.tracker import Motion
+from brain.tracker import Motion, Tracker
 
 
 class FakeTracker:
@@ -14,6 +15,10 @@ class FakeTracker:
         self.pan, self.tilt = pan, tilt
         self.motion = {"pan": Motion(config.TRACK_PAN_SPEED, config.TRACK_PAN_ACCEL),
                        "tilt": Motion(config.TRACK_TILT_SPEED, config.TRACK_TILT_ACCEL)}
+        self.enabled = self.attending = False
+        self._move, self.offset = None, (0.0, 0.0)
+
+    lean, _offset, clock = Tracker.lean, Tracker._offset, staticmethod(time.time)
 
 
 class Robot:
@@ -211,6 +216,16 @@ class BodyTests(unittest.TestCase):
                 self.assertLessEqual(abs(deg), config.TRACK_PAN_LIMIT)
             else:
                 self.assertLessEqual(deg, config.TRACK_TILT_MAX)
+
+    def test_a_nod_that_is_back_where_it_began_was_no_rest(self):
+        m = Motion(config.TRACK_TILT_SPEED, config.TRACK_TILT_ACCEL)
+        t = m.t
+        m.set_target(-7.0, t + 1.0)
+        m.set_target(0.0, t + 1.3)
+        m.advance(t + 1.7)
+        self.assertEqual(m.pos, 0.0)
+        self.assertFalse(m.rested(t + 1.0))
+        self.assertTrue(m.rested(t + 1.62))
 
 
 if __name__ == "__main__":
