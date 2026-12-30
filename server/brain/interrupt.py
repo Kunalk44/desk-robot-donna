@@ -30,6 +30,8 @@ RATE = 16_000
 BLOCK = 512              # samples per step: 32 ms, the speech detector's step
 PARTS = 5                # the echo is modelled this many blocks long (160 ms: the head, the desk, the near walls)
 SEARCH = 4096            # how late his voice may reach the microphone after it was handed to the amp, in samples
+NEAR = 600               # his voice reaches the microphone as late as the last time, give or take this many samples
+TRUST_DB = 5.0           # less of his voice than this taken away: something is out of line, so believe nothing
 LEARN_S = 0.8            # nothing counts before he has talked this long: the echo is still being learned
 
 
@@ -42,6 +44,16 @@ class Echo:
         self.x = np.zeros((PARTS, BLOCK + 1), dtype=np.complex64)
         self.power = np.full(BLOCK + 1, 1e-3, dtype=np.float32)
         self.last = np.zeros(BLOCK, dtype=np.float32)
+        self.delay: int | None = None    # how late his voice reached the microphone when that worked well ...
+        self.good = self.w.copy()        # ... and the filter then
+
+    def works(self, delay: int) -> None:
+        self.delay = delay
+        self.good[:] = self.w
+
+    def back(self) -> None:
+        """It learned from sound that was out of line with his voice: as it was when it last worked."""
+        self.w[:] = self.good
 
     def fresh(self) -> None:
         """A new line of his: the filter is kept (it's the same head), the sound isn't."""
@@ -66,13 +78,20 @@ class Echo:
         return left, echo
 
 
-def find_delay(mic: np.ndarray, voice: np.ndarray) -> int:
+def find_delay(mic: np.ndarray, voice: np.ndarray, usual: int | None = None) -> int:
     """How many samples `mic` runs behind `voice` (0..SEARCH), by where they match best. `voice` starts SEARCH samples
-    before `mic`."""
+    before `mic`. usual: what it was before. It hardly changes, so another one has to match clearly better."""
     n = 1 << int(np.ceil(np.log2(len(mic) + len(voice))))
     cross = np.fft.rfft(voice, n) * np.conj(np.fft.rfft(mic, n))
     match = np.fft.irfft(cross / (np.abs(cross) + 1e-6), n)[:SEARCH + 1]   # (only the phase counts: a sharp peak)
-    return SEARCH - int(np.argmax(np.abs(match)))
+    match = np.abs(match)[::-1]             # by delay
+    best = int(np.argmax(match))
+    if usual is not None:
+        a = max(0, usual - NEAR)
+        near = a + int(np.argmax(match[a:usual + NEAR]))
+        if match[near] > 0.5 * match[best]:
+            return near
+    return best
 
 
 def rms(x: np.ndarray) -> float:
@@ -102,6 +121,8 @@ class Listener:
         self.in_pause = 0                 # ... and in this pause of his
         self.quiet = 0                    # how long this pause has been
         self.wait = int(LEARN_S * RATE / BLOCK)      # blocks to go before anything counts
+        self.off: deque[int] = deque(maxlen=5)       # how far the last few messages were from where they should be
+        self.taken: deque[tuple[float, float]] = deque(maxlen=int(1.2 * RATE / BLOCK))   # lately, while he's heard: mic, left
         self.fired = False
         self.kept: deque[np.ndarray] = deque(maxlen=int(0.9 * RATE / BLOCK))   # what's left, lately: how their words began
         self.seen: list[tuple[float, float, float, float]] = []   # per block: microphone, his voice, left, speech
@@ -119,16 +140,37 @@ class Listener:
             stamp = played - 480
             if self.start is None:
                 self.start = self.stamp = stamp
-            elif abs(stamp - self.stamp) > 1000:     # his voice ran dry, or sound was lost on the way: line up again
-                self.start += stamp - self.stamp
-                self.stamp = stamp
-                self.mic = self.mic[:self.at]
-                self.delay = None
-                self.run, self.wait = 0, int(LEARN_S * RATE / BLOCK)
-                self.ratios.clear()
+            self.off.append(stamp - self.stamp)
+            # His voice ran dry, or sound was lost on the way: line up again. (The positions jump about by a few
+            # hundred samples; a smaller gap shows when they stay off.)
+            if abs(stamp - self.stamp) > 1000 or (len(self.off) == 5 and abs(sorted(self.off)[2]) > 350):
+                self.mic = self.mic[:self.at]        # (what waited there belongs to before the gap)
+                self.start, self.stamp = stamp - self.at, stamp
+                self._line_up()
             self.stamp += len(got)
             self.mic = np.concatenate([self.mic, got])
             return self._work()
+
+    def _line_up(self) -> None:
+        self.delay = None
+        self.run = self.in_pause = 0
+        self.wait = int(LEARN_S * RATE / BLOCK)
+        self.off.clear()
+        self.taken.clear()
+        self.ratios.clear()
+
+    def _trusted(self) -> bool:
+        """Whether his own voice is being taken away as it should. If not, for long enough: line up again."""
+        if len(self.taken) < self.taken.maxlen // 2:
+            return False
+        mic, left = np.median(np.array(self.taken), axis=0)
+        db = 20 * np.log10(mic / left)
+        if db >= TRUST_DB + 2 and len(self.taken) == self.taken.maxlen:
+            self.echo.works(self.delay + 32)
+        elif db < TRUST_DB and len(self.taken) == self.taken.maxlen:
+            self.echo.back()
+            self._line_up()
+        return db >= TRUST_DB
 
     def _voice_at(self, mic_at: int, n: int) -> np.ndarray | None:
         a = SEARCH + BLOCK + self.start + mic_at
@@ -143,9 +185,9 @@ class Listener:
             if voice is None or rms(voice) < 0.01:       # not enough of his voice in it yet
                 self.at += BLOCK
                 return False
-            self.delay = max(0, find_delay(self.mic[self.at:self.at + n], voice) - 32)   # (a little early: never late)
+            self.delay = max(0, find_delay(self.mic[self.at:self.at + n], voice, self.echo.delay) - 32)   # (a little early: never late)
         fired = False
-        while len(self.mic) - self.at >= BLOCK:
+        while len(self.mic) - self.at >= BLOCK and self.delay is not None:
             voice = self._voice_at(self.at - self.delay, BLOCK)
             if voice is None:
                 if self.start + self.at - self.delay + SEARCH + BLOCK < 0:
@@ -176,10 +218,13 @@ class Listener:
             self.in_pause = max(0, self.in_pause - 1)
         if not over and e > 1e-4:
             self.ratios.append(max(l * l - self.room ** 2, 0.0) ** 0.5 / e)    # (a TV's share isn't his)
+        if rms(voice) > 0.02:
+            self.taken.append((rms(mic), l))
+        trusted = self._trusted()
         self.wait -= 1
         if self.wait > 0:
             self.run = self.in_pause = 0
-        if self.fired or (self.run * BLOCK < config.INTERRUPT_S * RATE
+        if self.fired or not trusted or (self.run * BLOCK < config.INTERRUPT_S * RATE
                           and self.in_pause * BLOCK < config.INTERRUPT_PAUSE_TALK_S * RATE):
             return False
         self.fired = True

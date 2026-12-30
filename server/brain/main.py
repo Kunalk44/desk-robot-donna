@@ -61,6 +61,7 @@ from .ears import Ears, crowd_gate, normalize, strip_wake_word
 from .eyes import Eyes, rotate_jpeg
 from .finder import Finder
 from .first_hello import FirstHello
+from .loudness import loudness
 from .pace import CameraPace
 from .perception import Perception
 from .tracker import Tracker
@@ -266,7 +267,7 @@ async def handle_robot(websocket: websockets.ServerConnection) -> None:
     # starts on the clock screen and stays there unless he is.
     await send_to_robot(settings.robot_payload(current_settings))
     await send_face_pack()
-    await send_to_robot({"type": "volume", "level": speaker_volume})
+    await send_to_robot({"type": "volume", "level": volume_now()})
     await send_to_robot({"type": "asleep", "on": time.time() >= awake_until})
     try:
         async for message in websocket:
@@ -977,7 +978,7 @@ async def reload_settings() -> None:
     await switch_mic()
     await send_to_robot(settings.robot_payload(current_settings))
     await send_face_pack()
-    await send_to_robot({"type": "volume", "level": speaker_volume})
+    await send_to_robot({"type": "volume", "level": volume_now()})
     await send_camera_rate()
     print("settings: reloaded from settings.json")
 
@@ -1250,6 +1251,8 @@ class SpokenReply:
         self.pcm: list[bytes] = []
         self.track = SpeechTrack()
         self.interruptible = False
+        self.by_distance = False   # an answer: as loud as suits how far away they are (fixed lines: as he was)
+        self.asked_at: float | None = None      # when the turn that asked began
         self.speaking = False      # it's his turn to be heard: from here on he finishes it
         self.stopped = False       # someone talked over him and he stopped
 
@@ -1352,6 +1355,8 @@ class SpokenReply:
         if first is None:
             return True  # nothing to say
         async with _one_voice():
+            if self.by_distance and robot_socket is not None and speaker_out == "robot":
+                await loudness_for_reply(self.asked_at)
             await self._speak(first)
         return True
 
@@ -2090,6 +2095,7 @@ async def converse(question: str, ended_at: float | None = None, heard_at: float
     if hello and _hello_off:
         return False
     reply = SpokenReply(loop, tl)
+    reply.by_distance, reply.asked_at = True, spoken_at
     if hello:
         _hello_reply = reply
     reply.think_and_speak(question, jpeg, camera_wanted, notes, passive)
@@ -2162,10 +2168,35 @@ def check_tts(text: str, pcm: bytes) -> None:
         print(f"  !! TTS CHECK: audio is missing much of the text. heard: {heard_text}")
 
 
+def volume_now() -> float:
+    """What the robot's speaker is set to: the volume you chose, less a bit when you're close (loudness.py)."""
+    return round(speaker_volume * loudness.factor, 3)
+
+
+async def loudness_for_reply(asked_at: float | None) -> None:
+    """Before he answers: as loud as suits how far away they are."""
+    was, asker = loudness.factor, who.asker.current()
+    name = asker.name if asker is not None and asked_at is not None and asker.started_at == asked_at else None
+    now = loudness.next(name, noisy=asked_at is not None and _background(asked_at) >= config.LOUDNESS_NOISY)
+    if abs(now - was) > 0.01:
+        _echo.w *= now / was          # his voice at his microphone changes just as much
+        at = "no one in view" if loudness.meters is None else f"about {loudness.meters:.1f} m away"
+        print(f"  (loudness: {loudness.db:+.1f} dB, {at})")
+        await send_to_robot({"type": "volume", "level": volume_now()})
+
+
+async def loudness_loop() -> None:
+    """Keeps an eye on how far away people are."""
+    while True:
+        await asyncio.sleep(0.3)
+        if tracker is not None and time.time() < awake_until:
+            loudness.look(tracker.view, tracker.face)
+
+
 async def set_volume(level: float) -> None:
     global speaker_volume
     speaker_volume = max(0.0, min(1.0, level))
-    await send_to_robot({"type": "volume", "level": speaker_volume})
+    await send_to_robot({"type": "volume", "level": volume_now()})
     persist("rocky", "volume", speaker_volume)
 
 
@@ -2199,6 +2230,7 @@ def console_state() -> dict:
                    "facing": tracker.who if tracker.attending else None,
                    "neck_resting_s": round(max(0.0, tracker.stuck_until - now))} if finder is not None else None,
         "volume": speaker_volume,
+        "loudness": {"db": round(loudness.db, 1), "meters": loudness.meters and round(loudness.meters, 1)},
         "speaker_out": speaker_out,
         "camera_rotate": config.CAMERA_ROTATE,
         "limits": {"pan": config.TRACK_PAN_LIMIT, "tilt": [config.TRACK_TILT_MIN, config.TRACK_TILT_MAX]},
@@ -2967,6 +2999,7 @@ async def main() -> None:
         rate_task = asyncio.create_task(camera_rate_loop())
         mic_task = asyncio.create_task(mic_watch())
         music_task = asyncio.create_task(music_loop())
+        loudness_task = asyncio.create_task(loudness_loop())
         hello_task = asyncio.create_task(first_hello_loop()) if first_hello.name else None
         memory_task = asyncio.create_task(memory_loop()) if memory.SUMMARIES else None   # not with MEMORY=asked
         if config.LISTEN_ON_START:
@@ -2980,6 +3013,7 @@ async def main() -> None:
             rate_task.cancel()
             mic_task.cancel()
             music_task.cancel()
+            loudness_task.cancel()
             await asyncio.get_running_loop().run_in_executor(None, music.controller.unhush)
             if hello_task is not None:
                 hello_task.cancel()

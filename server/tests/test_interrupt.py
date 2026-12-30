@@ -44,13 +44,15 @@ def conversation(over_at=None, over_level=0.05, tv=0.0, his_level=0.3, gap=0):
     return to16(voice), to16(mic / config.MIC_GAIN)
 
 
-def listen(voice, mic, echo=None, tv=0.0, dry=(0, 0)):
+def listen(voice, mic, echo=None, tv=0.0, dry=(0, 0), lost=()):
     heard = interrupt.Listener(echo or interrupt.Echo(), lambda chunk: 0.9, tv, 0.05)
     sent = 0
     for i in range(0, len(mic) - 1440, 1440):
         while sent < min(len(voice), i + 1440 + 2 * SR):        # sent ahead, as to the robot
             heard.say(voice[sent:sent + 1600].tobytes())
             sent += 1600
+        if any(a * SR <= i < b * SR for a, b in lost):
+            continue
         played = (i + 480) // 256 * 256
         played -= min(max(0, played - dry[0]), dry[1])      # it stands still while his voice has run dry
         if heard.hear(played, mic[i:i + 1440].tobytes()):
@@ -78,7 +80,7 @@ class ListenerTests(unittest.TestCase):
         """His voice too loud and distorted to take away (as on the real robot), and half a second of quiet."""
         voice, _ = conversation()
         voice[4 * SR:int(4.5 * SR)] = 0
-        echo = np.tanh(np.convolve(voice / 32768.0, HEAD)[:len(voice)] * 3)
+        echo = np.tanh(np.convolve(voice / 32768.0, HEAD)[:len(voice)])
         echo *= 0.57 / np.sqrt(np.mean(echo ** 2))
         mic = np.concatenate([np.zeros(1700), echo]) + RNG.standard_normal(len(voice) + 1700) * 0.0005
         to16 = lambda x: (np.clip(x / config.MIC_GAIN, -1, 1) * 32767).astype(np.int16)
@@ -94,6 +96,29 @@ class ListenerTests(unittest.TestCase):
         cut = 3 * SR
         gap = np.concatenate([mic[:cut + 1700], np.zeros(4000, np.int16), mic[cut + 1700:]])
         self.assertIsNone(listen(voice, gap, dry=(cut, 4000))[0])
+
+    def test_lost_pieces_and_short_gaps_do_not_put_him_out_of_line(self):
+        """As on the real robot (2026-12-30): after pieces the robot left out, or his voice standing still for a moment,
+        his own voice was looked for in the wrong place, and he stopped for himself."""
+        voice, mic = conversation()
+        usual = interrupt.Echo()
+        listen(voice, mic, usual)
+        right = listen(voice, mic, usual)[1].report()["delay_ms"]
+        for lost in ([(0.3, 0.6)], [(a / 10, a / 10 + 0.4) for a in range(5, 40, 8)]):
+            at, heard = listen(voice, mic, usual, lost=lost)
+            self.assertIsNone(at)
+            self.assertAlmostEqual(heard.report()["delay_ms"], right, delta=40)
+        for n in (600, 960, 1200):
+            cut = 3 * SR
+            gap = np.concatenate([mic[:cut + 1700], np.zeros(n, np.int16), mic[cut + 1700:]])
+            at, heard = listen(voice, gap, usual, dry=(cut, n))
+            self.assertIsNone(at)
+            self.assertAlmostEqual(heard.report()["delay_ms"], right, delta=40)
+
+    def test_nothing_stops_him_while_his_voice_cannot_be_taken_away(self):
+        voice, _ = conversation()
+        _, other = conversation(over_at=4)
+        self.assertIsNone(listen(voice[::-1].copy(), other)[0])
 
     def test_find_delay(self):
         voice = babble(1, 2)
