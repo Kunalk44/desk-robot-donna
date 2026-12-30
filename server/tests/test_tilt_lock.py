@@ -76,8 +76,8 @@ class TiltLockTests(unittest.TestCase):
         self.assertFalse(self.send("tilt", 0))
         self.assertTrue(self.send("pan", 10))
 
-    def gesture(self, tilt=0.0):
-        """He says "Amaze amaze" with his head there: what the robot is sent, and the log."""
+    def gesture(self, tilt=0.0, phrase=("amaze", 2)):
+        """He says a catchphrase with his head there: what the robot is sent, and the log."""
         self.tracker.tilt = tilt
         self.tracker.motion["tilt"].set_target(tilt, self.tracker.clock())
         self.socket.got.clear()
@@ -87,7 +87,7 @@ class TiltLockTests(unittest.TestCase):
             b = Body(main.send_to_robot, self.tracker)
             b.allowed, b.why = lambda: not main.head_off(), lambda: main.head_off() or ""
             b.speaking("neutral", mock.Mock(phrases=[1], sounding_for=lambda s: True,
-                                            next_phrase=lambda n: (0.0, "amaze", 2) if n == 0 else None))
+                                            next_phrase=lambda n: (0.0, *phrase) if n == 0 else None))
             await asyncio.sleep(1.3)
             b.quiet()
             await asyncio.sleep(0.1)
@@ -99,19 +99,18 @@ class TiltLockTests(unittest.TestCase):
         moves, log = self.gesture()
         self.assertEqual(moves, [("tilt", 8.0), ("tilt", 0.0)] * 2)
         moves, log = self.gesture(tilt=36.0)
-        self.assertEqual(moves, [("tilt", 40.0), ("tilt", 36.0)] * 2)
-        moves, log = self.gesture(tilt=40.0)
-        self.assertEqual(moves, [])
-        self.assertIn("end of its range", log)
+        self.assertEqual(moves, [("tilt", 28.0), ("tilt", 36.0)] * 2)       # (up there, hops go down)
+        moves, log = self.gesture(tilt=-55.0, phrase=("bad", 1))
+        self.assertEqual(moves, [("tilt", -57.0), ("tilt", -52.0), ("tilt", -55.0)])
         self.tracker._tilt_rest = self.tracker.clock() + 60
         moves, log = self.gesture()
         self.assertEqual(moves, [])
-        self.assertIn("0 of 4 moves (his neck is resting)", log)
+        self.assertIn("0 of 4 moves (tilt is resting after a failed one)", log)
         self.tracker._tilt_rest = 0.0
         self.tracker.tilt_locked = True
         moves, log = self.gesture()
         self.assertEqual(moves, [])
-        self.assertIn("keeping still while he talks: his head didn't tilt", log)
+        self.assertIn("keeping still while he talks: tilt is locked", log)
 
     def check(self, follows):
         """A tilt check on a head that follows (or doesn't); the pictures are just its angle."""

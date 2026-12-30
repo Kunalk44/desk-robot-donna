@@ -105,12 +105,13 @@ class TrackTests(unittest.TestCase):
 
 
 class TalkTests(unittest.TestCase):
-    def talk(self, lines, emotion="neutral", gap=0.5, during=None, **set):
+    def talk(self, lines, emotion="neutral", gap=0.5, during=None, tilt=10.0, locked=False, **set):
         """What he sends, as (seconds into his talk, axis, degrees), and the track."""
         sent = []
 
         async def go():
-            tracker = FakeTracker(tilt=10.0)
+            tracker = FakeTracker(tilt=tilt)
+            tracker.tilt_locked = locked
 
             async def send(m):
                 sent.append((time.time() - began, m["type"], m["deg"]))
@@ -166,6 +167,18 @@ class TalkTests(unittest.TestCase):
         self.assertIn("4 moves; gestures: 1 made", log)
         self.assertIn("keeping still while he talks: asleep", log)
         self.assertIn("1 not reached", log)
+
+    def test_looking_up_high_he_never_hops_higher(self):
+        for emotion in ("happy", "excited", "surprised"):
+            sent = self.talk([("Amaze amaze! New board, human.", 2.6)], emotion, tilt=30.0)
+            self.assertEqual([d for _, _, d in sent][:4], [22.0, 30.0, 22.0, 30.0])
+            self.assertLessEqual(max(d for _, _, d in sent), 30.0)
+
+    def test_nothing_while_tilt_is_locked(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(self.talk([("Amaze amaze, human.", 1.5)], locked=True, allowed=lambda: False), [])
+        self.assertIn("keeping still while he talks: tilt is locked", out.getvalue())
 
     def test_the_phrase_wins_over_the_emotion(self):
         sent = self.talk([("Yes yes yes. It work, human.", 2.6)], "happy")

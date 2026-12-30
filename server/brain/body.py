@@ -9,6 +9,10 @@ It's all nodding, no turning: the pan gear has about 14 degrees of play, so a sm
 the head beside where it was. Down comes with a little overshoot on the way back up, because the head comes to rest true
 from above and a few degrees low from below.
 
+Looking up high, the motor hardly brings the head down again (measured 2026-12-30: told to come down 10 degrees it came
+7 at 20 up, 4 at 30, 1 at 50). A hop from there would leave the head higher each time, so above HIGH_DEG the hops go
+down and back up instead. They show less the higher he looks.
+
 His microphone sits next to the motors, and between his sentences he listens for someone who wants to come in
 (interrupt.py). So a move only starts if it will be over before his voice pauses (SpeechTrack.sounding_for); otherwise it
 waits until he talks on. A catchphrase that ends a sentence leaves the head up through the pause.
@@ -71,6 +75,7 @@ SMALL: list[Moves] = [
 PONDER = (0.0, 7.0)        # glance up while working out a reply
 SWAY_EVERY = (2.2, 4.0)    # s between the small moves (times the emotion's pace)
 SWAY_REST = 1.9            # s at least between them: the firmware lets a servo go quiet 1.5 s after it stops
+HIGH_DEG = 12.0            # aimed higher than this, moves go down from there, not up (_fit)
 MOST_DEG = 8.0             # no offset is bigger
 TICK = 0.04                # s between looks at how far he is in what he's saying
 LEAD_S = 0.1               # a catchphrase's move is sent this long before the word: WiFi and the servo take a moment
@@ -115,7 +120,6 @@ class Body:
         self._sent: tuple[float, float] | None = None   # the last pose we sent (None: the head is at rest)
         self._moved_at = 0.0
         self._made = 0                       # moves sent of the gesture he's making
-        self._unsent = ""                    # why the last move wasn't sent, for the log
         self._looked = False                 # a look turned the head this turn: keep still until he's done talking
 
     # ── what main.py calls ──────────────────────────────────────────────────
@@ -226,9 +230,8 @@ class Body:
         now = time.time()
         if t is not None:
             pose = t.lean(dpan, dtilt, home)
-            if pose is None:             # skipped
-                self._unsent = "his neck is left alone" if t.tilt_locked else "the head was turning after someone"
-                return True
+            if pose is None:
+                return True              # skipped: he's turning after the person he's talking to
             pan, tilt = pose
         else:
             pan = round(max(-config.TRACK_PAN_LIMIT, min(config.TRACK_PAN_LIMIT, rp + dpan)), 1)
@@ -238,11 +241,8 @@ class Body:
         if tilt != last[1]:
             await self.send({"type": "tilt", "deg": tilt})
         self._sent = (pan, tilt) if (dpan or dtilt) else None
-        if (pan, tilt) != last:
+        if (pan, tilt) != last:          # (at the end of its range, or resting: nothing was sent)
             self._moved_at = now
-        else:
-            self._unsent = ("his neck is resting" if t is not None and not t.may_tilt() else
-                            "the head was there already, or at the end of its range")
         return True
 
     async def _rest(self) -> None:
@@ -260,7 +260,22 @@ class Body:
 
     async def _ponder(self) -> None:
         await asyncio.sleep(0.25)
-        await self._go(*PONDER)
+        await self._go(PONDER[0], self._fit(PONDER[1]))
+
+    def _fit(self, dtilt: float) -> float:
+        """The offset, no bigger than MOST_DEG; never upward when he's looking up already."""
+        dtilt = max(-MOST_DEG, min(MOST_DEG, dtilt))
+        if dtilt <= 0 or self._rest_pose()[1] <= HIGH_DEG:
+            return dtilt
+        return -dtilt if dtilt > 3.5 else 0.0      # (less than that is only the way back from a nod)
+
+    def _not_sent(self, dtilt: float) -> str:
+        """Why _go() sent nothing."""
+        t = self.tracker
+        if t is None:
+            return "already there"
+        return ("tilt is locked" if t.tilt_locked else "tilt is resting after a failed one" if not t.may_tilt()
+                else "already there" if t.offset[1] == dtilt else "the head was turning after someone")
 
     def _sounding(self, seconds: float) -> bool:
         return self._track is None or self._track.sounding_for(seconds)
@@ -280,7 +295,8 @@ class Body:
             + (f", {phrases - reached} not reached" if phrases > reached else ""))
 
     def _why_still(self) -> str:
-        return ("body language is switched off" if not config.BODY_LANGUAGE else "looking for someone, or at something"
+        return ("tilt is locked" if self.tracker is not None and self.tracker.tilt_locked
+                else "body language is switched off" if not config.BODY_LANGUAGE else "looking for someone, or at something"
                 if self._holds or self._looked else "" if self.allowed() else self.why() or "not allowed now")
 
     async def _play(self, moves: Moves, patience: float, name: str) -> None:
@@ -301,7 +317,7 @@ class Body:
         began, why = time.time(), ""
         self._made = 0
         for i, (dpan, dtilt, wait) in enumerate(moves):
-            dpan, dtilt = (max(-MOST_DEG, min(MOST_DEG, d)) for d in (dpan, dtilt))
+            dpan, dtilt = max(-MOST_DEG, min(MOST_DEG, dpan)), self._fit(dtilt)
             while not self._sounding(self._travel(dpan, dtilt)):
                 if i == 0 and time.time() - began > patience:
                     return 0, "it would have run into a pause"
@@ -310,7 +326,7 @@ class Body:
             if not await self._go(dpan, dtilt):
                 return self._made, self._why_still()
             if self._moved_at == before:
-                why = self._unsent
+                why = self._not_sent(dtilt)
             else:
                 self._made += 1
             await asyncio.sleep(wait)
