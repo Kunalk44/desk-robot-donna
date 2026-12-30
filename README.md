@@ -844,6 +844,9 @@ him after about half a second, and what you said goes in as your question.
 On the robot this was measured on, his own voice covers a person's almost
 completely, so what counts most is the half second of quiet he then leaves
 between his sentences: talk there, or keep talking until it comes.
+In such a pause loudness and speech alone decide, so it also works when some
+sound was lost just before. If someone seems to be talking in one, the next
+is half a second longer.
 
 How well this works depends on the speaker, the case and the volume, so it's
 off until you've measured yours:
@@ -855,8 +858,12 @@ off until you've measured yours:
 3. Run `python -m brain.interrupt` in `server`. `left_loudest` should be well
    under `needed_level` in the quiet ones, `mic_peak` under 1.0, and `stopped`
    true only where you talked over him.
+   `pauses` lists each pause: how loud it got (`loudest`, against `needed`),
+   the best speech score, the longest talk (`talk_ms`) and why it did or
+   didn't count.
    The `robot` lines say how the robot coped: `dry_ms` (gaps in his voice)
-   should stay 0.
+   should stay 0. If it doesn't, the computer sent his voice too late, usually
+   because it was busy, and he can't hear anyone in those moments either.
 4. If so, `INTERRUPT=on`. If not, a lower speaker volume helps most.
 
 It keeps numbers only, never sound.

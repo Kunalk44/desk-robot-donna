@@ -1015,6 +1015,7 @@ def can_be_interrupted() -> bool:
 
 _echo = interrupt.Echo()                        # how his voice sounds at his microphone; learned over his answers
 _talk_vad: SileroVAD | None = None
+_pause_vad: SileroVAD | None = None
 LISTEN_ON_S = 4.0
 _listened_on = 0.0                              # what _listen_on() last set awake_until to
 over_him: interrupt.Listener | None = None      # listening for someone while he says what he's saying now
@@ -1149,6 +1150,16 @@ class SpeechTrack:
         with self.lock:
             loud = next((i for i, x in enumerate(reversed(self.levels)) if x > 0.005), len(self.levels))
         return loud * self.STEP / self.RATE
+
+    def wait_here(self, byte: int, more: int) -> None:
+        """`more` bytes of quiet were put in at `byte` (between two sentences): all that comes later is later."""
+        with self.lock:
+            for line in self.lines:
+                line[1] += more if line[1] >= byte else 0
+                if line[2] is not None and line[2] > byte:
+                    line[2] += more
+            self.made += more
+            self.levels[byte // self.STEP:byte // self.STEP] = [0.0] * round(more / self.STEP)
 
     def end(self) -> None:
         with self.lock:
@@ -1430,12 +1441,14 @@ class SpokenReply:
 
     async def _play_robot(self, first: bytes) -> None:
         """Stream PCM to the robot (docs/protocol.md) and wait until it has played."""
-        global over_him, talking_reply, _talk_vad
+        global over_him, talking_reply, _talk_vad, _pause_vad
         if can_be_interrupted() and ears is not None and ears.source == "robot":
             if _talk_vad is None:
                 _talk_vad = await self.loop.run_in_executor(None, SileroVAD)
+                _pause_vad = await self.loop.run_in_executor(None, SileroVAD)
             _talk_vad.reset()
-            over_him = interrupt.Listener(_echo, _talk_vad, _caller_room, _caller_level)
+            over_him = interrupt.Listener(_echo, _talk_vad, max(_caller_room, _background(self.asked_at or 0.0)),
+                                          _caller_level, _pause_vad)
         talking_reply = self
         try:
             await self._stream_to_robot(first)
@@ -1455,6 +1468,10 @@ class SpokenReply:
         chunk: bytes | None = first
         while chunk is not None and not self.stopped:
             buf += chunk
+            if chunk == self.BREAK and over_him is not None and over_him.pauses.someone():
+                more = bytes(int(config.INTERRUPT_PAUSE_MORE_S * 16000) * 2)     # let them come through in this pause
+                self.track.wait_here(total + len(buf), len(more))
+                buf += more
             while len(buf) >= FRAME_BYTES:
                 ahead = total / SpeechTrack.RATE - (time.monotonic() - started)
                 if ahead > ROBOT_AUDIO_AHEAD_S:
