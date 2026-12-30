@@ -117,6 +117,7 @@ class Brain:
             return "already running"
         if self.external():
             return "a brain started elsewhere is already running"
+        refresh_shared()
         env = dict(LAUNCH_ENV, PYTHONUNBUFFERED="1", ROCKY_LAUNCHER_PORT=str(PORT))   # (the port: brain/updates.py)
         self.stopping = False
         self.log("── launcher: starting the server ──")
@@ -288,11 +289,61 @@ def tell_brain(result: str, says: list[str]) -> None:
         pass   # it's in the log either way
 
 
+SHARED = ("characters", "computer", "config", "faces", "settings")   # the parts of the brain used in here
+
+
+def _shared_files() -> dict[str, tuple[int, int]]:
+    """Which versions of the brain's files this process has: path -> (when changed, size)."""
+    out = {}
+    for name, module in list(sys.modules.items()):
+        if name.startswith("brain.") and getattr(module, "__file__", None):
+            try:
+                st = os.stat(module.__file__)
+                out[module.__file__] = (st.st_mtime_ns, st.st_size)
+            except OSError:
+                out[module.__file__] = (0, 0)
+    return out
+
+
+_loaded = _shared_files()
+
+
 def reload_shared() -> None:
-    """An update changed the files: this process takes on the new versions of the parts it shares with the brain, or
-    it would save settings by the old list and drop the ones the update brought."""
-    for module in (computer, settings, characters, faces, config):
-        importlib.reload(module)
+    """Take on the brain's files as they are now, without restarting this process: with an old list of settings, it
+    would refuse the new ones, and drop them from settings.json at the next change. All of them are loaded afresh (a
+    new version may lean on parts the old one didn't); if that fails, the old ones stay and it raises."""
+    global _loaded
+    package = sys.modules["brain"]
+    old = {name: m for name, m in sys.modules.items() if name.startswith("brain.")}
+
+    def forget() -> None:
+        for name in [n for n in sys.modules if n.startswith("brain.")]:
+            del sys.modules[name]
+            package.__dict__.pop(name.split(".")[1], None)   # or `from . import x` would find the old one here
+
+    forget()
+    importlib.invalidate_caches()
+    try:
+        new = {name: importlib.import_module(f"brain.{name}") for name in SHARED}
+    except BaseException:
+        forget()
+        sys.modules.update(old)
+        for name, module in old.items():
+            setattr(package, name.split(".")[1], module)
+        raise
+    globals().update(new)
+    _loaded = _shared_files()
+
+
+def refresh_shared() -> None:
+    """Before each brain start: his files may have been changed at the computer since this process started."""
+    if _shared_files() == _loaded:
+        return
+    try:
+        reload_shared()
+        brain.log("── launcher: his files changed: took on the new settings list ──")
+    except Exception as e:      # the brain will say what's wrong with them
+        brain.log(f"── launcher: his files changed, but don't load ({type(e).__name__}: {e}) ──")
 
 
 updater = Updater(HERE.parent, brain, brain_python, brain_status, tell_brain, LAUNCH_ENV, reload_shared)
