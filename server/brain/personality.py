@@ -200,6 +200,9 @@ LINES = {
     "track_off": "Okay. Eyes free.",
 }
 
+# His last words when an answer is cut at the sentence limit (thinking.py).
+MORE_LINES = {"story": "The rest, I tell another time.", "answer": "There is more. Ask, and I tell."}
+
 # "Stop starting conversations", and "you can start conversations" (opener.py).
 OPENER_LINES = {"off": "Understand. I wait for you to talk first.", "on": "Yes yes yes! You look, I talk."}
 
@@ -296,4 +299,5 @@ Example replies:
 ROCKY_PROMPT, ROCKY_LINES = SYSTEM_PROMPT, LINES   # his own, whoever is active (the tests check them)
 if config.CHARACTER:
     SYSTEM_PROMPT = _character_prompt(config.CHARACTER)
+    MORE_LINES = {"story": "The rest is for another time.", "answer": "There's more, if you want to hear it."}
     LINES = {k: v.replace("{human}", config.HUMAN_NAME) for k, v in config.CHARACTER["lines"].items()}

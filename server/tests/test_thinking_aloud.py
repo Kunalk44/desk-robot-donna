@@ -34,21 +34,36 @@ ROCKY = [
 
 class LongAnswerTests(unittest.TestCase):
     def test_what_asks_for_one(self):
-        for text, long in (("Tell me a long story about a robot on a ship", True), ("explain rainbows in detail", True),
-                           ("Give me a longer answer", True), ("tell me everything about seasons", True),
-                           ("How long is the story?", False), ("what's a long way away?", False),
-                           ("a story, not too long", False), ("long story short, what happened?", False),
-                           ("tell me a story", False), ("what time is it", False)):
-            self.assertEqual(thinking.wants_long(text), long, text)
+        for text, size in (("Tell me a long story about a robot on a ship", "long"), ("explain rainbows in detail", "long"),
+                           ("Give me a longer answer", "long"), ("tell me everything about seasons", "long"),
+                           ("Tell me along story", "long"), ("tell me your longest story", "long"),
+                           ("tell me the longest space story", "long"), ("explain it in more detail", "long"),
+                           ("explain in great detail", "long"),
+                           ("How long is the story?", ""), ("what's a long way away?", ""), ("what's the longest river?", ""),
+                           ("what is the longest story ever written?", ""), ("long story short, what happened?", ""),
+                           ("tell me a story", "story"), ("a story, please", "story"), ("Story time!", "story"),
+                           ("another story", "story"), ("Can I have a story about a cat?", "story"),
+                           ("tell me a story I never heard", "story"), ("do you know any good stories", "story"),
+                           ("a story, not too long", "story"), ("tell me a story, but not too long", "story"),
+                           ("let me tell you a story", ""), ("I have a story for you", ""), ("I'll tell you a long story", ""),
+                           ("what's the story with this chip?", ""), ("tell me a very short story", ""),
+                           ("tell me about the history of chess", ""), ("go on", ""), ("what time is it", "")):
+            self.assertEqual(thinking.reply_size(text), size, text)
+        self.assertEqual(thinking.reply_size("and then? go on", after_story=True), "story")
+        self.assertEqual(thinking.reply_size("what time is it", after_story=True), "")
 
-    def brain(self, count):
+    def test_exclamations(self):
+        for text, yes in (("Amaze!", True), ("[excited] Yes yes yes!", True), ("Amaze.", False), ("Fist my bump!", False)):
+            self.assertEqual(thinking._exclaims(text), yes, text)
+
+    def brain(self, count, words=None):
         self.asked = []
 
         def create(**kw):
             self.asked.append(kw)
             s = mock.MagicMock()
-            s.__iter__.return_value = iter([NS(choices=[NS(delta=NS(content=f"Line {i}. ", tool_calls=None))])
-                                            for i in range(count)])
+            s.__iter__.return_value = iter([NS(choices=[NS(delta=NS(content=t, tool_calls=None))])
+                                            for t in words or [f"Line {i}. " for i in range(count)]])
             return s
         b = RobotBrain.__new__(RobotBrain)
         with contextlib.suppress(Exception):
@@ -57,12 +72,25 @@ class LongAnswerTests(unittest.TestCase):
         return b
 
     def test_more_sentences_only_then(self):
+        config, more = thinking.config, thinking.personality.MORE_LINES
         with mock.patch("builtins.print"):
-            self.assertEqual(len(list(self.brain(30).reply("tell me about ships"))), thinking.config.REPLY_MAX_SENTENCES)
-            self.assertNotIn("long answer", self.asked[0]["messages"][0]["content"])
-            self.assertEqual(len(list(self.brain(30).reply("tell me a long story"))),
-                             thinking.config.REPLY_LONG_SENTENCES)
-            self.assertIn("long answer", self.asked[0]["messages"][0]["content"])
+            for text, most, end in (("tell me about ships", config.REPLY_MAX_SENTENCES, "answer"),
+                                    ("tell me a story", config.REPLY_STORY_SENTENCES + 2, "story"),
+                                    ("tell me a long story", config.REPLY_LONG_SENTENCES + 2, "answer")):
+                said = list(self.brain(30).reply(text))
+                self.assertEqual((len(said), said[-1]), (most + 1, more[end]), text)
+                self.assertEqual("This time your human asks" in self.asked[0]["messages"][0]["content"], end == "story" or most > 5)
+
+    def test_an_answer_that_fits_gets_no_extra_words(self):
+        with mock.patch("builtins.print"):
+            for last in ("Three.", "Three. "):
+                self.assertEqual(list(self.brain(0, ["One. ", "Two. ", last]).reply("hi")), ["One.", "Two.", "Three."])
+
+    def test_exclamations_do_not_count(self):
+        with mock.patch("builtins.print"):
+            self.assertEqual(list(self.brain(0, ["Amaze! ", "One. ", "Yes yes! ", "Two. ", "Three."]).reply("hi")),
+                             ["Amaze!", "One.", "Yes yes!", "Two.", "Three."])
+            self.assertLess(len(list(self.brain(0, ["Amaze! "] * 40).reply("hi"))), 9)
 
     def test_stopped_midway_he_remembers_what_he_said(self):
         for stopped in (True, False):
