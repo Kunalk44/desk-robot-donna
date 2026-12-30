@@ -2516,7 +2516,7 @@ async def main() -> None:
     main_loop = loop
     if memory.ENABLED:
         memory.store.load()
-        print(f"long memory: {len(memory.store.notes)} notes, {len(memory.store.summaries)} summaries")
+        print(f"long memory ({memory.MODE}): {len(memory.store.notes)} notes, {len(memory.store.summaries)} summaries")
     brain = RobotBrain(
         ABILITIES, quick=computer.QUICK | music.QUICK,
         extra_tools=lambda: [weather.tool(), days.TOOL] + music.tools() + music.beside(computer.tools(computer.controller)) + (
@@ -2582,7 +2582,7 @@ async def main() -> None:
         rate_task = asyncio.create_task(camera_rate_loop())
         mic_task = asyncio.create_task(mic_watch())
         hello_task = asyncio.create_task(first_hello_loop()) if first_hello.name else None
-        memory_task = asyncio.create_task(memory_loop()) if memory.ENABLED else None
+        memory_task = asyncio.create_task(memory_loop()) if memory.SUMMARIES else None   # not with MEMORY=asked
         if config.LISTEN_ON_START:
             await start_listening()
         try:

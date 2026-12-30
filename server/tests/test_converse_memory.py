@@ -47,7 +47,7 @@ class ConverseTests(unittest.TestCase):
         for target, name, value in (
                 (people, "PEOPLE_DIR", Path(d.name) / "people"), (voices, "recognizer", self.voices),
                 (people, "recognizer", self.people), (who, "asker", who.Asker()), (memory, "notebook", self.notebook),
-                (memory, "context", memory.Context()), (memory, "ENABLED", True), (main, "SpokenReply", FakeReply),
+                (memory, "context", memory.Context()), (memory, "SUMMARIES", True), (main, "SpokenReply", FakeReply),
                 (main, "send_to_robot", nothing), (main, "clear_drawing", nothing), (main, "body", None),
                 (main, "perception", None), (main, "awake_until", 0.0), (config, "SEND_CAMERA_TO_BRAIN", False)):
             p = mock.patch.object(target, name, value)

@@ -19,9 +19,12 @@ What goes to the AI service (the same one that answers him, LLM_BASE_URL), and w
 - With every question: the "Your long memory" block below, at most about 3,000 characters: the notes and the latest
   four summaries he may use right now (private ones only while their person is talking alone with him).
 - When he uses the `memory` ability: its answer (what was kept or deleted, or the list for "what do you know about me").
-- Once per conversation, 3 minutes after it goes quiet: its words (who said what, as far as he's sure, and his
+- With MEMORY=full (the default), once per conversation, 3 minutes after it goes quiet: its words (who said what, as far as he's sure, and his
   replies), plus up to 40 notes already kept (none of anyone else's private ones), to write the summary and pick notes.
 Nothing else leaves the computer: no audio, no pictures for memory, and the file itself is never uploaded.
+
+Two levels (MEMORY in server/.env): "full", the default, also keeps the summaries and notes from each conversation;
+"asked" keeps only what someone asks him to remember, with no summaries and nothing sent anywhere for them.
 
 By voice: "remember that...", "forget that", "forget everything about me", "what do you know about me?" (the
 `memory` ability). On the dashboard: the list, with a delete button on each. MEMORY=off in server/.env turns it all
@@ -43,7 +46,17 @@ SERVER = Path(__file__).resolve().parent.parent
 MEMORY_DIR = SERVER / "memory"
 FILE = "memory.json"
 
-ENABLED = os.environ.get("MEMORY", "on").strip().lower() not in ("off", "0", "false", "no")
+# MEMORY in server/.env: "full" (the default) = what someone asks him to remember, plus a summary and a few notes from
+# each conversation (which sends its words to the AI service once); "asked" = only what someone asks him to remember,
+# no summaries; "off".
+def mode(value: str | None) -> str:
+    value = (value or "").strip().lower()
+    return "off" if value in ("off", "0", "false", "no") else "asked" if value == "asked" else "full"
+
+
+MODE = mode(os.environ.get("MEMORY"))
+ENABLED = MODE != "off"
+SUMMARIES = MODE == "full"
 
 HOUSEHOLD = "household"
 MAX_NOTES = 500             # oldest go first past this
@@ -164,11 +177,11 @@ class Memory:
                last: dict | None = None) -> list[dict]:
         """Delete notes: everything of theirs (a sure speaker), the one he just kept (`last`, "forget that"), or the
         ones that best match `what`. Only their own notes or the household's. Returns what was deleted."""
+        if everything:   # before the lock: forget_person() takes it too
+            return self.forget_person(speaker)[0] if speaker else []
         allowed = {id(n) for n in self.mine(speaker)}
         with self.lock:
-            if everything:
-                return self.forget_person(speaker)[0] if speaker else []
-            elif not (what or "").strip() or _norm(what) in ("that", "it", "this", "what i said", "the last one"):
+            if not (what or "").strip() or _norm(what) in ("that", "it", "this", "what i said", "the last one"):
                 gone = [n for n in self.notes if last is not None and n is last and id(n) in allowed]
             else:
                 want = _words(what)
@@ -284,8 +297,7 @@ class Memory:
         return f"""
 
 Your long memory:
-- You remember things from one day to the next: short notes and summaries of your talks, kept on {_owner()}'s \
-computer, never recordings. If asked whether you remember things, say so plainly. Anyone can say "forget that", \
+- {kept_line()} If asked whether you remember things, say so plainly. Anyone can say "forget that", \
 "forget everything about me", or ask "what do you know about me?"; use your `memory` ability for those, and for \
 "remember that...".
 - Use what you remember naturally, when it fits; don't recite it. Never invent a memory you don't have here. \
@@ -302,8 +314,17 @@ computer, never recordings. If asked whether you remember things, say so plainly
                 item["text"] = "(private)"
             return item
         with self.lock:
-            return {"on": ENABLED, "notes": [shown(n) for n in self.notes][-200:],
+            return {"on": ENABLED, "mode": MODE, "notes": [shown(n) for n in self.notes][-200:],
                     "summaries": [shown(s) for s in self.summaries][-30:]}
+
+
+def kept_line() -> str:
+    """What he keeps, in one sentence, for his prompt (and the first hello's)."""
+    if SUMMARIES:
+        return (f"You remember things from one day to the next: short notes and summaries of your talks, kept on "
+                f"{_owner()}'s computer, never recordings.")
+    return (f"You remember from one day to the next only what someone asks you to remember (\"remember that...\"), "
+            f"kept as short notes on {_owner()}'s computer. You don't keep your conversations or summaries of them.")
 
 
 def _owner() -> str:
@@ -447,7 +468,7 @@ class Notebook:
         self.last_at = 0.0
 
     def heard(self, speaker: str | None, question: str, reply: str, now: float | None = None) -> None:
-        if not ENABLED or not question.strip() or question.lstrip().startswith("("):
+        if not SUMMARIES or not question.strip() or question.lstrip().startswith("("):
             return   # (a note from the brain itself, such as "Kunal just came into view": not a conversation)
         with self.lock:
             self.turns.append((speaker, question.strip(), reply.strip()))
