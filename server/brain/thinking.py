@@ -23,7 +23,7 @@ import os
 import re
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 
 import openai
 
@@ -41,22 +41,35 @@ _SENTENCE_END = re.compile(r"(?<=[!?\u0964\u0965])\s+|(?<=[^.]\.)(?<!\bMr\.)(?<!
 # this?' and the detector note says a thumbs down, but the question is about seeing. I should look to get a
 # picture."). The prompt says not to; a sentence like this is dropped before it's spoken, as a backstop.
 _REASONING = re.compile(r"\b(?:detectors?|the note|note says|the question is|question is about|is an? (?:\w+ )?question about|"
-                        r"knowledge question|the user|"
+                        r"knowledge question|the user|clock note|system context|"
+                        r"your request is (?:the (?:part|thing|one)|what)|"
                         r"my instructions|the instructions say|system prompt|"
                         r"(?:calling|using|checking|check) (?:the )?(?:tool|ability|pictionary)|guess check|"
                         r"i should (?:look|use|call|check|get|describe|answer))\b", re.IGNORECASE)
 
 
-def _thinking_aloud(sentence: str) -> bool:
-    if _REASONING.search(sentence):
+# "Your request is the part to act on: two days, human." What's after the colon is the answer: only the front goes.
+_LEAD_IN = re.compile(r"^\s*(?:so,? )?your request is (?:the (?:part|thing|one)|what)\b[^:.!?]*:\s*", re.IGNORECASE)
+
+
+def _is_reasoning(sentence: str, abilities: Iterable[str] = ()) -> bool:
+    """Also one that says an ability's name as it's written in code ("Question for count_days, ..."); a plain word
+    like "look" or "music" is just a word."""
+    return bool(_REASONING.search(sentence)) or any(
+        "_" in name and re.search(rf"\b{re.escape(name)}\b", sentence) for name in abilities)
+
+
+def _thinking_aloud(sentence: str, abilities: Iterable[str] = ()) -> bool:
+    if _is_reasoning(sentence, abilities):
         print(f"  (not said, thinking out loud: {sentence[:120]})")
         return True
     return False
 
 
-def _without_thinking(text: str) -> str:
+def _without_thinking(text: str, abilities: Iterable[str] = ()) -> str:
     """The model's text with those sentences taken out, for his memory: so he doesn't pick the habit up from it."""
-    return " ".join(p for p in _SENTENCE_END.split(text) if p.strip() and not _REASONING.search(p)).strip()
+    parts = (_LEAD_IN.sub("", p) for p in _SENTENCE_END.split(text))
+    return " ".join(p for p in parts if p.strip() and not _is_reasoning(p, abilities)).strip()
 
 
 # An action returns (text for the model, optional fresh camera JPEG), or (text, JPEG, done): done = nothing more to
@@ -204,14 +217,12 @@ def _image_part(jpeg: bytes) -> dict:
 
 
 def time_note(now: float | None = None) -> str:
-    """For the model, next to the question being asked: this computer's local day, date and time. Without it he has
-    no clock at all (the one on his screen is run by the robot, and he can't see it)."""
+    """The day, date and time on this computer, put in front of the question being asked. Without it he has no clock
+    at all (the one on his screen is run by the robot, and he can't see it). Nothing but the time: told here what to
+    do with it, he talked about "the clock note" out loud. The rules are in the prompt (personality.CLOCK_RULES)."""
     t = time.localtime(now)
     clock = f"{t.tm_hour % 12 or 12}:{t.tm_min:02d} {'AM' if t.tm_hour < 12 else 'PM'}"
-    return (f"(Your clock right now: {time.strftime('%A, %B', t)} {t.tm_mday}, {t.tm_year}, {clock} local time. Use it "
-            "when the answer needs the time, day or date, and trust it over any time said earlier. Otherwise don't "
-            "mention it. Never bring up how many days it is until or since something; if they ask, `count_days` "
-            "counts it.)")
+    return f"({time.strftime('%A, %B', t)} {t.tm_mday}, {t.tm_year}, {clock})"
 
 
 def reasoning_switch() -> dict:
@@ -346,7 +357,7 @@ class RobotBrain:
         abilities. Yields sentences as they complete."""
         # The time goes out with this question only. It's never kept in the history, so there is no old time to mix
         # up, and never in the system prompt, whose start has to stay the same for a provider to cache it.
-        timed = {**asked, "content": [*asked["content"], {"type": "text", "text": time_note()}]}
+        timed = {**asked, "content": [{"type": "text", "text": time_note()}, *asked["content"]]}
         nudged = False
         limit = config.REPLY_MAX_SENTENCES
         said = 0                 # sentences spoken so far in this reply, across rounds
@@ -398,7 +409,7 @@ class RobotBrain:
                             on_emotion(self.emotion)
                     parts = _SENTENCE_END.split(buf)
                     while len(parts) > 1:  # everything but the last piece is a whole sentence
-                        s = parts.pop(0).strip()
+                        s = _LEAD_IN.sub("", parts.pop(0)).strip()
                         if s and not self._drop(s):
                             spoken += 1
                             said += 1
@@ -421,6 +432,7 @@ class RobotBrain:
                 if on_emotion is not None and (buf.strip() or not calls):
                     on_emotion(self.emotion)
 
+            buf = _LEAD_IN.sub("", buf)
             if calls:
                 # He decided to do something: say any lead-in, run it, tell him what happened.
                 if buf.strip() and not self._drop(buf.strip()):
@@ -445,7 +457,7 @@ class RobotBrain:
                     yield from held or []
                 self.history.append({
                     "role": "assistant",
-                    "content": _without_thinking(written) or (f"[{self.emotion}]" if written.strip() else ""),
+                    "content": _without_thinking(written, self.actions) or (f"[{self.emotion}]" if written.strip() else ""),
                     "tool_calls": [
                         {"id": c["id"], "type": "function",
                          "function": {"name": c["name"], "arguments": c["arguments"] or "{}"}}
@@ -514,7 +526,7 @@ class RobotBrain:
 
     def _drop(self, sentence: str) -> bool:
         """A sentence not to say: thinking out loud, or one `unsayable` won't have."""
-        if _thinking_aloud(sentence):
+        if _thinking_aloud(sentence, self.actions):
             return True
         if self.unsayable(sentence):
             print(f"  (not said, it gives the game away: {sentence[:120]})")

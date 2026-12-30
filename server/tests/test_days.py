@@ -3,7 +3,7 @@
 import datetime
 import unittest
 
-from brain import days, main, thinking
+from brain import days, main, personality
 
 TODAY = datetime.date(2026, 12, 30)
 
@@ -32,7 +32,7 @@ class DaysTests(unittest.TestCase):
 
     def test_he_has_it_and_is_told_to_use_it(self):
         self.assertIn("from today", main.ABILITIES["count_days"]({"month": 1, "day": 2, "year": 9999})[0])
-        self.assertIn("count_days", thinking.time_note())
+        self.assertIn("count_days", personality.SYSTEM_PROMPT)
 
 
 if __name__ == "__main__":
