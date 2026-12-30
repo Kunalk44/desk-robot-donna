@@ -12,12 +12,13 @@ from unittest import mock
 
 import numpy as np
 
-from brain import config, main, people, personality, voices
+from brain import main, people, personality, voices, who
 from brain.ears import Ears, Segmenter
 from brain.turn import VAD_CHUNK
-from brain.voices import Guess, Lesson, Recognizer, Turn, Voices
+from brain.voices import Lesson, Recognizer, Voices
 
 ANN, BEN, ZED = np.eye(voices.SIZE, dtype=np.float32)[:3]
+T0 = 1_000_000.0
 ROSTER = {"ann": {"name": "Ann", "relation": "", "home": True, "human": True},
           "bennett": {"name": "Bennett", "relation": "friend", "home": True, "human": False}}
 
@@ -66,26 +67,6 @@ class MatchTests(Case):
         self.assertFalse(match(voices._unit(ANN + 0.95 * BEN)).sure)       # like both: neither
         self.assertFalse(Voices().match(ANN).sure)
 
-    def test_a_likely_voice_needs_the_face(self):
-        t = self.speak(mix(ANN, 0.42))
-        self.assertIsNone(self.r.who(t, []))
-        self.assertIsNone(self.r.who(t, ["Bennett"]))
-        self.assertEqual(self.r.who(t, ["Ann"]), "Ann")
-        self.assertIsNone(self.r.who(self.speak(mix(ANN, 0.2)), ["Ann"]))  # the TV, while Ann is in view
-
-    def test_the_voice_wins_over_the_face(self):
-        self.assertEqual(self.r.who(self.speak(BEN), ["Ann"]), "Bennett")
-
-    def test_note(self):
-        note = lambda voice, seen=(): self.r.note(self.speak(voice), list(seen))
-        self.assertIn("Bennett, Ann's friend" if config.HUMAN_NAME == "Ann" else "Bennett", note(BEN))
-        self.assertIn("can't tell", note(mix(ANN, 0.42)))
-        self.assertIn("doesn't sound like anyone", note(ZED, ["Ann"]))
-        self.assertEqual(self.r.note(None, []), "")
-        self.assertEqual(self.r.note(self.speak(ANN, seconds=0.4), []), "")   # too short to say anything
-        self.patch(people.recognizer, "hides", lambda name: True)
-        self.assertEqual(note(BEN), "")
-
     def test_speaking_now(self):
         self.assertIsNone(self.r.speaking())
         self.speak(BEN, at=1.0, final=False)                      # still talking: he knows already
@@ -125,6 +106,82 @@ class MatchTests(Case):
         self.r.hear(np.ones(16000, np.float32), 1.0, 2.0, True)
         self.r.hear(np.zeros(16000, np.float32), 2.0, 2.0, True)
         self.assertEqual(self.r.turn(2.0, wait=5).guess.name, "Ann")
+
+
+class LearningTests(Case):
+    def setUp(self):
+        super().setUp()
+        self.v = self.r.voices
+        self.v.save("Ann", ANN)
+        self.v.save("Bennett", BEN)
+
+    def far(self, who, k, score=0.6):
+        """The same person from across the room: alike, and each time a bit different."""
+        rest = 0.6 * np.eye(voices.SIZE)[50] + 0.8 * np.eye(voices.SIZE)[60 + k]
+        return voices._unit(score * who + np.sqrt(1 - score * score) * rest)
+
+    def teach(self, n, first=0):
+        for k in range(first, first + n):
+            self.assertTrue(self.v.learn("Ann", self.far(ANN, k), T0 + k * voices.LEARN_EVERY))
+
+    def test_examples_help_and_the_recording_stays_half(self):
+        faint = self.far(ANN, 40, 0.45)
+        self.assertFalse(self.v.match(faint).sure)
+        self.teach(2)
+        self.assertFalse(self.v.match(faint).sure)                          # one or two don't count yet
+        self.teach(3, first=2)
+        self.assertTrue(self.v.match(faint).sure)
+        self.assertGreater(float(self.v.prints["Ann"] @ ANN), 0.7)
+        np.testing.assert_array_equal(self.v.anchors["Ann"], ANN)
+        again = Voices()
+        again.load()
+        np.testing.assert_allclose(again.prints["Ann"], self.v.prints["Ann"], atol=1e-6)
+
+    def test_limits(self):
+        self.teach(1)
+        self.assertFalse(self.v.learn("Ann", self.far(ANN, 5), T0 + 1))     # too soon
+        later = T0 + 99 * voices.LEARN_EVERY
+        self.assertFalse(self.v.learn("Ann", self.far(ANN, 0), later))      # nothing new
+        self.assertFalse(self.v.learn("Zed", ZED, later))                   # recorded nothing
+        self.teach(voices.LEARN_KEEP + 3, first=1)
+        self.assertEqual(len(self.v.learned["Ann"]), voices.LEARN_KEEP)
+        self.assertGreater(float(self.v.prints["Ann"] @ ANN), 0.7)
+
+    def test_what_he_learned_is_no_measure(self):
+        self.teach(8)
+        drifted = self.far(ANN, 41, 0.45)
+        self.assertTrue(self.v.match(drifted).sure)
+        self.assertFalse(self.v.is_theirs("Ann", drifted))
+        self.assertTrue(self.v.is_theirs("Ann", self.far(ANN, 41)))
+        self.assertFalse(self.v.is_theirs("Ann", voices._unit(ANN + 0.95 * BEN)))
+
+    def test_forget_and_recording_again_drop_it_all(self):
+        self.teach(4)
+        self.v.save("Ann", ZED)
+        self.assertEqual(self.v.learned.get("Ann", []), [])
+        self.v.learn("Ann", self.far(ZED, 1), T0)
+        self.v.forget("Ann")
+        self.assertEqual([f.parent.name for f in people.PEOPLE_DIR.rglob("*.npz")], ["Bennett"])
+        self.assertFalse(self.v.learn("Ann", self.far(ZED, 2), T0 * 2))
+        self.assertEqual(set(self.v.prints), {"Bennett"})
+
+    def test_saying_who_you_are_counts_only_when_repeated(self):
+        faint = [self.far(ANN, k, 0.48) for k in range(3)]
+        before = self.v.prints["Ann"].copy()
+        self.assertFalse(self.v.vouch("Ann", faint[0], T0))
+        self.assertFalse(self.v.vouch("Ann", faint[1], T0 + 5))             # the same occasion
+        self.assertFalse(self.v.vouch("Ann", faint[1], T0 + voices.LEARN_EVERY))
+        np.testing.assert_array_equal(self.v.prints["Ann"], before)
+        self.assertTrue(self.v.vouch("Ann", faint[2], T0 + 2 * voices.LEARN_EVERY))
+        self.assertEqual(len(self.v.learned["Ann"]), 3)
+        for k in range(9):
+            self.assertFalse(self.v.vouch("Bennett", ANN, T0 + k * voices.LEARN_EVERY))   # however often a joke is told
+
+    def test_doubt_drops_only_what_sounds_like_them(self):
+        self.teach(3)
+        self.assertEqual(self.v.doubt("Ann", self.far(ANN, 1)), 1)
+        self.assertEqual(self.v.doubt("Ann", ZED), 0)
+        np.testing.assert_array_equal(self.v.prints["Ann"], ANN)            # the recording stays
 
 
 class SoundTests(unittest.TestCase):
@@ -187,6 +244,7 @@ class LessonTests(Case):
                             ("lesson", Lesson()), ("_naming", None), ("voice_timeout", nothing)):
             self.patch(main, name, value)
         self.patch(voices, "recognizer", self.r)
+        self.patch(who, "asker", who.Asker())
 
     def line(self, key, name=""):
         return personality.VOICE_LINES[key].format(name=name)

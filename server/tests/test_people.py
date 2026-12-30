@@ -22,7 +22,10 @@ class FakeGallery:
     def second_best(self, feature, name):
         return -1.0
 
-    def add(self, name, feature):
+    def like(self, name, feature, *kinds):
+        return -1.0
+
+    def add(self, name, feature, kind="given"):
         self.added = getattr(self, "added", []) + [name]
 
 

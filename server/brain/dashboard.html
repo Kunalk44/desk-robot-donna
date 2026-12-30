@@ -661,6 +661,12 @@
           </div>
           <p class="hint" id="hellonote"></p>
         </div>
+        <div class="card" id="memcard" hidden>
+          <h2 class="label"><span>Long memory</span><span class="sonar-state" id="memstate">—</span></h2>
+          <ul class="results" id="memlist" aria-live="polite"></ul>
+          <p class="hint">Notes and conversation summaries, kept only on this computer. Private ones show only whose they
+            are; only their person hears them. Delete anything here; by voice: "forget that", "what do you know about me?"</p>
+        </div>
         <div class="card">
           <h2 class="label"><span>Focus</span><span class="sonar-state" id="focusstate">—</span></h2>
           <div class="row">
@@ -1659,6 +1665,30 @@ const FaceKit = (() => {
       : (h.stopped ? `Stopped watching: ${h.stopped}. ` : "") + `One special greeting for ${h.name}, once. Practicing doesn't use it up.`;
   }
 
+  // ── long memory ────────────────────────────────────────────────────────
+  let memShown = "";
+  function renderMemory(m) {
+    $("memcard").hidden = !m || !m.on;
+    if (!m || !m.on) return;
+    const items = [...m.notes.map(n => ({ id: n.id, at: n.confirmed || n.created,
+                     text: (n.about === "household" ? "Household" : n.about) + (n.private ? ": a private note" : ": " + n.text) })),
+                   ...m.summaries.map(x => ({ id: x.id, at: x.at,
+                     text: new Date(x.at * 1000).toLocaleDateString() + " talk with " + ((x.people || []).join(", ") || "someone")
+                           + (x.private ? ": private" : ": " + x.text) }))].sort((a, b) => b.at - a.at);
+    $("memstate").textContent = m.notes.length + " notes, " + m.summaries.length + " talks";
+    const key = items.map(i => i.id).join();
+    if (key === memShown) return;   // only redraw when something changed
+    memShown = key;
+    const ul = $("memlist");
+    ul.replaceChildren(...items.map(i => {
+      const li = document.createElement("li"), span = document.createElement("span"), b = document.createElement("button");
+      span.textContent = i.text; b.type = "button"; b.textContent = "Delete";
+      b.onclick = () => act("memory", { delete: i.id }, "Deleted");
+      li.append(span, " ", b); return li;
+    }));
+    if (!items.length) { const li = document.createElement("li"); li.textContent = "Nothing remembered yet."; ul.append(li); }
+  }
+
   // ── focus mode ─────────────────────────────────────────────────────────
   const mmss = s => Math.floor(s / 60) + ":" + String(Math.floor(s % 60)).padStart(2, "0");
   const focusHint = $("focusnote").innerHTML;
@@ -1750,7 +1780,7 @@ const FaceKit = (() => {
     const pc = s.computer?.last;
     if (pc && pcSeen !== undefined && pc[1] !== pcSeen) toast(`${NAME} on your computer: ${pc[0]}`);
     pcSeen = pc ? pc[1] : null;
-    renderFocus(s.focus); renderHello(s.first_hello);
+    renderFocus(s.focus); renderHello(s.first_hello); renderMemory(s.memory);
     const linked = !!s.robot, fresh = s.frame_age_s != null && s.frame_age_s < 3;
     $("link").textContent = linked ? "on WiFi" : "not connected"; $("link").className = "v" + (linked ? " good" : " warn");
     $("fps").textContent = fresh ? s.fps + " fps" : "no signal"; $("fps").className = "v" + (fresh ? "" : " warn");

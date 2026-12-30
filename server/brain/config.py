@@ -65,6 +65,10 @@ LEARN_FACES = os.environ.get("LEARN_FACES", "on").strip().lower() not in ("off",
 # All on this computer. VOICE_RECOGNITION=off in server/.env turns it off.
 VOICE_RECOGNITION = os.environ.get("VOICE_RECOGNITION", "on").strip().lower() not in ("off", "0", "false", "no")
 
+# He gets better at voices by himself: moments when the voice and the face are both surely the same person become
+# examples (numbers only, 12 a person; brain/who.py). LEARN_VOICES=off in server/.env turns it off.
+LEARN_VOICES = os.environ.get("LEARN_VOICES", "on").strip().lower() not in ("off", "0", "false", "no")
+
 # Language model. The brain speaks the OpenAI-style chat API, which
 # OpenRouter, Anthropic and OpenAI all serve, so pick a provider and put its
 # key in server/.env as LLM_API_KEY. OpenRouter is the default because one key
@@ -421,7 +425,7 @@ TRACK_FOLLOW_TILT = (-30.0, 60.0)
 TRACK_LATENCY_S = 0.4      # camera -> brain delay plus servo lag, seconds (measured 0.18-0.38)
 TRACK_PAN_SPEED, TRACK_PAN_ACCEL = 150.0, 450.0     # = PAN_MAX_SPEED, PAN_ACCEL
 TRACK_TILT_SPEED, TRACK_TILT_ACCEL = 160.0, 600.0   # = TILT_MAX_SPEED, TILT_ACCEL
-NECK_REST_S = 600.0        # the camera says a turn didn't happen: no following or looking round for this long
+NECK_REST_S = 600.0        # the neck failed to turn three times in a row: leave it alone this long (tracker.RESTS)
 
 # Facing whoever talks to him (finder.py): spoken to and no one he knows in view, he looks round until he finds them,
 # then stays on them. Off until switched on: Settings > Vision, or "look at us when we talk".

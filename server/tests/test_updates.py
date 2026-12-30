@@ -4,6 +4,8 @@ repositories in a temporary folder, with a small stand-in for the brain."""
 import asyncio
 import json
 import os
+import plistlib
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -96,6 +98,10 @@ class ConversationTests(unittest.TestCase):
                                     (main, "send_to_robot", nothing), (updates, "launcher", launcher),
                                     (main, "current_settings", settings), (main, "update_offer", updates.Offer()),
                                     (people, "roster", lambda: roster), (main, "awake_until", 0.0),
+                                    # nothing left over from other tests: a game still on makes "restart" mean the game
+                                    (main, "game", main.pictionary.Game()), (main, "focus", main.focus_mode.Focus()),
+                                    (main, "watcher", main.watch_mode.Watcher()), (main, "_called_at", 0.0),
+                                    (main, "first_hello", main.FirstHello("")),
                                     (people.recognizer, "here", lambda: self.here)):
             p = mock.patch.object(target, name, value)
             p.start()
@@ -204,6 +210,95 @@ class FakeBrain:
         if not self.running():
             return None
         return {**GOOD, "robot_mic_ago": None} if self.kind == "deaf" else dict(GOOD)
+
+
+@unittest.skipIf(os.name == "nt", "a shell script")
+class InstallerTests(unittest.TestCase):
+    """install_launcher.sh, with stand-ins for the Mac's own commands."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        self.home, self.stubs, server = self.dir / "home", self.dir / "stubs", self.dir / "server"
+        (server / ".venv/bin").mkdir(parents=True)
+        self.home.mkdir()
+        (server / ".venv/bin/python").symlink_to(sys.executable)
+        self.script = server / "install_launcher.sh"
+        self.script.write_text((Path(updater.__file__).parent / "install_launcher.sh").read_text())
+        # launchctl and curl as they'd be with a login item that starts fine: loaded or not is a file
+        on = f"'{self.dir}/loaded'"
+        self.command(self.stubs, "uname", "echo Darwin")
+        self.command(self.stubs, "curl", f"[ -e {on} ]")
+        self.command(self.stubs, "launchctl", f'case "$1" in print) [ -e {on} ];; bootstrap) touch {on};; '
+                                              f"bootout) rm -f {on};; esac")
+        self.plist = self.home / "Library/LaunchAgents/com.desk-robot.launcher.plist"
+        self.app = self.home / "Applications/Rocky.app"
+
+    def command(self, folder, name, body):
+        folder.mkdir(exist_ok=True)
+        (folder / name).write_text(f"#!/bin/sh\n{body}\n")
+        (folder / name).chmod(0o755)
+        return folder
+
+    def make_app(self, starts):
+        (self.app / "Contents/MacOS").mkdir(parents=True, exist_ok=True)
+        self.command(self.app / "Contents/MacOS", "Rocky", f"# starts {starts}")
+        (self.app / "Contents/Info.plist").write_bytes(plistlib.dumps({"CFBundleIdentifier": "com.example.rocky"}))
+
+    def run_it(self, *extra_path, args=("--start-brain",), ok=True):
+        p = subprocess.run(["sh", str(self.script), *args], capture_output=True, text=True,
+                           env={"HOME": str(self.home), "PATH": ":".join([str(self.stubs), *map(str, extra_path),
+                                                                          "/usr/bin", "/bin"])})
+        self.assertEqual(p.returncode == 0, ok, p.stdout + p.stderr)
+        return plistlib.loads(self.plist.read_bytes()) if self.plist.exists() else None
+
+    def test_the_git_of_your_shell_is_kept_when_run_again_without_it(self):
+        refuses = self.command(self.dir / "apple", "git", "exit 69")
+        works = self.command(self.dir / "mini & conda", "git", "echo git version 2")
+        path = self.run_it(refuses, works)["EnvironmentVariables"]["PATH"].split(":")
+        self.assertIn(str(works), path)
+        self.assertNotIn(str(refuses), path)
+        again = self.run_it()["EnvironmentVariables"]["PATH"].split(":")     # from another shell
+        self.assertEqual(again, path)
+
+    def test_a_login_item_that_works_is_kept_as_it_is(self):
+        self.make_app(self.script.parent)
+        works = self.command(self.dir / "conda", "git", "echo git version 2")
+        mine = {"Label": "com.desk-robot.launcher", "ProgramArguments": [str(self.app / "Contents/MacOS/Rocky")],
+                "AssociatedBundleIdentifiers": ["com.example.rocky"], "WorkingDirectory": str(self.script.parent),
+                "EnvironmentVariables": {"ROCKY_START_BRAIN": "1", "PATH": f"{works}:/opt/homebrew/bin:/usr/bin:/bin"},
+                "RunAtLoad": True, "KeepAlive": {"SuccessfulExit": False}, "ProcessType": "Interactive",
+                "StandardOutPath": str(self.home / "Library/Logs/desk-robot-launcher.log"),
+                "StandardErrorPath": str(self.home / "Library/Logs/desk-robot-launcher.log")}
+        self.plist.parent.mkdir(parents=True)
+        self.plist.write_bytes(plistlib.dumps(mine))
+        (self.dir / "loaded").touch()
+        before = (self.app / "Contents/MacOS/Rocky").stat().st_mtime_ns
+        for args in ((), ("--start-brain",)):
+            self.assertEqual(self.run_it(args=args), mine)
+        self.assertEqual((self.app / "Contents/MacOS/Rocky").stat().st_mtime_ns, before)
+
+    def test_the_app_is_used_even_after_an_uninstall(self):
+        self.make_app(self.script.parent)
+        self.run_it()
+        self.run_it(args=("--uninstall",))
+        self.assertFalse(self.plist.exists())
+        self.assertEqual(self.run_it()["ProgramArguments"], [str(self.app / "Contents/MacOS/Rocky")])
+
+    def test_it_never_falls_back_to_python_by_itself(self):
+        self.make_app(self.script.parent)
+        item = self.run_it()
+        self.make_app("/another/place/server")
+        self.assertEqual(self.run_it(ok=False), item)
+        shutil.rmtree(self.app)
+        self.assertEqual(self.run_it(ok=False), item)
+        self.assertTrue((self.dir / "loaded").exists())       # and he's still running
+
+    def test_without_an_app_it_runs_python(self):
+        item = self.run_it(args=())
+        self.assertEqual(item["ProgramArguments"][1:], ["-u", str(self.script.parent / "launcher.py")])
+        self.assertEqual(item["EnvironmentVariables"]["ROCKY_START_BRAIN"], "0")
 
 
 class UpdateTests(unittest.TestCase):
@@ -383,12 +478,15 @@ class UpdateTests(unittest.TestCase):
 
     def test_a_git_that_is_there_but_refuses_is_passed_over(self):
         refuses = self.fake_git("apple-git", "echo 'You have not agreed to the Xcode license' >&2; exit 69\n")
-        real = updater.shutil.which("git")
-        with mock.patch.object(updater, "_git", ""), mock.patch.object(updater.shutil, "which", lambda n: refuses):
-            with mock.patch.object(updater, "GITS", (real,)):
-                self.assertEqual(updater.find_git(), real)
-        with mock.patch.object(updater, "_git", ""), mock.patch.object(updater.shutil, "which", lambda n: refuses):
-            with mock.patch.object(updater, "GITS", ()):
+        bad, good = self.live.parent / "bad", self.live.parent / "good"
+        for folder, target in ((bad, refuses), (good, updater.shutil.which("git"))):
+            folder.mkdir()
+            (folder / "git").symlink_to(target)
+        with mock.patch.object(updater, "_git", ""), mock.patch.object(updater, "GITS", ()):
+            with mock.patch.dict(os.environ, {"PATH": f"{bad}:{good}"}):    # further along the PATH counts too
+                self.assertEqual(updater.find_git(), str(good / "git"))
+        with mock.patch.object(updater, "_git", ""), mock.patch.object(updater, "GITS", ()):
+            with mock.patch.dict(os.environ, {"PATH": str(bad)}):
                 found = self.up.check()
         self.assertEqual(found["result"], "broken")
         self.assertIn("Xcode license", found["why"])

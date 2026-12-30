@@ -1,0 +1,267 @@
+"""Long memory (brain/memory.py): what he keeps, under whom, who hears it, and what he never keeps."""
+
+import json
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from brain import config, memory
+from brain.memory import HOUSEHOLD, Abilities, Context, Memory, Notebook
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        for p in (mock.patch.object(memory, "ENABLED", True), mock.patch.object(config, "HUMAN_NAME", "Kunal"),
+                  mock.patch("builtins.print")):
+            p.start()
+            self.addCleanup(p.stop)
+        self.folder = Path(self.dir.name)
+        self.m = Memory(self.folder)
+        self.m.load()
+        self.ctx = Context()
+        self.ability = Abilities(self.m, self.ctx)
+
+    def say(self, speaker, in_view=None, **args):
+        self.ctx.speaker, self.ctx.in_view = speaker, in_view if in_view is not None else ([speaker] if speaker else [])
+        return self.ability(args)[0]
+
+
+class Keeping(Base):
+    def test_kept_under_a_sure_speaker_and_survives_a_restart(self):
+        out = self.say("Kunal", action="remember", fact="Kunal likes his coffee black")
+        self.assertIn("under Kunal", out)
+        again = Memory(self.folder)
+        again.load()
+        self.assertEqual([(n["about"], n["text"]) for n in again.notes], [("Kunal", "Kunal likes his coffee black")])
+
+    def test_not_sure_who_spoke_is_the_households(self):
+        out = self.say(None, action="remember", fact="The Wi-Fi router lives in the hall closet")
+        self.assertIn("whole household", out)
+        self.assertEqual(self.m.notes[0]["about"], HOUSEHOLD)
+
+    def test_private_needs_a_sure_speaker(self):
+        out = self.say(None, action="remember", fact="a surprise party on Friday", private=True)
+        self.assertIn("Not kept", out)
+        self.assertEqual(self.m.notes, [])
+
+    def test_never_health_money_or_passwords(self):
+        for fact in ("my doctor's appointment is Tuesday", "the bank account number is 1234",
+                     "the Wi-Fi password is hunter2", "I paid $300 for it", "my salary went up",
+                     "the garage code is 4455"):
+            out = self.say("Kunal", action="remember", fact=fact)
+            self.assertIn("never keep", out, fact)
+        self.assertEqual(self.m.notes, [])
+
+    def test_ordinary_things_are_not_mistaken_for_sensitive(self):
+        for fact in ("Sonia loves jazz", "Rahul's birthday is May 5", "we watch movies on Fridays",
+                     "Kunal prints Rocky parts on the AnkerMake"):
+            self.assertFalse(memory.sensitive(fact), fact)
+
+    def test_the_same_thing_twice_is_one_note(self):
+        self.say("Kunal", action="remember", fact="Kunal likes jazz")
+        out = self.say("Kunal", action="remember", fact="Kunal likes jazz.")
+        self.assertIn("knew that already", out)
+        self.assertEqual(len(self.m.notes), 1)
+
+    def test_a_broken_file_is_kept_aside_not_overwritten(self):
+        (self.folder / memory.FILE).write_text("{not json")
+        m = Memory(self.folder)
+        m.load()
+        m.add("Sonia loves jazz", "Sonia")
+        self.assertTrue((self.folder / (memory.FILE + ".broken")).exists())
+        self.assertEqual(json.loads((self.folder / memory.FILE).read_text())["notes"][0]["text"], "Sonia loves jazz")
+
+
+class Forgetting(Base):
+    def test_forget_that_is_the_last_one_kept(self):
+        self.say("Kunal", action="remember", fact="Kunal likes jazz")
+        self.say("Kunal", action="remember", fact="Kunal starts work at 9")
+        out = self.say("Kunal", action="forget", what="that")
+        self.assertIn("starts work at 9", out)
+        self.assertEqual([n["text"] for n in self.m.notes], ["Kunal likes jazz"])
+
+    def test_forget_by_words(self):
+        self.say("Sonia", action="remember", fact="Sonia's favorite tea is masala chai")
+        self.say("Sonia", action="remember", fact="Sonia runs on Saturday mornings")
+        self.say("Sonia", action="forget", what="my tea")
+        self.assertEqual([n["text"] for n in self.m.notes], ["Sonia runs on Saturday mornings"])
+
+    def test_cannot_forget_someone_elses(self):
+        self.say("Sonia", action="remember", fact="Sonia's favorite tea is masala chai")
+        out = self.say("Kunal", action="forget", what="masala chai")
+        self.assertIn("Found nothing", out)
+        self.assertEqual(len(self.m.notes), 1)
+
+    def test_forget_everything_about_me(self):
+        self.say("Kunal", action="remember", fact="Kunal likes jazz")
+        self.say("Kunal", action="remember", fact="a gift for Sonia is hidden in the closet", private=True)
+        self.say("Sonia", action="remember", fact="Sonia likes chai")
+        self.say(None, action="remember", fact="trash day is Tuesday")
+        self.say("Kunal", action="forget", everything=True)
+        self.assertEqual(sorted(n["text"] for n in self.m.notes), ["Sonia likes chai", "trash day is Tuesday"])
+
+    def test_forget_everything_needs_a_sure_speaker(self):
+        self.say("Kunal", action="remember", fact="Kunal likes jazz")
+        out = self.say(None, action="forget", everything=True)
+        self.assertIn("aren't sure who", out)
+        self.assertEqual(len(self.m.notes), 1)
+
+    def test_the_dashboard_deletes_by_id(self):
+        _, note = self.m.add("Sonia likes chai", "Sonia")
+        self.assertTrue(self.m.delete(note["id"]))
+        self.assertFalse(self.m.delete(note["id"]))
+        self.assertEqual(self.m.notes, [])
+
+
+class WhoHearsWhat(Base):
+    def setUp(self):
+        super().setUp()
+        self.m.add("Kunal likes jazz", "Kunal")
+        self.m.add("the gift for Sonia is in the closet", "Kunal", private=True)
+        self.m.add("Sonia likes chai", "Sonia")
+        self.m.add("trash day is Tuesday", HOUSEHOLD)
+
+    def test_private_only_to_its_person_alone(self):
+        alone = self.m.prompt(Context("Kunal", ["Kunal"]))
+        self.assertIn("gift for Sonia", alone)
+        self.assertNotIn("gift for Sonia", self.m.prompt(Context("Kunal", ["Kunal", "Sonia"])))   # she's there too
+        self.assertNotIn("gift for Sonia", self.m.prompt(Context("Sonia", ["Sonia"])))
+        self.assertNotIn("gift for Sonia", self.m.prompt(Context(None, ["Kunal"])))               # not sure it's him
+
+    def test_shared_things_reach_everyone(self):
+        p = self.m.prompt(Context(None, []))
+        for text in ("Kunal likes jazz", "Sonia likes chai", "trash day is Tuesday"):
+            self.assertIn(text, p)
+        self.assertIn("not sure who is talking", p)
+
+    def test_what_do_you_know_about_me(self):
+        out = self.say("Sonia", action="list")
+        self.assertIn("Sonia likes chai", out)
+        self.assertIn("trash day", out)
+        self.assertNotIn("jazz", out)
+        self.assertNotIn("gift", out)
+        self.assertIn("gift for Sonia", self.say("Kunal", action="list"))
+        self.assertNotIn("gift for Sonia", self.say("Kunal", ["Kunal", "Sonia"], action="list"))
+        self.assertNotIn("Sonia likes chai", self.say(None, action="list"))
+
+    def test_the_dashboard_hides_private_words(self):
+        st = self.m.status()
+        private = [n for n in st["notes"] if n["private"]]
+        self.assertEqual([(n["about"], n["text"]) for n in private], [("Kunal", "(private)")])
+        self.assertNotIn("closet", json.dumps(st))
+        self.assertIn("Sonia likes chai", json.dumps(st))
+        self.assertTrue(self.m.delete(private[0]["id"]))
+
+    def test_he_says_plainly_that_he_remembers(self):
+        p = self.m.prompt(Context("Sonia", ["Sonia"]))
+        self.assertIn("You remember things from one day to the next", p)
+        self.assertIn("never recordings", p)
+        self.assertIn("Never invent a memory", p)
+
+    def test_the_prompt_stays_short(self):
+        for i in range(300):
+            self.m.add(f"Kunal fact number {i} about printing parts on the printer", "Kunal")
+        p = self.m.prompt(Context("Kunal", ["Kunal"]))
+        self.assertLess(len(p), memory.PROMPT_CHARS + 1200)
+        self.assertIn("fact number 299", p)   # the newest first
+
+    def test_off_means_nothing(self):
+        with mock.patch.object(memory, "ENABLED", False):
+            self.assertEqual(self.m.prompt(Context("Kunal", ["Kunal"])), "")
+            self.assertIn("switched off", self.say("Kunal", action="remember", fact="Kunal likes jazz"))
+
+
+class Summaries(Base):
+    def setUp(self):
+        super().setUp()
+        self.nb = Notebook(self.m)
+
+    def reply(self, data):
+        self.prompts = []
+
+        def ask(prompt):
+            self.prompts.append(prompt)
+            return "Here you go:\n" + json.dumps(data)
+        return ask
+
+    def test_quiet_then_summarized_and_no_transcript_on_disk(self):
+        self.nb.heard("Kunal", "I'm printing the new feet on Friday", "Amaze! Friday print.", now=1000)
+        self.nb.heard("Kunal", "(Kunal just came into view)", "Hello!", now=1001)   # the brain's own note: not kept
+        self.assertFalse(self.nb.due(now=1010))
+        self.assertTrue(self.nb.due(now=1000 + memory.QUIET_S))
+        kept = self.nb.summarize(self.reply({
+            "summary": "Kunal is printing new feet for Rocky on Friday.", "private": False,
+            "notes": [{"about": "Kunal", "text": "Kunal prints Rocky parts on Fridays", "private": False}]}),
+            now=1200)
+        self.assertEqual(kept["summary"]["people"], ["Kunal"])
+        self.assertEqual([n["text"] for n in kept["notes"]], ["Kunal prints Rocky parts on Fridays"])
+        self.assertNotIn("came into view", self.prompts[0])
+        on_disk = (self.folder / memory.FILE).read_text()
+        self.assertNotIn("I'm printing the new feet", on_disk)   # his words aren't kept, only the summary
+        self.assertEqual(self.nb.turns, [])
+        self.assertIn("printing new feet", self.m.prompt(Context("Kunal", ["Kunal"])))
+
+    def test_notes_go_under_a_person_only_if_sure(self):
+        self.nb.heard(None, "Sonia loves the Jazz Vibes playlist", "Noted!")
+        kept = self.nb.summarize(self.reply({"summary": "", "notes": [
+            {"about": "Sonia", "text": "Sonia loves the Jazz Vibes playlist"},
+            {"about": "Sonia", "text": "Sonia's surprise is in the drawer", "private": True}]}))
+        self.assertEqual([(n["about"], n["text"]) for n in kept["notes"]],
+                         [(HOUSEHOLD, "Sonia loves the Jazz Vibes playlist")])   # shared, and the private one dropped
+        self.assertNotIn("Sonia,", self.prompts[0].split("Rules:")[0])           # only household offered
+
+    def test_summaries_drop_sensitive_things(self):
+        self.nb.heard("Kunal", "my doctor said to rest", "Rest is good.")
+        kept = self.nb.summarize(self.reply({"summary": "Kunal talked about what his doctor said.",
+                                             "notes": [{"about": "Kunal", "text": "Kunal's doctor visit was Monday"}]}))
+        self.assertIsNone(kept["summary"])
+        self.assertEqual(kept["notes"], [])
+
+    def test_a_private_summary_is_only_for_its_one_person(self):
+        self.nb.heard("Kunal", "just between us, I'm planning a trip for Sonia's birthday", "Secret safe.")
+        self.nb.summarize(self.reply({"summary": "Kunal is planning a birthday trip for Sonia.", "private": True,
+                                      "notes": []}))
+        self.assertIn("birthday trip", self.m.prompt(Context("Kunal", ["Kunal"])))
+        self.assertNotIn("birthday trip", self.m.prompt(Context("Sonia", ["Sonia"])))
+        self.assertNotIn("birthday trip", self.m.prompt(Context(None, [])))
+
+    def test_no_internet_loses_only_that_summary(self):
+        self.nb.heard("Kunal", "hello", "Hello!")
+
+        def broken(prompt):
+            raise ConnectionError("offline")
+        self.assertEqual(self.nb.summarize(broken), {"summary": None, "notes": []})
+        self.assertEqual(self.nb.turns, [])
+
+    def test_nothing_worth_keeping(self):
+        self.nb.heard("Kunal", "what's 2 plus 2", "Four.")
+        kept = self.nb.summarize(lambda p: '{"summary": "", "private": false, "notes": []}')
+        self.assertEqual(kept, {"summary": None, "notes": []})
+        self.assertEqual(self.m.summaries, [])
+
+
+class Wiring(unittest.TestCase):
+    def test_main_offers_the_ability_and_only_sure_speakers(self):
+        from brain import main, who
+        self.assertIs(main.ABILITIES["memory"], memory.ability)
+        now = time.time()
+
+        def sure(name, confidence, asked=now):
+            asker = who.Asker()
+            asker.last = who.Speaker(name, confidence, None, "", now, now)
+            with mock.patch.object(who, "asker", asker):
+                return main.sure_speaker(asked)
+        self.assertEqual(sure("Sonia", 0.9), "Sonia")
+        self.assertIsNone(sure("Sonia", 0.75))               # they only said so, or a likely voice
+        self.assertIsNone(sure("Sonia", 0.9, now - 5))       # that was another question
+        self.assertIsNone(sure("Sonia", 0.9, None))          # typed
+        with mock.patch.object(main.people.recognizer, "hides", lambda n: n == "Sonia"):
+            self.assertIsNone(sure("Sonia", 0.9))            # before the first hello: nobody
+
+
+if __name__ == "__main__":
+    unittest.main()

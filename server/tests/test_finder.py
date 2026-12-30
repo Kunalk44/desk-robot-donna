@@ -39,9 +39,11 @@ class Sim:
             m.t = self.now
             m.hist.clear()
             m.hist.append((self.now, 0.0))
-        self.tracker.measure = lambda a, b: b - a         # its pictures are just the true angle here (see test_neck)
+        self.tracker.same = lambda a, b: None if a is None or b is None else math.dist(a, b) < 2.0
+        self.tracker.measure = lambda a, b: b[0] - a[0]         # its pictures are just the true angle here (see test_neck)
         self.finder = Finder(self.tracker, self.send)
         self.finder.clock, self.finder.sleep = (lambda: self.now), self.sleep
+        self.finder.started = None
         self.sent, self.next_frame, self.stall_until, self.track = [], self.now, 0.0, []
         self.queue, self.off = [], off
         self.bodies = {}
@@ -88,7 +90,7 @@ class Sim:
             if 20 < x < W - 20 and 20 < y < H - 20:
                 knows = p.name and self.rng.random() < p.clear
                 boxes.append(((int(x - p.size / 2), int(y - p.size / 2), p.size, p.size), p.name if knows else None))
-        return boxes, pan, sorted(bodies, key=lambda b: -b[2] * b[3])
+        return boxes, (pan, tilt), sorted(bodies, key=lambda b: -b[2] * b[3])
 
     def step(self, dt=0.01):
         self.now += dt
@@ -224,12 +226,16 @@ class FindTests(unittest.TestCase):
         sim.run(1)
         self.assertIsNone(sim.find()[0])
         self.assertGreater(sim.tracker.stuck_until, sim.now)
-        self.assertLessEqual(len(sim.moves()), 2)
+        self.assertLessEqual(len(sim.moves()), 4)          # there and back, and once more
         n = len(sim.sent)
         sim.tracker.attending = True
-        sim.people = [Person("Alex", -10)]
+        sim.people = [Person("Alex", 40)]
+        sim.finder.stop()
+        sim.tracker.attending = True
         sim.run(20)
-        self.assertEqual(len(sim.sent), n)          # and nothing pushes it afterwards
+        sim.run(200)
+        self.assertLessEqual(len(sim.sent) - n, 3)  # one more try later, then it's left alone
+        self.assertGreater(sim.tracker.stuck_until, sim.now + 300)
 
 
 class FollowTests(unittest.TestCase):
@@ -251,16 +257,70 @@ class FollowTests(unittest.TestCase):
                     self.assertLess(abs(sim.head() - 26), 14, (play, fov, lag))
 
     def test_a_neck_that_sticks_is_not_pushed_on_by_small_turns(self):
-        for tells in (True, False):
-            for off in (12, 18, 25):
-                sim = self.follow(Sim([Person("Alex", 5 + off)], stuck_at=5.0))
-                if not tells:
-                    sim.tracker.measure = lambda a, b: None
-                sim.run(9)
-                self.assertLessEqual(len(sim.moves()), 3, (tells, off))
-                sim.run(120)
-                self.assertLess(max(abs(d) for _, _, d in sim.moves()), 60, (tells, off, sim.moves()))
-                self.assertGreater(sim.tracker.stuck_until, sim.now)
+        for off in (12, 18, 25):
+            sim = self.follow(Sim([Person("Alex", 5 + off)], stuck_at=5.0))
+            sim.run(130)
+            self.assertLess(max(abs(d) for _, _, d in sim.moves()), 60, (off, sim.moves()))
+            self.assertGreater(sim.tracker.stuck_until, sim.now)
+            self.assertLessEqual(len(sim.moves()), 12, (off, sim.moves()))
+
+    def test_late_pictures_do_not_turn_him_away(self):
+        """2026-12-30: he found someone, then turned 57 degrees away from them, and locked his neck."""
+        for lag in (0.25, 0.8, 1.5, 2.5):
+            for leans in (0, -14, 14):
+                sim = Sim([Person("Alex", 60)], play=14)
+                sim.run(1)
+                self.assertEqual(sim.find()[0], "Alex")
+                sim.lag = lag                              # he's talking now, and WiFi is busy
+                sim.people[0].pan += leans
+                sim.track.clear()
+                sim.run(20)
+                where = sim.people[0].pan
+                self.assertLess(max(abs(h - where) for _, h in sim.track), 30, (lag, leans))
+                self.assertLess(abs(sim.head() - where), 14, (lag, leans))
+                self.assertEqual(sim.tracker.fails, [], (lag, leans))
+
+    def test_something_on_his_dome_that_looks_like_a_face(self):
+        """It's at the same spot in the picture wherever he turns."""
+        for who in ("Alex", None):
+            sim = Sim([Person("Alex", 60, clear=1.0 if who else 0.0)], play=14)
+            sim.run(1)
+            sim.find()
+            real = sim.picture
+
+            def picture():
+                boxes, gray, bodies = real()
+                return [((60, 300, 90, 90), None)] + (boxes if sim.rng.random() < 0.3 else []), gray, bodies
+            sim.picture = picture
+            n = len(sim.moves())
+            sim.run(40)
+            if who:
+                self.assertLess(abs(sim.head() - 60), 15)
+            else:                                          # can't know better at first, but he sees through it
+                self.assertLessEqual(len(sim.moves()) - n, 4, sim.moves())
+
+    def test_a_neck_that_fails_once(self):
+        """One bad turn costs a few seconds, and his name always gets a try."""
+        sim = Sim([Person("Alex", 60)], stuck_at=2.0)
+        sim.run(1)
+        free, turn = sim.stuck_at, sim.turn
+
+        def unstick(kind, deg):
+            if len(sim.moves()) >= 2:
+                sim.stuck_at = None
+            turn(kind, deg)
+        sim.turn = unstick
+        found, took = sim.find()
+        self.assertEqual(found, "Alex")
+        self.assertLess(took, 13)
+
+        t = sim.tracker
+        t.fails, t.stuck_until = [sim.now], sim.now + 3
+        self.assertTrue(t.called())
+        t.fails, t.stuck_until = [sim.now - 9, sim.now - 5, sim.now], sim.now + 600
+        self.assertFalse(t.called())                       # three in a row: rest a minute at least
+        sim.now += 61
+        self.assertTrue(t.called())
 
     def test_lands_short_from_one_side_only(self):
         """The real neck with its dome on: right on target turning left, 12 degrees short turning right."""

@@ -12,14 +12,18 @@ those numbers, in server/people/<name>/voice.npz (git-ignored): never the sound,
 a name goes to the language model ("the voice asking sounds like Sonia").
 
 A voice counts as someone's only if it is clearly alike (SURE) and clearly more alike than anyone else's (MARGIN).
-In between (MAYBE), it counts only if the camera sees that same person. Anything else is nobody: no guessing.
+In between (MAYBE), it takes more than the voice: who.py puts it together with the faces in view. Anything else is
+nobody: no guessing.
+
+He gets better with time (who.py, Voices.learn): moments when he is certain who is talking become examples, at most
+LEARN_KEEP a person, in voice-learned.npz next to it. "Forget my voice" deletes those too.
 
 A voice is not a lock: a recording or a good imitation can pass, and so can a relative. Nothing private or
 irreversible may depend on it alone (who may install an update still goes by face: main.update_allowed).
 
 For the rest of the brain:
     recognizer.speaking()            name of whoever is talking or just did (None: not sure), as spelled in people/
-    recognizer.who(started_at, ...)  the same for one turn, with the camera's help
+    who.asker.current()              who asked him something last, with everything he can tell it by, and how sure
 """
 
 from __future__ import annotations
@@ -45,6 +49,7 @@ MODEL = ("wespeaker_en_voxceleb_resnet34_LM.onnx",
          "ce2c5db3fb2c438f1d58de35577c951bc27ea0d41ef74968de4a480a1a59e39b")
 SIZE = 256
 FILE = "voice.npz"      # in server/people/<name>/
+LEARNED = "voice-learned.npz"
 
 # Cosine similarity to a person's voice. Measured on 84 speakers (AN4) with a simulated room, music and TV talk: at
 # 0.50 a voice he doesn't know passed for one of two he does in under 1% of turns, and he never mixed those two up
@@ -52,9 +57,20 @@ FILE = "voice.npz"      # in server/people/<name>/
 SURE = 0.50
 MARGIN = 0.10
 MAYBE = 0.35
-NOBODY = 0.25           # less alike than this to everyone: it isn't anyone he knows
 MIN_SECONDS = 0.8       # less speech than this says nothing about who it is
 MAX_SECONDS = 8.0       # more than this adds time, not certainty
+
+# Getting better. Measured on the same speakers, recorded close by and then heard from across a room with TV on:
+# what he learned took "named right" from 40% to 55%, and strangers taken for one of two people from 0.2% to 0.9%. One
+# or two examples didn't help. Of 14,400 turns of TV talk with only one of them in view, 6 were taken for an example.
+LEARN_SURE = 0.55       # by what they recorded: stricter than SURE, because a wrong example would stay
+LEARN_SECONDS = 2.0     # an example is at least this much speech
+LEARN_EVERY = 10 * 60   # s between examples of the same person: other moments, other places
+LEARN_KEEP = 12         # examples per person
+LEARN_SAME = 0.85       # more alike than this to one he has: it teaches nothing
+LEARN_FROM = 3          # this many before they count
+VOUCH_TIMES = 3         # "I'm Sonia" said on this many occasions, in the same voice, counts as examples
+DOUBT = 0.70            # an example this alike to a voice that says it isn't theirs goes
 RECENT = 15.0           # s after someone stops talking that speaking() still means them
 
 
@@ -113,6 +129,7 @@ class Guess(NamedTuple):
     name: str | None      # the most alike person he knows (None: he knows no voices)
     score: float          # how alike
     sure: bool            # enough to call them by name
+    clear: bool = False   # and clearly more alike than anyone else
 
 
 class Turn(NamedTuple):
@@ -129,44 +146,92 @@ NO_GUESS = Guess(None, 0.0, False)
 
 
 class Voices:
-    """The voices in server/people/*/voice.npz."""
+    """The voices in server/people/: voice.npz is what each person recorded, voice-learned.npz the examples he added
+    since (who.py decides which). Their profile is half the one, half the middle of the other, so however much he
+    learns, half of it stays what they gave him."""
 
     def __init__(self) -> None:
-        self.prints: dict[str, np.ndarray] = {}   # folder name -> one unit vector
+        self.anchors: dict[str, np.ndarray] = {}    # folder name -> what they recorded, as one unit vector
+        self.learned: dict[str, list[tuple[np.ndarray, float]]] = {}   # examples since, and when
+        self.said: dict[str, list[tuple[np.ndarray, float]]] = {}      # the voices that said "I'm <name>", and when
+        self.prints: dict[str, np.ndarray] = {}     # the profile: what a voice is compared with
         self.lock = threading.Lock()
 
+    # ── on disk ──
+    @staticmethod
+    def _read(path) -> dict | None:
+        try:
+            with np.load(path) as z:
+                if str(z["model"]) == MODEL[2]:
+                    return {k: z[k] for k in z.files}
+                print(f"voices: {path.parent.name}'s {path.name} was made with another model, so it isn't used")
+        except FileNotFoundError:
+            pass
+        except Exception as e:   # a damaged file (np.load raises all sorts): the others still count
+            print(f"voices: couldn't read {path.parent.name}'s {path.name} ({e})")
+        return None
+
+    @staticmethod
+    def _write(path, **data) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".part.npz")
+        np.savez(tmp, model=MODEL[2], **data)
+        tmp.replace(path)
+
     def load(self) -> None:
-        found = {}
+        anchors, learned, said = {}, {}, {}
         for f in sorted(people.PEOPLE_DIR.glob(f"*/{FILE}")):
-            try:
-                with np.load(f) as z:
-                    if str(z["model"]) == MODEL[2] and z["voice"].shape == (SIZE,):
-                        found[f.parent.name] = _unit(z["voice"])
-                    else:
-                        print(f"voices: {f.parent.name}'s was made with another model: record it again")
-            except Exception as e:   # a damaged file (np.load raises all sorts): the others still count
-                print(f"voices: couldn't read {f.parent.name}'s ({e})")
+            name, got = f.parent.name, self._read(f)
+            if got is None or got.get("voice", np.zeros(0)).shape != (SIZE,):
+                continue
+            anchors[name] = _unit(got["voice"])
+            more = self._read(f.parent / LEARNED) or {}
+            for into, key in ((learned, "learned"), (said, "said")):
+                v, at = more.get(key, np.zeros((0, SIZE))), more.get(key + "_at", np.zeros(0))
+                if v.ndim == 2 and v.shape == (len(at), SIZE):
+                    into[name] = [(_unit(x), float(t)) for x, t in zip(v, at)]
         with self.lock:
-            self.prints = found
+            self.anchors, self.learned, self.said = anchors, learned, said
+            self.prints = {n: self._profile(n) for n in anchors}
+
+    def _save_learned(self, name: str) -> None:
+        data = {}
+        for key, have in (("learned", self.learned), ("said", self.said)):
+            data[key] = np.array([v for v, _ in have.get(name, [])], np.float32).reshape(-1, SIZE)
+            data[key + "_at"] = np.array([t for _, t in have.get(name, [])], np.float64)
+        try:
+            self._write(people._folder(name) / LEARNED, **data)
+        except OSError as e:
+            print(f"voices: couldn't save what he learned of {name}'s ({e})")
+
+    def _profile(self, name: str) -> np.ndarray:
+        since = self.learned.get(name, [])
+        if len(since) < LEARN_FROM:
+            return self.anchors[name]
+        return _unit(self.anchors[name] + _unit(sum(v for v, _ in since)))
 
     def save(self, name: str, voice: np.ndarray) -> str:
+        """What they recorded themselves. It starts them afresh: what he had learned belonged to the one before."""
         folder = people._folder(name)
-        folder.mkdir(parents=True, exist_ok=True)
-        tmp = folder / ".voice.part.npz"
-        np.savez(tmp, voice=_unit(voice), model=MODEL[2])
-        tmp.replace(folder / FILE)
+        self._write(folder / FILE, voice=_unit(voice))
+        (folder / LEARNED).unlink(missing_ok=True)
         with self.lock:
-            self.prints[folder.name] = _unit(voice)
+            self.anchors[folder.name] = self.prints[folder.name] = _unit(voice)
+            self.learned.pop(folder.name, None)
+            self.said.pop(folder.name, None)
         return folder.name
 
     def forget(self, name: str) -> bool:
         folder = people._folder(name)
         had = (folder / FILE).exists()
-        (folder / FILE).unlink(missing_ok=True)
-        with self.lock:
-            self.prints.pop(folder.name, None)
+        with self.lock:                 # (all of it, and nothing he learns meanwhile can bring it back)
+            for f in (FILE, LEARNED):
+                (folder / f).unlink(missing_ok=True)
+            for have in (self.anchors, self.learned, self.said, self.prints):
+                have.pop(folder.name, None)
         return had
 
+    # ── comparing ──
     def match(self, voice: np.ndarray) -> Guess:
         with self.lock:
             scores = sorted(((float(p @ voice), n) for n, p in self.prints.items()), reverse=True)
@@ -174,12 +239,77 @@ class Voices:
             return NO_GUESS
         score, name = scores[0]
         clear = len(scores) == 1 or score - scores[1][0] >= MARGIN
-        return Guess(name, score, score >= SURE and clear)
+        return Guess(name, score, score >= SURE and clear, clear)
 
     def like(self, name: str, voice: np.ndarray) -> float | None:
+        """How alike this is to what they recorded."""
         with self.lock:
-            mine = next((p for n, p in self.prints.items() if n.lower() == name.lower()), None)
+            mine = next((p for n, p in self.anchors.items() if n.lower() == name.lower()), None)
         return None if mine is None else float(mine @ voice)
+
+    def is_theirs(self, name: str, voice: np.ndarray) -> bool:
+        """Surely their voice, by what they recorded alone, and clearly nobody else's by anything he has."""
+        with self.lock:
+            if name not in self.anchors:
+                return False
+            mine = float(self.anchors[name] @ voice)
+            rest = max((float(v @ voice) for have in (self.anchors, self.prints) for n, v in have.items() if n != name),
+                       default=-1.0)
+        return mine >= LEARN_SURE and mine - rest >= MARGIN
+
+    # ── getting better (who.py) ──
+    def learn(self, name: str, voice: np.ndarray, now: float) -> bool:
+        """One more example of how they sound, if it isn't too soon after the last or the same as one he has."""
+        with self.lock:
+            since = self.learned.setdefault(name, []) if name in self.anchors else None
+            if since is None or (since and now - max(t for _, t in since) < LEARN_EVERY) or \
+                    any(float(v @ voice) >= LEARN_SAME for v, _ in [(self.anchors[name], 0), *since]):
+                return False
+            self._add(name, voice, now)
+            self._save_learned(name)
+        return True
+
+    def _add(self, name: str, voice: np.ndarray, now: float) -> None:
+        since = self.learned.setdefault(name, [])
+        since.append((voice, now))
+        if len(since) > LEARN_KEEP:     # full: of the two most alike, the older goes, so the rest stay varied
+            all_ = np.array([v for v, _ in since])
+            alike = np.triu(all_ @ all_.T, 1) - np.tril(np.full((len(since),) * 2, 9.0))
+            pair = np.unravel_index(np.argmax(alike), alike.shape)
+            del since[min(pair, key=lambda i: since[i][1])]
+        self.prints[name] = self._profile(name)
+
+    def vouch(self, name: str, voice: np.ndarray, now: float) -> bool:
+        """Someone who sounds like this said "I'm <name>". Once proves nothing (a joke, a misheard name); VOUCH_TIMES
+        on different occasions, sounding like one person and not unlike what <name> recorded, he learns from."""
+        with self.lock:
+            if name not in self.anchors or float(self.anchors[name] @ voice) < MAYBE:
+                return False
+            said = self.said.setdefault(name, [])
+            if said and now - said[-1][1] < LEARN_EVERY:
+                return False
+            said.append((voice, now))
+            del said[:-LEARN_KEEP]
+            alike = [(v, t) for v, t in said if float(v @ voice) >= SURE]
+            learned = len(alike) >= VOUCH_TIMES
+            if learned:
+                for v, t in alike:
+                    self._add(name, v, t)
+                self.said[name] = []
+            self._save_learned(name)
+        return learned
+
+    def doubt(self, name: str, voice: np.ndarray) -> int:
+        """Someone who sounds like this said they are not <name>: drop the examples that sound just like it. What
+        <name> recorded stays."""
+        with self.lock:
+            since = self.learned.get(name, [])
+            keep = [(v, t) for v, t in since if float(v @ voice) < DOUBT]
+            if len(keep) < len(since):
+                self.learned[name] = keep
+                self.prints[name] = self._profile(name)
+                self._save_learned(name)
+        return len(since) - len(keep)
 
 
 class Recognizer:
@@ -233,6 +363,8 @@ class Recognizer:
         voice, guess = None, NO_GUESS
         if seconds >= MIN_SECONDS and len(audio) >= _WINDOW:
             voice = self.model(audio)
+            if final and len(audio) > 1.5 * MAX_SECONDS * SAMPLE_RATE:   # a long one: its end as well
+                voice = _unit(voice + self.model(audio[-int(MAX_SECONDS * SAMPLE_RATE):]))
             guess = self.voices.match(voice)
         turn = Turn(started_at, ended_at, seconds, voice, guess, final)
         with self._done:
@@ -267,29 +399,10 @@ class Recognizer:
             return None
         return last.guess.name
 
-    def who(self, turn: Turn | None, in_view: list[str]) -> str | None:
-        """Whose turn it was: a sure voice, or a likely one whose face the camera sees too."""
-        if turn is None or turn.guess.name is None:
-            return None
-        g = turn.guess
-        return g.name if g.sure or (g.score >= MAYBE and g.name in in_view) else None
-
-    def note(self, turn: Turn | None, in_view: list[str]) -> str:
-        """For the model, with a question: whose voice it was."""
-        if turn is None or turn.print is None or turn.guess.name is None:
-            return ""
-        name = self.who(turn, in_view)
-        if name:
-            if people.recognizer.hides(name):
-                return ""
-            return f"(The voice asking sounds like {people.describe(name)}. It may be wrong.)"
-        if turn.guess.score < NOBODY:
-            return "(The voice asking doesn't sound like anyone whose voice you know: maybe not the person in view.)"
-        return "(You can't tell whose voice is asking.)"
-
     def status(self) -> dict:
         last = self._last()
-        return {"on": self.enabled and self.ready, "knows": list(self.voices.prints), "speaking": self.speaking(),
+        return {"on": self.enabled and self.ready, "knows": list(self.voices.prints),
+                "learned": {n: len(v) for n, v in self.voices.learned.items()}, "speaking": self.speaking(),
                 "last": None if last is None or last.guess.name is None else {
                     "like": last.guess.name, "score": round(last.guess.score, 2), "sure": last.guess.sure,
                     "seconds": round(last.seconds, 1), "ago": round(time.time() - last.ended_at, 1)}}
@@ -336,7 +449,7 @@ class Lesson:
 
     @staticmethod
     def _middle(kept) -> np.ndarray:
-        return _unit(sum(v * min(s, MAX_SECONDS) for v, s in kept))
+        return _unit(sum(v * min(s, 2 * MAX_SECONDS) for v, s in kept))
 
     def _core(self) -> list[tuple[np.ndarray, float]]:
         """What he has, without what turned out not to fit: with more of the voice, he hears better who isn't it."""
@@ -407,7 +520,8 @@ def _cli(argv: list[str]) -> None:
     voices = Voices()
     voices.load()
     if argv[:1] == ["list"]:
-        print("\n".join(f"  {people.describe(n)}" for n in voices.prints) or "  no voices yet")
+        print("\n".join(f"  {people.describe(n)} ({len(voices.learned.get(n, []))} examples learned since)"
+                        for n in voices.prints) or "  no voices yet")
     elif argv[:1] == ["forget"] and len(argv) == 2:
         print("deleted (restart the brain if it's running)" if voices.forget(argv[1]) else f"no voice for {argv[1]}")
     else:
