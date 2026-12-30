@@ -1693,7 +1693,7 @@ const FaceKit = (() => {
       const hidden = mine.filter(n => n.private).length;
       return { name: p.name, kind: p.kind, text: [
         p.name + (p.relation ? " (" + p.relation + ")" : "") + (p.kind === "guest" ? ", guest" : ""),
-        p.first_met ? "met " + day(p.first_met) : "not met yet",
+        p.kind === "owner" ? "built Rocky" : p.first_met ? "met " + day(p.first_met) : "not met yet",
         p.last_talked ? "last talked " + day(p.last_talked) : "",
         likes.length ? "likes: " + likes.join("; ") : "",
         follow.length ? "follow up: " + follow.join("; ") : "",
