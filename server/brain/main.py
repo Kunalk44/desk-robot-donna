@@ -45,8 +45,8 @@ import time
 
 import websockets
 
-from . import bodies, computer, config, decisions, drawing, faces, mouth, music, neck, people, personality, pictionary, \
-    settings, updates, weather
+from . import bodies, computer, config, days, decisions, drawing, faces, mouth, music, neck, people, personality, \
+    pictionary, settings, updates, weather
 from . import focus as focus_mode
 from . import memory
 from . import voices, who
@@ -890,6 +890,7 @@ ABILITIES = {
     "watch_for": _sync(watch_ability),
     "remember_face": _sync(remember_face_ability),
     "weather": lambda args: (weather.look_up(args), None),
+    "count_days": lambda args: (days.count(args), None),
     "memory": memory.ability,   # remember / forget / what do you know about me (memory.py)
     # the computer abilities (computer.py) are plain functions: no event loop, nothing sent to the robot
     **{name: (lambda fn: lambda args: (fn(args), None))(fn) for name, fn in computer.ACTIONS.items()},
@@ -1600,7 +1601,11 @@ async def memory_loop() -> None:
     while True:
         await asyncio.sleep(20)
         if memory.notebook.due() and not thinking:
-            kept = await loop.run_in_executor(None, memory.notebook.summarize, _ask_for_summary)
+            try:
+                kept = await loop.run_in_executor(None, memory.notebook.summarize, _ask_for_summary)
+            except Exception as e:   # that conversation's summary is lost; the loop goes on. No one's words in the log.
+                print(f"(memory: summary failed: {type(e).__name__}; carrying on)")
+                continue
             if kept["summary"] or kept["notes"]:
                 print(f"(memory: kept a summary{' and ' + str(len(kept['notes'])) + ' notes' if kept['notes'] else ''})")
 
@@ -1810,7 +1815,8 @@ async def converse(question: str, ended_at: float | None = None, heard_at: float
         print(f"  (who: {speaker.name or 'not sure'}, {speaker.confidence:.0%}"
               f"{f', maybe {speaker.maybe}' if speaker.maybe else ''}; {speaker.how or 'nothing to go by'})")
         who.asker.learn(turn, speaker)
-    memory.context.speaker = sure_speaker(spoken_at)   # whose memories he may use in this reply
+    asked_by = sure_speaker(spoken_at)      # a name only when he's sure, else None (typed: always None)
+    memory.context.speaker = asked_by       # whose memories he may use in this reply
     memory.context.in_view = [n for n in people.recognizer.here() if not people.recognizer.hides(n)]
     notes = " ".join(n for n in (faces_note, voice_note, personality.language_note(question), notes) if n)
     if notes:
@@ -1836,7 +1842,7 @@ async def converse(question: str, ended_at: float | None = None, heard_at: float
         return False
     if reply.text:
         eyes.last_said = reply.text
-        memory.notebook.heard(speaker, question, reply.text)   # in RAM until the conversation is summarized
+        memory.notebook.heard(asked_by, question, reply.text)   # in RAM until the conversation is summarized
         if config.DEBUG_TTS_CHECK and reply.pcm:
             loop.run_in_executor(None, check_tts, reply.text, b"".join(reply.pcm))
     awake_until = max(awake_until, time.time() + config.AWAKE_SECONDS)   # a drawing may keep him up longer
@@ -2510,10 +2516,10 @@ async def main() -> None:
     main_loop = loop
     if memory.ENABLED:
         memory.store.load()
-        print(f"long memory: {len(memory.store.notes)} notes, {len(memory.store.summaries)} summaries")
+        print(f"long memory ({memory.MODE}): {len(memory.store.notes)} notes, {len(memory.store.summaries)} summaries")
     brain = RobotBrain(
         ABILITIES, quick=computer.QUICK | music.QUICK,
-        extra_tools=lambda: [weather.tool()] + music.tools() + music.beside(computer.tools(computer.controller)) + (
+        extra_tools=lambda: [weather.tool(), days.TOOL] + music.tools() + music.beside(computer.tools(computer.controller)) + (
             [focus_mode.TOOL, watch_mode.TOOL] if decisions.available() else []) + (
             [people.TOOL] if people.recognizer.enabled else []) + (   # both need the Decisions API
             [memory.TOOL] if memory.ENABLED else []),
@@ -2576,7 +2582,7 @@ async def main() -> None:
         rate_task = asyncio.create_task(camera_rate_loop())
         mic_task = asyncio.create_task(mic_watch())
         hello_task = asyncio.create_task(first_hello_loop()) if first_hello.name else None
-        memory_task = asyncio.create_task(memory_loop()) if memory.ENABLED else None
+        memory_task = asyncio.create_task(memory_loop()) if memory.SUMMARIES else None   # not with MEMORY=asked
         if config.LISTEN_ON_START:
             await start_listening()
         try:

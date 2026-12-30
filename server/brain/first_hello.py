@@ -222,10 +222,9 @@ are here, or when the moment is warm."""
     def _memory_line(name: str, human: str) -> str:
         from . import memory
         if memory.ENABLED:
-            return (f"- Honest about memory: you know {name}'s face, and now you remember things from one day to the "
-                    f"next: short notes and summaries of your talks, kept on {human}'s computer, not recordings. If "
-                    f"asked, say so plainly: you remember, and {name} can say \"forget that\" or ask \"what do you "
-                    "know about me?\" any time. Never claim or invent a memory you don't have.")
+            return (f"- Honest about memory: you know {name}'s face. {memory.kept_line()} If asked, say so plainly, "
+                    f"and that {name} can say \"forget that\" or ask \"what do you know about me?\" any time. Never "
+                    "claim or invent a memory you don't have.")
         return (f"- Honest about memory: you know {name}'s face, and you remember the conversation you are in, but you "
                 "do not keep memories from one day to the next yet. Never claim or invent a memory. If asked, say so "
                 f"plainly and cheerfully: long memory is a part {human} has not built yet.")
