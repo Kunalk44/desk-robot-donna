@@ -239,6 +239,14 @@ CALLED_S = 12.0
 # A TV or music with singing is speech that never pauses: he also looks for "hey Rocky" in the middle of it, about
 # twice a second, on this computer (ears.py). False = only once the sound pauses, or after 15 s of it.
 NAME_IN_NOISE = True
+# Stopping when someone talks over him (interrupt.py; needs firmware 0.4.7): "off", "measure" (he talks on, and
+# `python -m brain.interrupt` shows how well his own voice could be taken out of what he hears) or "on".
+INTERRUPT = os.environ.get("INTERRUPT", "off").strip().lower()
+INTERRUPT_S = 0.35            # talk over him this long stops him
+INTERRUPT_OVER_SELF = 2.5     # it has to be this many times as loud as what's usually left of his own voice,
+INTERRUPT_OVER_ROOM = 2.2     # ...as the TV or music was before he began,
+INTERRUPT_MIN = 0.012         # ...and at least this loud (the ears' levels, as in the log)
+MIC_GAIN = 6.0                # the firmware's (config.h): what it sends while he talks comes without it
 DEBUG_SAVE_UTTERANCE = ""  # set to "debug/last_utterance.wav" to keep the last thing heard, for mic tuning
 AWAKE_SECONDS = 60.0     # after "hey Rocky" he stays awake; each thing you say
                          # resets this clock, and when it runs out he dozes off

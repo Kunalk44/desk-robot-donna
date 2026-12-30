@@ -32,6 +32,12 @@ frames start with one type byte: `0x01` = mic audio, `0x02` = camera JPEG,
 Binary `0x01` frames: microphone audio, 16 kHz mono signed 16-bit PCM,
 little-endian, 30 ms (480 samples) per frame.
 
+Binary `0x04` frames (firmware 0.4.7, only after `"talking": true`): the
+microphone while the robot is talking. Four bytes, little-endian: how many
+samples of the current line had been handed to the amp when the first 30 ms
+were captured; then 90 ms of audio as above, but without `MIC_GAIN`, because
+the robot's own voice would clip with it.
+
 Binary `0x02` frames: one camera JPEG per frame, at the size and `fps` of the
 last `stream` message (the server asks for VGA, 640×480, at 10 fps; the
 firmware's own default is QVGA, 320×240), sent continuously while streaming
@@ -53,7 +59,7 @@ Binary `0x03` frames: one sharp still (JPEG), the answer to a `snapshot` request
 {"type": "mouth", "level": 0.08}  // voice playing on the computer: its loudness (RMS, 0-1) ~25x/s moves the mouth; -1 = done
 {"type": "asleep", "on": true}    // sleep face for ~5 s, then the clock screen; false = wake up (the face). Asleep = no idle glances.
 {"type": "glance", "on": false}   // allow/forbid the firmware's idle head glances; the server sends off on connect and leaves them off
-{"type": "mic", "on": true}       // stream the microphone to the server
+{"type": "mic", "on": true, "talking": false}   // stream the microphone to the server; talking: also while the robot talks (0x04 frames)
 {"type": "stream", "on": true, "fps": 10, "size": "vga"}   // start/stop the camera stream, set rate and size (qvga | vga)
 {"type": "snapshot", "size": "xga"}   // one sharp still back as a 0x03 frame: vga svga xga sxga uxga
 {"type": "settings", "tz": "EST5EDT,M3.2.0,M11.1.0", "h24": false, "dmy": false, "wday": true,
@@ -90,7 +96,9 @@ PSRAM. If the robot connects again while its old connection is still open
 (a reboot or replug), the new connection replaces the old one when it comes
 from the same address or the old one has sent nothing for 8 s; otherwise
 it is refused (1013). The server
-waits for `speak_done` before it un-mutes the microphone.
+waits for `speak_done` before it un-mutes the microphone. To stop the robot
+mid-line the server sends `speak_begin` and `speak_end` with nothing between
+them: a new line drops what was left of the old one.
 
 Firmware side: `firmware/src/link.cpp` maps each server message onto the
 same text commands the USB console uses (`emo`, `pan`, `tilt`), so both

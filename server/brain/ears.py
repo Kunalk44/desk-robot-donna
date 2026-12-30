@@ -501,6 +501,11 @@ class Ears:
         self.level = float(np.sqrt(np.mean(block * block)))
         self._blocks.put(block)
 
+    def push_words(self, sound: np.ndarray) -> None:
+        """What someone said over him (interrupt.py), ahead of what the microphone brings next."""
+        if len(sound) and self.source == "robot":
+            self._blocks.put(self._highpass.process(sound.astype(np.float32)))
+
     def start(self) -> str:
         """Start the worker and try to open the Mac mic. A missing Mac mic
         (interface unplugged, wrong MIC_DEVICE) must not stop the robot's own

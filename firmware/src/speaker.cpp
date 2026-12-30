@@ -66,6 +66,7 @@ void Speaker::beginSpeech(size_t expectedBytes) {
   expectedBytes_ = expectedBytes;
   underruns_ = 0;
   prebuffered_ = 0;
+  played_ = 0;
   speechStartMs_ = millis();
   speaking_ = true;
   portEXIT_CRITICAL(&lock_);
@@ -164,5 +165,6 @@ void Speaker::task() {
     if (n > 0) level_ = 0.6f * level_ + 0.4f * sqrtf(sumSq / n);
     size_t written = 0;
     i2s_write(I2S_PORT, stereo, n * 2 * sizeof(int16_t), &written, portMAX_DELAY);
+    played_ = played_ + n;
   }
 }

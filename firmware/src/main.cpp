@@ -62,6 +62,7 @@ Speaker speaker;
 Mic mic;
 Camera camera;
 uint32_t nextTempMs = 0;
+bool micWhileTalking = false;            // send the microphone while he talks too, so the brain can hear you interrupt
 volatile bool speakDonePending = false;  // set by the speaker task, sent from loop()
 uint32_t slowestLoopMs = 0;              // longest pass of loop() during the last reply (reported with it)
 // While he talks the camera stream is thinned to this (8 fps), so sending pictures doesn't crowd out his voice
@@ -166,7 +167,7 @@ void printHelp() {
   Serial.println(F("  volume <0-1> speaker volume"));
   Serial.println(F("  beep         play a test tone through the speaker"));
   Serial.println(F("  oled off|on | oled <cmd> [arg]  screen power, or a raw SSD1309 command in hex (whine hunting)"));
-  Serial.println(F("  mic on|off   stream the microphone to the brain"));
+  Serial.println(F("  mic on|always|off  stream the microphone to the brain (always: also while he talks)"));
   Serial.println(F("  miclevel     print mic level for 3 s (talk to it)"));
   Serial.println(F("  stream on|off [fps] [qvga|vga]  stream camera JPEGs to the brain"));
   Serial.println(F("  snap         grab one frame and report its size"));
@@ -345,7 +346,8 @@ static void runCommand(String line) {
     speaker.endSpeech();
     Serial.println(F("beep"));
   } else if (cmd == "mic") {
-    mic.setStreaming(arg == "on");
+    mic.setStreaming(arg == "on" || arg == "always");
+    micWhileTalking = arg == "always";
     Serial.printf("mic %s\n", mic.streaming() ? "on" : "off");
   } else if (cmd == "miclevel") {
     for (int i = 0; i < 12; ++i) {
@@ -675,6 +677,7 @@ void setup() {
 
   speaker.begin(PIN_I2S_BCLK, PIN_I2S_LRC, PIN_I2S_DIN, SPEAKER_VOLUME,
                 []() { speakDonePending = true; });
+  mic.setPlayed([]() { return speaker.speaking() ? speaker.played() : Mic::NOT_TALKING; });
   mic.begin(PIN_PDM_CLK, PIN_PDM_DATA, MIC_GAIN);
 
   pinMode(PIN_BOOT_BUTTON, INPUT_PULLUP);
@@ -892,13 +895,28 @@ void loop() {
                   static_cast<unsigned>(slowestLoopMs), static_cast<unsigned>(faceGapSpeechMs), WiFi.RSSI());
   }
   {
-    // The microphone. Not while he talks: the brain doesn't listen then (he'd hear himself), and those 33 small
-    // messages a second would only compete with his voice for the WiFi link.
+    // The microphone. While he talks, only if the brain asked for it (`mic always`), as its own kind of message:
+    // where his voice was when it was captured, then the sound, three frames at a time, because 33 small messages a
+    // second would compete with his voice for the WiFi link.
+    static const size_t TALK_FRAMES = 3;
     static uint8_t frame[Mic::FRAME_BYTES];
+    static uint8_t talk[4 + TALK_FRAMES * Mic::FRAME_BYTES];
+    static size_t talkFrames = 0;
+    uint32_t played;
     t0 = micros();
     bool talking = speaker.speaking();
-    while (mic.nextFrame(frame)) {
-      if (brainLink.connected() && !talking) brainLink.sendBinary(0x01, frame, sizeof(frame));
+    while (mic.nextFrame(frame, &played)) {
+      if (played == Mic::NOT_TALKING) {
+        talkFrames = 0;
+        if (brainLink.connected() && !talking) brainLink.sendBinary(0x01, frame, sizeof(frame));
+      } else if (micWhileTalking && brainLink.connected()) {
+        if (talkFrames == 0) memcpy(talk, &played, 4);   // little-endian, as the ESP32 is
+        memcpy(talk + 4 + talkFrames * Mic::FRAME_BYTES, frame, sizeof(frame));
+        if (++talkFrames == TALK_FRAMES) {
+          brainLink.sendBinary(0x04, talk, sizeof(talk));
+          talkFrames = 0;
+        }
+      }
     }
     loopTime(LP_MIC, t0);
   }

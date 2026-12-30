@@ -1,0 +1,141 @@
+"""Stopping when someone talks over him: his own voice, a head around it and a person, all made up. No robot."""
+
+import asyncio
+import json
+import threading
+import time
+import unittest
+from types import SimpleNamespace
+from unittest import mock
+
+import numpy as np
+
+from brain import config, interrupt, main
+
+SR = interrupt.RATE
+RNG = np.random.default_rng(3)
+
+
+def babble(seconds, seed):
+    """Noise that comes and goes like syllables, below 4 kHz."""
+    r = np.random.default_rng(seed)
+    n = int(seconds * SR)
+    spec = np.fft.rfft(r.standard_normal(n))
+    spec[int(4000 * seconds):] = 0
+    out = np.fft.irfft(spec, n) * (0.55 + 0.45 * np.sin(2 * np.pi * 4 * np.arange(n) / SR + seed))
+    return (out / np.sqrt(np.mean(out ** 2))).astype(np.float32)
+
+
+HEAD = RNG.standard_normal(900) * np.exp(-np.arange(900) / 120)
+
+
+def conversation(over_at=None, over_level=0.05, tv=0.0, his_level=0.3, gap=0):
+    """(his voice as sent, what his microphone sends), levels as the ears measure them (with MIC_GAIN)."""
+    voice = babble(8, 1) * 0.12
+    echo = np.convolve(voice, HEAD)[:len(voice)]
+    echo *= his_level / np.sqrt(np.mean(echo ** 2))
+    mic = np.concatenate([np.zeros(1700 + gap), echo])
+    if over_at is not None:
+        them = babble(2, 9) * over_level
+        a = int(over_at * SR)
+        mic[a:a + len(them)] += them
+    mic += babble(len(mic) / SR + 0.1, 5)[:len(mic)] * tv + RNG.standard_normal(len(mic)) * 0.0005
+    to16 = lambda x: (np.clip(x, -1, 1) * 32767).astype(np.int16)
+    return to16(voice), to16(mic / config.MIC_GAIN)
+
+
+def listen(voice, mic, echo=None, tv=0.0, dry=(0, 0)):
+    heard = interrupt.Listener(echo or interrupt.Echo(), lambda chunk: 0.9, tv, 0.05)
+    sent = 0
+    for i in range(0, len(mic) - 1440, 1440):
+        while sent < min(len(voice), i + 1440 + 2 * SR):        # sent ahead, as to the robot
+            heard.say(voice[sent:sent + 1600].tobytes())
+            sent += 1600
+        played = (i + 480) // 256 * 256
+        played -= min(max(0, played - dry[0]), dry[1])      # it stands still while his voice has run dry
+        if heard.hear(played, mic[i:i + 1440].tobytes()):
+            return i / SR, heard
+    return None, heard
+
+
+class ListenerTests(unittest.TestCase):
+    def test_he_does_not_stop_himself(self):
+        at, heard = listen(*conversation())
+        self.assertIsNone(at)
+        self.assertGreater(heard.report()["removed_db"], 15)
+
+    def test_someone_talking_over_him_stops_him_soon(self):
+        at, heard = listen(*conversation(over_at=4))
+        self.assertIsNotNone(at)
+        self.assertTrue(4 < at < 5, at)
+        self.assertGreater(interrupt.rms(heard.words()), 0.02)
+
+    def test_a_tv_does_not(self):
+        self.assertIsNone(listen(*conversation(tv=0.015), tv=0.015)[0])
+        self.assertIsNotNone(listen(*conversation(over_at=4, tv=0.015), tv=0.015)[0])
+
+    def test_his_voice_running_dry_for_a_moment(self):
+        voice, mic = conversation()
+        cut = 3 * SR
+        gap = np.concatenate([mic[:cut + 1700], np.zeros(4000, np.int16), mic[cut + 1700:]])
+        self.assertIsNone(listen(voice, gap, dry=(cut, 4000))[0])
+
+    def test_find_delay(self):
+        voice = babble(1, 2)
+        for d in (0, 700, 2500):
+            mic = np.concatenate([np.zeros(d), voice])[interrupt.SEARCH:interrupt.SEARCH + 8000].astype(np.float32)
+            self.assertEqual(interrupt.find_delay(mic, voice[:8000 + interrupt.SEARCH]), d)
+
+
+class Robot:
+    def __init__(self):
+        self.sent, self.audio = [], 0
+
+    async def send(self, msg):
+        if isinstance(msg, bytes):
+            self.audio += len(msg) - 1
+            return
+        msg = json.loads(msg)
+        self.sent.append(msg["type"])
+        if self.sent[-2:] == ["speak_begin", "speak_end"]:
+            main.robot_speak_done.set()
+
+
+class StoppingTests(unittest.TestCase):
+    def test_he_goes_quiet_and_their_words_reach_the_ears(self):
+        robot, got = Robot(), []
+        ears = SimpleNamespace(muted=threading.Event(), source="robot", talking=False, push_words=got.append)
+
+        async def run():
+            reply = main.SpokenReply(asyncio.get_running_loop(), main.Timeline(time.time()))
+            for _ in range(100):
+                reply.audio.put(b"\0" * 3200)            # 10 s of voice
+            reply.audio.put(None)
+            playing = asyncio.create_task(reply.play())
+            await asyncio.sleep(0.3)
+            self.assertTrue(ears.muted.is_set())
+            await reply.stop_talking(np.ones(1600, dtype=np.float32))
+            self.assertFalse(ears.muted.is_set())
+            self.assertTrue(await asyncio.wait_for(playing, 1.5))
+
+        with mock.patch.multiple(main, robot_socket=robot, ears=ears, brain=mock.Mock(), awake_until=0.0,
+                                 _called_at=0.0, _stopped_him_at=0.0), \
+                mock.patch.object(main.computer.controller, "said"), mock.patch("builtins.print"):
+            asyncio.run(run())
+            self.assertGreater(main.awake_until, time.time())
+        self.assertEqual(len(got), 1)
+        self.assertLess(robot.audio, 100 * 3200 / 2)
+
+    def test_only_asking_him_to_stop(self):
+        for text, just in (("stop", True), ("okay rocky stop", True), ("that's enough", True), ("no wait", True),
+                           ("stop the music", False), ("what about tomorrow", False)):
+            self.assertEqual(bool(main._JUST_STOP.fullmatch(main.normalize(text))), just, text)
+
+    def test_the_robot_is_asked_only_when_it_can(self):
+        for setting, fw, can in (("off", "0.4.7", False), ("measure", "0.4.7", True), ("on", "0.4.6", False)):
+            with mock.patch.object(config, "INTERRUPT", setting), mock.patch.object(main, "robot_fw", fw):
+                self.assertEqual(main.can_be_interrupted(), can)
+
+
+if __name__ == "__main__":
+    unittest.main()

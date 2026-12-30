@@ -193,7 +193,7 @@ void Link::handleMessage(const char* json) {
   } else if (!strcmp(type, "volume")) {
     cmd = String("volume ") + String(doc["level"] | 0.5f, 2);
   } else if (!strcmp(type, "mic")) {
-    cmd = String("mic ") + ((doc["on"] | false) ? "on" : "off");
+    cmd = String("mic ") + ((doc["on"] | false) ? ((doc["talking"] | false) ? "always" : "on") : "off");
   } else if (!strcmp(type, "glance")) {
     cmd = String("glance ") + ((doc["on"] | true) ? "on" : "off");
   } else if (!strcmp(type, "asleep")) {

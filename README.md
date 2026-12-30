@@ -788,6 +788,30 @@ meanwhile, theirs stays, and a restart in the middle still brings it back.
 While music plays at its normal volume he answers only talk with his name in
 it, or he'd be answering the song. A TV's own sound he can't turn down.
 
+### Talking over him
+
+He normally finishes what he's saying, because his own voice drowns you out
+at his microphone. With firmware 0.4.7 he can listen while he talks: the
+computer knows what he's saying, learns how that sounds at his microphone,
+and takes it away (`brain/interrupt.py`). Speech that is left, clearly louder
+than what usually remains of his voice and than the room was before, stops
+him after about half a second, and what you said goes in as your question.
+"Stop" or "that's enough" just makes him stop.
+
+How well this works depends on the speaker, the case and the volume, so it's
+off until you've measured yours:
+
+1. Put `INTERRUPT=measure` in `server/.env` and restart the server. He
+   doesn't stop yet.
+2. Ask him three or four things with long answers. Stay quiet for the first
+   two, talk over him in the others.
+3. Run `python -m brain.interrupt` in `server`. `left_loudest` should be well
+   under `needed_level` in the quiet ones, `mic_peak` under 1.0, and `stopped`
+   true only where you talked over him.
+4. If so, `INTERRUPT=on`. If not, a lower speaker volume helps most.
+
+It keeps numbers only, never sound.
+
 ### Change the face
 
 Pick a face pack in the dashboard's Faces tab. Four come built in: Default
