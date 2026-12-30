@@ -273,9 +273,16 @@ computer, never recordings. If asked whether you remember things, say so plainly
 {body or "- Nothing saved yet."}"""
 
     def status(self) -> dict:
+        """For the dashboard. A private note's or summary's words aren't in it, only whose it is and when: they can
+        still delete it there, and its person can ask him what he knows about them."""
+        def shown(item: dict) -> dict:
+            item = dict(item)
+            if item.get("private"):
+                item["text"] = "(private)"
+            return item
         with self.lock:
-            return {"on": ENABLED, "notes": [dict(n) for n in self.notes][-200:],
-                    "summaries": [dict(s) for s in self.summaries][-30:]}
+            return {"on": ENABLED, "notes": [shown(n) for n in self.notes][-200:],
+                    "summaries": [shown(s) for s in self.summaries][-30:]}
 
 
 def _owner() -> str:
