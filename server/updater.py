@@ -67,7 +67,8 @@ def find_git() -> str:
     if _git and os.path.exists(_git):
         return _git
     why = "git isn't installed"
-    for cand in dict.fromkeys((shutil.which("git"), *GITS)):
+    on_path = [os.path.join(d, "git") for d in os.environ.get("PATH", "").split(os.pathsep) if d]
+    for cand in dict.fromkeys((*on_path, *GITS, shutil.which("git"))):
         if not cand or not os.path.exists(cand):
             continue
         try:

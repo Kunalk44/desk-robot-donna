@@ -1,9 +1,14 @@
 """The launcher's start / stop / restart (launcher.py): two restarts at once must not start two brains. No real
 brain: the process is faked."""
 
+import shutil
+import subprocess
+import sys
+import tempfile
 import threading
 import time
 import unittest
+from pathlib import Path
 from unittest import mock
 
 import launcher
@@ -72,6 +77,57 @@ class RestartTests(unittest.TestCase):
             t.join()
         self.assertEqual(sorted(results), ["already running", "started"])
         self.assertEqual(len(FakeProc.started), 1)
+
+
+class NewFilesTests(unittest.TestCase):
+    """His files change while the launcher runs: it must know the new settings, not refuse or drop them. In a process
+    and a copy of its own, as it swaps modules."""
+
+    SCRIPT = """
+import sys
+from pathlib import Path
+from unittest import mock
+import launcher
+from brain import settings as first
+path = Path(first.__file__)
+text = path.read_text()
+mark = '        "awake_seconds":'
+def ways():
+    launcher.settings.update({"rocky": {"brand_new": True}})
+    return launcher.settings.load()["rocky"]["brand_new"]
+with mock.patch.object(launcher.subprocess, "Popen", side_effect=OSError), \\
+        mock.patch.object(launcher.Brain, "external", lambda self: False):
+    def start():
+        try:
+            launcher.brain.start()
+        except OSError:
+            pass
+    start()
+    assert launcher.settings is first                      # nothing changed: nothing reloaded
+    (path.parent / "helper_new.py").write_text("DEFAULT = False")
+    path.write_text(text.replace("from . import computer", "from . import computer, helper_new").replace(
+        mark, '        "brand_new": (helper_new.DEFAULT, "bool", None),\\n' + mark))
+    start()
+    assert ways() and launcher.config._settings is launcher.settings
+    good = launcher.settings
+    path.write_text("this is not python")
+    start()
+    assert launcher.settings is good and ways()            # a broken file: it keeps what works
+    from brain import settings as now
+    assert now is good
+    assert any("don't load" in line for _, line in launcher.brain.lines)
+print("fine")
+"""
+
+    def test_new_settings_are_known_at_the_next_start(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            here = Path(launcher.__file__).parent
+            shutil.copytree(here / "brain", Path(tmp) / "brain", ignore=shutil.ignore_patterns("__pycache__"))
+            shutil.copytree(here / "faces", Path(tmp) / "faces", ignore=shutil.ignore_patterns("custom"))
+            for name in ("launcher.py", "updater.py"):
+                shutil.copy(here / name, tmp)
+            p = subprocess.run([sys.executable, "-B", "-c", self.SCRIPT], cwd=tmp, capture_output=True, text=True)
+            self.assertEqual(p.stdout.strip().splitlines()[-1:], ["fine"], p.stderr)
 
 
 if __name__ == "__main__":

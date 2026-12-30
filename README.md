@@ -544,7 +544,12 @@ next start.
 any of them is refused. Changes to `launcher.py`, `updater.py`, `install_launcher.sh` or `requirements.txt` are done at
 the computer, and the robot's own firmware isn't updated this way. The details are in `server/updater.py`.
 
-`server/install_launcher.sh --start-brain` starts him at login. If his folder is on the Desktop or in Documents, macOS
+New dashboard settings work as soon as he has restarted, whether the update came by voice or was put in at the computer.
+Only changes to `launcher.py` or `updater.py` themselves need the launcher restarted:
+`launchctl kickstart -k gui/$(id -u)/com.desk-robot.launcher`.
+
+`server/install_launcher.sh --start-brain` starts him at login. Run again, it keeps the login item's working git, and
+the Rocky app if there is one (`~/Applications/Rocky.app`), which it never changes. If his folder is on the Desktop or in Documents, macOS
 asks to let Python into it: allow it.
 
 ### Focus mode
