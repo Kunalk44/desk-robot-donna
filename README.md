@@ -933,7 +933,10 @@ person does their own, near him, in a quiet room (TV and music off):
 - **"Hey Rocky, forget my voice"** deletes it, or "forget Sonia's voice".
 
 The name has to be one he knows (`HUMAN_NAME`, `HOUSEHOLD`, `FAMILY`, or a
-folder in `server/people/`). `python -m brain.voices list` shows whose he has.
+folder in `server/people/`). With long memory on, he learns a guest's voice or
+face only after they've said he may remember them ("Rocky, remember me");
+deleting them on the dashboard deletes both, except photos you added yourself.
+`python -m brain.voices list` shows whose he has.
 
 ### Voice and face together
 

@@ -1,6 +1,7 @@
 """Who is talking to him: voice, face, who spoke last and what they say about it, together; and what he learns from
 it. No microphone, camera or model."""
 
+import asyncio
 import contextlib
 import io
 import tempfile
@@ -11,7 +12,7 @@ from unittest import mock
 
 import numpy as np
 
-from brain import config, people, voices, who
+from brain import config, memory, people, voices, who
 from brain.voices import Turn
 
 DIM = voices.SIZE
@@ -206,6 +207,76 @@ class LearningTests(Case):
     def test_switched_off(self):
         with mock.patch.object(config, "LEARN_VOICES", False), mock.patch.object(config, "LEARN_FACES", False):
             self.assertEqual(self.learn(mix(ANN, 0.6), [mix(FACE["Ann"], 0.45)]), [])
+
+
+class GuestTests(Case):
+    """Nothing about a guest's face or voice is kept before they've said he may remember them."""
+
+    def setUp(self):
+        super().setUp()
+        self.m = memory.Memory(people.PEOPLE_DIR / "memory")
+        for target, name, value in ((memory, "store", self.m), (memory, "ENABLED", True),
+                                    (people, "roster", lambda: {"ann": ROSTER["ann"]})):      # Bennett: a guest
+            p = mock.patch.object(target, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def learned(self):
+        s = self.say(BEN, faces=[FACE["Bennett"]], later=1000)
+        self.assertEqual(s.name, "Bennett")
+        near = mix(FACE["Bennett"], 0.7)
+        self.p.learn_face("Bennett", near, self.now)
+        return self.asker.learn(self.turn, s, self.now), self.p.gallery.kinds.count("learned")
+
+    def test_only_after_a_yes(self):
+        self.assertEqual(self.learned(), ([], 0))
+        self.m.meet("Bennett", agreed=False)
+        self.assertEqual(self.learned(), ([], 0))
+        self.m.meet("Bennett", agreed=True)
+        self.assertEqual(self.learned()[1], 1)
+
+    def test_without_long_memory_as_before(self):
+        with mock.patch.object(memory, "ENABLED", False):
+            self.assertEqual(self.learned()[1], 1)
+
+    def test_no_photos_by_himself(self):
+        img, row = np.full((240, 320, 3), 128, np.uint8), np.array([10, 10, 200, 200] + [0] * 11, np.float32)
+        self.p._learned.clear()
+        near = mix(FACE["Bennett"], 0.65)
+        self.assertFalse(self.p._learn(img, row, "Bennett", 0.65, near, self.now))
+        self.m.meet("Bennett", agreed=True)
+        self.assertTrue(self.p._learn(img, row, "Bennett", 0.65, near, self.now))
+
+    def test_a_guest_with_a_yes_can_be_named(self):
+        self.assertIsNone(voices.name_in("i'm charlotte"))
+        self.m.meet("Charlotte", agreed=True)
+        self.assertEqual(voices.name_in("i'm charlotte"), "Charlotte")
+
+    def test_the_abilities_ask_first(self):
+        from brain import main
+        said, saved = [], mock.Mock(return_value=(1, 1))
+
+        async def say(key, name="", face=""):
+            said.append(key)
+        self.p.enabled = True
+        with mock.patch.object(main, "voice_say", say), mock.patch.object(self.p, "remember", saved):
+            asyncio.run(main.voice_learn("Bennett", self.turn if hasattr(self, "turn") else None))
+            out = asyncio.run(main.remember_face_ability({"name": "Bennett"}))
+        self.assertEqual(said, ["guest"])
+        self.assertIn("Nothing saved", out[0])
+        saved.assert_not_called()
+
+    def test_forgetting_a_face_goes_from_memory_too(self):
+        folder = people._folder("Bennett")
+        folder.mkdir(exist_ok=True)
+        (folder / "rocky-1.jpg").write_bytes(b"x")
+        (folder / "relation.txt").write_text("friend")
+        (people.PEOPLE_DIR / people.CACHE).write_bytes(b"x")
+        self.p.gallery.learn("Bennett", FACE["Bennett"])
+        with mock.patch.object(people, "Faces", lambda rec=None: mock.Mock()):
+            self.assertEqual(self.p.forget_face("Bennett"), 2)
+        self.assertNotIn("Bennett", self.p.gallery.names)
+        self.assertEqual([f.name for f in folder.iterdir()], ["voice.npz"])
 
 
 if __name__ == "__main__":

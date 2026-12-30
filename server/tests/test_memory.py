@@ -410,10 +410,11 @@ class MainProfiles(Base):
             folder.mkdir(parents=True)
             (folder / people.LEARNED).write_bytes(b"x")
             (folder / "photo.jpg").write_bytes(b"x")
+            (folder / "rocky-1.jpg").write_bytes(b"x")
+            (folder / "auto-1.jpg").write_bytes(b"x")
             out = main.delete_person("Priya")
             self.assertEqual((out["voice"], out["face_learned"]), (True, True))
-            self.assertFalse((folder / people.LEARNED).exists())
-            self.assertTrue((folder / "photo.jpg").exists())          # photos put there by hand stay
+            self.assertEqual([f.name for f in folder.iterdir()], ["photo.jpg"])   # photos put there by hand stay
             forget_voice.assert_called_once_with("Priya")
             main.delete_person("Sonia")                                # someone in the settings: memories only
             forget_voice.assert_called_once()

@@ -293,6 +293,12 @@ class Memory:
         """Has a profile: he may keep things about them, and learn their face and voice."""
         return bool(name) and (name or "").lower() in self.profiles
 
+    def may_keep(self, name: str | None) -> bool:
+        """May he learn this person's face or voice? Those in the settings, and guests who said he may remember them
+        (`meet`). With long memory off there are no profiles, and nobody to ask: as it was before."""
+        from . import people
+        return bool(name) and (not ENABLED or self.known(name) or (name or "").lower() in people.roster())
+
     def talked(self, name: str, now: float | None = None) -> None:
         """He's sure `name` was talking to him just now."""
         now = now or time.time()

@@ -208,6 +208,7 @@ VOICE_LINES = {
     "none": "I not have {name}'s voice. Nothing to forget.",
     "whose": "Question: whose voice? Say: forget, then the name, then voice.",
     "unknown": "I not know this name. Name goes in my crew list first.",
+    "guest": "I not keep guest voice before guest say yes. {name}, first say: Rocky, remember me.",
     "off": "Can not learn voices now. Look at the log.",
 }
 

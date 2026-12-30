@@ -831,6 +831,9 @@ async def remember_face_ability(args: dict) -> tuple:
         return ("Say whose face it is: name.", None)
     if not people.recognizer.enabled:
         return ("Face recognition is switched off (FACE_RECOGNITION in server/.env), so you can't learn faces.", None)
+    if not memory.store.may_keep(name):
+        return (f"Nothing saved: {name} is new, and hasn't said you may remember them. Ask them once, short. Only if they "
+                "clearly say yes: `memory` with action meet, then this again.", None)
     frames: list[bytes] = []
     for _ in range(4):   # a few frames over two seconds: a little head movement makes better photos
         await asyncio.sleep(0.5)
@@ -1606,8 +1609,8 @@ def first_meetings() -> dict[str, tuple[float, str]]:
 
 
 def delete_person(name: str) -> dict:
-    """The dashboard's delete on a person: their profile and memories. A guest's voice numbers and the face numbers
-    learned with it go too, so nothing about them is left but photos someone put in server/people/ by hand. People in
+    """The dashboard's delete on a person: their profile and memories. A guest's voice numbers, the pictures he
+    took of them and what he learned of their face go too, so nothing about them is left but photos someone put in server/people/ by hand. People in
     the settings keep their face and voice; they get an empty profile again at the next start."""
     p, notes, summaries = memory.store.delete_person(name)
     if p is None and not notes and not summaries:
@@ -1616,9 +1619,7 @@ def delete_person(name: str) -> dict:
     if p is not None and p.get("kind") == "guest":
         out["voice"] = voices.recognizer.voices.forget(name)
         who.asker.forget(name)
-        learned = people._folder(name) / people.LEARNED
-        out["face_learned"] = learned.exists()
-        learned.unlink(missing_ok=True)
+        out["face_learned"] = people.recognizer.forget_face(name) > 0
     print(f"(memory: deleted {name}'s profile: {out})")
     return out
 
@@ -1703,6 +1704,9 @@ async def voice_talk(norm: str, called: bool, started_at: float) -> bool:
 async def voice_learn(name: str, turn: voices.Turn) -> None:
     """Start listening to them, unless it's plainly someone else's voice."""
     global awake_until
+    if not memory.store.may_keep(name):
+        await voice_say("guest", name, "curious")
+        return
     r = voices.recognizer
     like = r.voices.like(name, turn.print)
     if like is not None and like < voices.MAYBE:
