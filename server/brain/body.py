@@ -42,6 +42,7 @@ import time
 from collections.abc import Awaitable, Callable
 
 from . import config
+from .tracker import say
 
 # Offsets in head degrees (pan + = Rocky's right, tilt + = up) and how long to hold each before the next. A move
 # of 8 degrees takes the neck about 0.25 s (firmware speed and acceleration limits). Each ends at (0, 0).
@@ -98,6 +99,7 @@ class Body:
         self.send = send                     # main.send_to_robot
         self.tracker = tracker               # resting pose + the motion copy (None: rest is straight ahead)
         self.allowed: Callable[[], bool] = lambda: True   # main.py: awake, robot connected, not tracking
+        self.why: Callable[[], str] = lambda: ""            # main.py: why allowed() says no, for the log
         self.hot: Callable[[], bool] = lambda: False        # main.py: his chip is hot
         self.listening: Callable[[], bool] = lambda: False  # main.py: someone is talking
         self.talking = False
@@ -105,10 +107,14 @@ class Body:
         self._track = None                   # what he's saying, and how far he is (main.SpeechTrack)
         self._phrases = 0                    # catchphrases in it that are over
         self._felt = False                   # the emotion's gesture has been played
+        self._began = 0.0                    # when he started this answer
+        self.count = {"made": 0, "partly": 0, "skipped": 0, "nods": 0}   # its gestures, and the moves in them
+        self._still = ""                     # why he's keeping still, as last logged
         self._task: asyncio.Task | None = None
         self._holds = 0
         self._sent: tuple[float, float] | None = None   # the last pose we sent (None: the head is at rest)
         self._moved_at = 0.0
+        self._made = 0                       # moves sent of the gesture he's making
         self._looked = False                 # a look turned the head this turn: keep still until he's done talking
 
     # ── what main.py calls ──────────────────────────────────────────────────
@@ -125,6 +131,8 @@ class Body:
         until quiet()."""
         self.talking, self._emotion = True, emotion
         self._track, self._phrases, self._felt = track, 0, False
+        self._began, self._still = time.time(), ""
+        self.count = dict.fromkeys(self.count, 0)       # (a new one: the last answer's is still being summed up)
         self._start(self._perform())
 
     def feel(self, emotion: str) -> None:
@@ -135,6 +143,11 @@ class Body:
 
     def quiet(self) -> None:
         """Done talking (or the reply was dropped): back to rest."""
+        if self.talking:
+            self._cancel()
+            asyncio.get_running_loop().call_soon(       # (once the gesture that was cut short has been counted)
+                self._sum_up, self.count, time.time() - self._began,
+                len(self._track.phrases) if self._track is not None else 0, self._phrases)
         self.talking = False
         self._looked = False
         self._track = None
@@ -254,20 +267,48 @@ class Body:
         far, accel = max((abs(rp + dpan - pan), config.TRACK_PAN_ACCEL), (abs(rt + dtilt - tilt), config.TRACK_TILT_ACCEL))
         return 2 * math.sqrt(far / accel) + 0.12
 
-    async def _play(self, moves: Moves, patience: float) -> bool:
+    @staticmethod
+    def _sum_up(count: dict, seconds: float, phrases: int, reached: int) -> None:
+        say(f"head: answer of {seconds:.1f} s: {count['nods']} moves; gestures: {count['made']} made, {count['partly']} "
+            f"partly, {count['skipped']} skipped; {phrases} catchphrases"
+            + (f", {phrases - reached} not reached" if phrases > reached else ""))
+
+    def _why_still(self) -> str:
+        return ("body language is switched off" if not config.BODY_LANGUAGE else "looking for someone, or at something"
+                if self._holds or self._looked else "" if self.allowed() else self.why() or "not allowed now")
+
+    async def _play(self, moves: Moves, patience: float, name: str) -> None:
+        """_moves(), with a line in the log: what he did, or why not."""
+        n, at = len(moves), time.time() - self._began
+        why, self._made = "he stopped talking", 0
+        try:
+            _, why = await self._moves(moves, patience)
+        finally:                                     # (cancelled: the answer ended, or a look began)
+            how = "made" if not why else "partly" if self._made else "skipped"
+            self.count[how] += 1
+            self.count["nods"] += self._made
+            say(f"head: {name} at {at:.1f} s: {how}, {self._made} of {n} moves" + (f" ({why})" if why else ""))
+
+    async def _moves(self, moves: Moves, patience: float) -> tuple[int, str]:
         """These moves one after the other, each only when it will be over before he pauses. patience: give up if the
-        first can't start within this many seconds. False if they were given up on."""
-        began = time.time()
+        first can't start within this many seconds. How many were sent, and why not all ("" = all)."""
+        began, why = time.time(), ""
+        self._made = 0
         for i, (dpan, dtilt, wait) in enumerate(moves):
             dpan, dtilt = (max(-MOST_DEG, min(MOST_DEG, d)) for d in (dpan, dtilt))
             while not self._sounding(self._travel(dpan, dtilt)):
                 if i == 0 and time.time() - began > patience:
-                    return False
+                    return 0, "it would have run into a pause"
                 await asyncio.sleep(TICK)
+            before = self._moved_at
             if not await self._go(dpan, dtilt):
-                return False
+                return self._made, self._why_still()
+            if self._moved_at == before:
+                why = "the head was turning after someone"      # (tracker.lean)
+            else:
+                self._made += 1
             await asyncio.sleep(wait)
-        return True
+        return self._made, why
 
     async def _perform(self) -> None:
         def pause() -> float:
@@ -277,14 +318,21 @@ class Body:
         while self.talking:
             await asyncio.sleep(TICK)
             if self._looked or not self._ok():
+                if (why := self._why_still()) != self._still:
+                    self._still = why
+                    say(f"head: keeping still while he talks: {why}")
                 continue
+            self._still = ""
             phrase = self._track.next_phrase(self._phrases) if self._track is not None else None
             if phrase is not None and phrase[0] <= LEAD_S:
                 self._phrases += 1
                 if phrase[0] > -LATE_S:
                     self._felt = True                    # (it says it better than the emotion's own gesture)
-                    await self._play(phrase_moves(*phrase[1:]), LATE_S)
+                    await self._play(phrase_moves(*phrase[1:]), LATE_S, f"\"{phrase[1]}\" x{phrase[2]}")
                     small_at = pause()
+                else:
+                    self.count["skipped"] += 1
+                    say(f"head: \"{phrase[1]}\" x{phrase[2]} skipped: {-phrase[0]:.1f} s too late")
                 continue
             if phrase is not None and phrase[0] < KEEP_FOR_S:
                 continue
@@ -293,7 +341,7 @@ class Body:
                 if moves is None or self._sounding(self._travel(*moves[0][:2])):
                     self._felt = True
                     if moves is not None:
-                        await self._play(moves, 0.0)
+                        await self._play(moves, 0.0, self._emotion)
                         small_at = pause()
                 continue
             if self._sent is not None and self._sounding(self._travel(0.0, 0.0)):
@@ -302,5 +350,5 @@ class Body:
             style = STYLE.get(self._emotion, (1.0, 1.0))
             if style is None or self.hot() or time.time() < small_at:
                 continue
-            await self._play([(p * style[0], t * style[0], w) for p, t, w in random.choice(SMALL)], LATE_S)
+            await self._play([(p * style[0], t * style[0], w) for p, t, w in random.choice(SMALL)], LATE_S, "small move")
             small_at = pause()

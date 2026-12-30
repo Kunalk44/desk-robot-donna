@@ -1124,11 +1124,14 @@ class SpeechTrack:
         self.levels: list[float] = []          # loudness (RMS) of each STEP voiced, for the dashboard's hearing strip
         self._part = b""                       # voiced audio short of a whole STEP
         self.phrases: list[tuple[int, float, str, int]] = []   # his catchphrases: line, how far into it, which, times
+        self.joins: list[int] = []             # where one catchphrase follows another ("Amaze! Amaze!"): the byte
 
     # the voice thread
     def begin(self, text: str) -> None:
-        phrases = catchphrases.find(text)
+        phrases, joined = catchphrases.find(text), self.follows_on(text)
         with self.lock:
+            if joined:
+                self.joins.append(self.made)
             self.phrases += [(len(self.lines), *p) for p in phrases]
             self.lines.append([text, self.made, None])
 
@@ -1200,6 +1203,24 @@ class SpeechTrack:
     GAP_STEPS = 8          # ... and this many in a row (0.3 s) is a pause: he may be listening (INTERRUPT_PAUSE_S)
     LETTERS_PER_S = 12.0   # about how fast he talks, for a line that isn't voiced to its end yet
 
+    def follows_on(self, text: str) -> bool:
+        """The same catchphrase again, as a sentence of its own: said in one go, so no pause to listen in."""
+        with self.lock:
+            last = self.lines[-1][0] if self.lines else ""
+        return (kind := catchphrases.alone(text)) is not None and kind == catchphrases.alone(last)
+
+    def _quiet(self) -> list[bool]:
+        """For each STEP voiced: is it quiet? (Not counting the gap between two catchphrases.) Needs the lock."""
+        quiet = [x < self.QUIET for x in self.levels]
+        for byte in self.joins:
+            at = byte // self.STEP
+            for way in (range(at, len(quiet)), range(min(at, len(quiet)) - 1, -1, -1)):
+                for i in way:
+                    if not quiet[i]:
+                        break
+                    quiet[i] = False
+        return quiet
+
     def hush(self) -> None:
         """He was stopped: nothing more of this is heard."""
         with self.lock:
@@ -1215,11 +1236,12 @@ class SpeechTrack:
             b = a + math.ceil(seconds * self.RATE / self.STEP)
             if b >= len(self.levels):
                 return False
-            while a > 0 and self.levels[a] < self.QUIET:     # in a gap already: from where did it begin?
+            silent = self._quiet()
+            while a > 0 and silent[a]:     # in a gap already: from where did it begin?
                 a -= 1
             quiet = 0
             for i in range(a, min(len(self.levels), b + self.GAP_STEPS)):
-                quiet = quiet + 1 if self.levels[i] < self.QUIET else 0
+                quiet = quiet + 1 if silent[i] else 0
                 if quiet >= self.GAP_STEPS:
                     return False
                 if i >= b and not quiet:
@@ -1331,7 +1353,8 @@ class SpokenReply:
             while (sentence := self.sentences.get()) is not None:
                 if self.cancel.is_set():
                     continue
-                self._pause()
+                if not self.track.follows_on(mouth.without_cues(sentence)):
+                    self._pause()
                 self.track.begin(mouth.without_cues(sentence))
                 for chunk in mouth.stream(sentence, self.leveler):
                     if self.cancel.is_set():
@@ -3117,6 +3140,10 @@ async def main() -> None:
     body.allowed = lambda: (robot_socket is not None and time.time() < awake_until and not tracker.enabled
                             and current_emotion != "sleepy" and not dancer.dancing
                             and not watcher.active)   # watching: his eyes stay on it
+    body.why = lambda: ("the robot isn't connected" if robot_socket is None else "asleep" if time.time() >= awake_until
+                        else "following a face (track me)" if tracker.enabled else "sleepy face"
+                        if current_emotion == "sleepy" else "dancing" if dancer.dancing else "watching something"
+                        if watcher.active else "")
     body.hot = lambda: camera_pace.hot
     body.listening = lambda: ears is not None and ears.hearing
     eyes.has_annotator = True
