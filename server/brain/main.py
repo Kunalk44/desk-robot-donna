@@ -1852,9 +1852,13 @@ async def voice_talk(norm: str, called: bool, started_at: float) -> bool:
 
 
 async def voice_learn(name: str, turn: voices.Turn) -> None:
-    """Start listening to them, unless it's plainly someone else's voice."""
+    """Start listening to them, unless it's plainly someone else's voice, or someone he has no profile on: nothing
+    is kept about a guest, voice numbers included, until they've said he may remember them (memory.py)."""
     global awake_until
     r = voices.recognizer
+    if memory.ENABLED and name.lower() not in people.roster() and not memory.store.known(name):   # (the settings: known)
+        await voice_say("meet_first", name, "curious")
+        return
     like = r.voices.like(name, turn.print)
     if like is not None and like < voices.MAYBE:
         await voice_say("changed", name, "skeptical")

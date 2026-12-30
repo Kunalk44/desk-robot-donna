@@ -421,6 +421,60 @@ class MainProfiles(Base):
                 main.delete_person("Nobody")
 
 
+class CarryingOver(Base):
+    def test_old_notes_carry_over_with_a_backup_first(self):
+        old = {"notes": [{"id": "a1", "text": "Kunal likes jazz", "about": "Kunal", "private": False,
+                          "source": "told", "said_by": "Kunal", "created": 1.0, "confirmed": 1.0}],
+               "summaries": [{"id": "s1", "text": "Kunal set up Rocky.", "people": ["Kunal"], "about": None,
+                              "private": False, "at": 2.0}]}
+        (self.folder / memory.FILE).write_text(json.dumps(old))
+        m = Memory(self.folder)
+        m.load()
+        m.seed(ROSTER, {"Sonia": (REVEAL, "at your first hello")})
+        first = self.folder / "memory.before-profiles.json"
+        self.assertEqual(json.loads(first.read_text()), old)                      # untouched copy, made first
+        now = json.loads((self.folder / memory.FILE).read_text())
+        self.assertEqual(now["notes"], old["notes"])                              # nothing lost or changed
+        self.assertEqual(now["summaries"], old["summaries"])
+        self.assertIn("kunal", now["profiles"])
+        self.assertIn("Kunal likes jazz", m.prompt(Context("Kunal", ["Kunal"])))  # an old note has no kind: a fact
+        m2 = Memory(self.folder)
+        m2.load()                                                                 # next start: only the .bak changes
+        self.assertEqual(json.loads(first.read_text()), old)
+        self.assertIn("profiles", json.loads((self.folder / (memory.FILE + ".bak")).read_text()))
+
+
+class VoiceGate(Base):
+    def test_a_guest_teaches_a_voice_only_with_a_profile(self):
+        import asyncio
+        from brain import main
+        said = []
+
+        async def voice_say(key, name="", face="happy"):
+            said.append((key, name))
+        turn = mock.Mock(print=None, guess=main.voices.NO_GUESS)
+        with mock.patch.object(main.memory, "store", self.m), mock.patch.object(main.memory, "ENABLED", True), \
+                mock.patch.object(main, "voice_say", voice_say), mock.patch.object(main.lesson, "begin") as begin, \
+                mock.patch.object(main.voices.recognizer.voices, "like", return_value=None), \
+                mock.patch.object(main, "send_to_robot", mock.AsyncMock()), \
+                mock.patch.object(main.asyncio, "create_task", lambda c: c.close()):
+            asyncio.run(main.voice_learn("Priya", turn))
+            self.assertEqual(said, [("meet_first", "Priya")])
+            begin.assert_not_called()
+            self.m.meet("Priya", agreed=True)
+            asyncio.run(main.voice_learn("Priya", turn))
+            self.assertEqual(said[-1], ("start", "Priya"))
+            begin.assert_called_once()
+
+    def test_his_ears_know_a_guests_name_once_they_have_a_profile(self):
+        from brain import main
+        with mock.patch.object(main.memory, "store", self.m), mock.patch.object(main.memory, "ENABLED", True), \
+                mock.patch.object(main.people, "PEOPLE_DIR", self.folder / "people"):
+            self.assertIsNone(main.voices.name_in("learn my voice i'm priya"))
+            self.m.meet("Priya", agreed=True)
+            self.assertEqual(main.voices.name_in("learn my voice i'm priya"), "Priya")
+
+
 class Modes(unittest.TestCase):
     def test_full_by_default(self):
         self.assertEqual([memory.mode(v) for v in (None, "", "full", "on", "asked", " Asked ", "off", "0")],

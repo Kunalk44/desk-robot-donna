@@ -124,7 +124,9 @@ class Memory:
     def load(self) -> None:
         path = self._path()
         try:
-            data = json.loads(path.read_text())
+            text = path.read_text()
+            data = json.loads(text)
+            self._backup(path, text, data)
         except FileNotFoundError:
             data = {}
         except (OSError, json.JSONDecodeError) as e:
@@ -140,6 +142,19 @@ class Memory:
             self.summaries = [s for s in data.get("summaries", []) if isinstance(s, dict) and s.get("text")]
             self.profiles = {k: p for k, p in (data.get("profiles") or {}).items() if isinstance(p, dict) and p.get("name")}
             self.loaded = True
+
+    @staticmethod
+    def _backup(path: Path, text: str, data: dict) -> None:
+        """A copy of the file as it was at start (memory.json.bak), and once, before profiles were added to it, a
+        copy that's never overwritten (memory.before-profiles.json): nothing he knew is lost to an update."""
+        try:
+            path.with_name(FILE + ".bak").write_text(text)
+            first = path.with_name("memory.before-profiles.json")
+            if isinstance(data, dict) and "profiles" not in data and not first.exists():
+                first.write_text(text)
+                print(f"memory: saved a copy of the old notes as {first.name}")
+        except OSError as e:
+            print(f"memory: couldn't make a backup ({e})")
 
     def _save(self) -> None:
         path = self._path()

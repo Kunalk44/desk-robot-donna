@@ -215,6 +215,7 @@ VOICE_LINES = {
     "none": "I not have {name}'s voice. Nothing to forget.",
     "whose": "Question: whose voice? Say: forget, then the name, then voice.",
     "unknown": "I not know this name. Name goes in my crew list first.",
+    "meet_first": "First I must know you, {name}. Question: may I remember you? Say yes, then teach me your voice.",
     "off": "Can not learn voices now. Look at the log.",
 }
 
