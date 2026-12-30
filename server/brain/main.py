@@ -126,9 +126,37 @@ VOICE_TUNABLE = {           # speaker tuning the console may change live (mouth.
 }
 
 
-async def send_to_robot(payload: dict) -> bool:
+TILT_CHECK_REACH = 30.0    # deg each way: a tilt check has to go at least this far to end the lock (tilt_lock)
+
+
+def head_off() -> str | None:
+    """Why his head isn't to be moved now, or None."""
+    if tracker is None or not (tracker.tilt_locked or tracker.checking):
+        return None
+    return "his neck is being checked" if tracker.checking else \
+        "his head didn't tilt when told to, so it stays still until a tilt check passes"
+
+
+def _safe_move(payload: dict) -> dict | None:
+    """The last word on every pan and tilt, whoever sends it: never past the limits, and nothing (None) while the neck
+    is to be left alone."""
+    axis, deg = payload["type"], float(payload["deg"])
+    if tracker is not None and not tracker.checking and (
+            tracker.tilt_locked or (axis == "tilt" and not tracker.may_tilt())):
+        return None
+    lo, hi = (config.TRACK_TILT_MIN, config.TRACK_TILT_MAX) if axis == "tilt" else (
+        -config.TRACK_PAN_LIMIT, config.TRACK_PAN_LIMIT)
+    return {**payload, "deg": max(lo, min(hi, deg))}
+
+
+async def send_to_robot(payload: dict, sure: bool = False) -> bool:
+    """sure: this one goes even if his neck is being left alone (level once, when that begins)."""
     global current_emotion
     kind = payload.get("type")
+    if kind in ("pan", "tilt") and not sure and isinstance(payload.get("deg"), (int, float)):
+        payload = _safe_move(payload)
+        if payload is None:
+            return False
     if kind == "emotion":
         current_emotion = payload.get("name", current_emotion)
         if body is not None:
@@ -267,7 +295,7 @@ async def handle_robot(websocket: websockets.ServerConnection) -> None:
     await send_to_robot({"type": "glance", "on": False})
     # Its clock / weather / screen settings (it keeps a copy in flash), its volume, and whether he's awake: it
     # starts on the clock screen and stays there unless he is.
-    await send_to_robot(settings.robot_payload(current_settings))
+    await send_to_robot(robot_settings())
     await send_face_pack()
     await send_to_robot({"type": "volume", "level": volume_now()})
     await send_to_robot({"type": "asleep", "on": time.time() >= awake_until})
@@ -438,6 +466,8 @@ async def look(args: dict) -> tuple:
         pan, tilt, move_pan, move_tilt = 0.0, 0.0, True, True
     if not (move_pan or move_tilt):
         return ("Say where to look: left, right, up, down, level, or center.", None)
+    if head_off() or (move_tilt and tracker is not None and not tracker.may_tilt()):
+        return (f"The head did not move: {head_off() or 'it is resting for a few seconds'}. Say so.", None)
     pan = max(-config.TRACK_PAN_LIMIT, min(config.TRACK_PAN_LIMIT, pan))
     tilt = max(config.TRACK_TILT_MIN, min(config.TRACK_TILT_MAX, tilt))
 
@@ -500,17 +530,58 @@ def let_go() -> None:
         finder.stop()
 
 
-async def neck_check(reach: float, axis: str = "pan") -> None:
-    """Turn a little each way and say how far the head really went (neck.py). Someone should be watching him."""
-    global awake_until
-    awake_until = max(awake_until, time.time() + 60 + config.AWAKE_SECONDS)
-    await wake_up()
+async def tilt_lock(on: bool) -> None:
+    """His head failed to tilt twice in a row (tracker.lock_tilt), or a check says it works again. Kept over restarts."""
+    persist("rocky", "tilt_locked", on)
+    if not on:
+        tracker.unlock_tilt()
+        await send_to_robot(robot_settings())     # (its idle screen may roam again)
+        return
+    tracker.tilt_locked = True
     let_go()
-    if tracker.enabled:
-        await set_tracking(False)
+    dancer.stop()
     if body is not None:
         body.stop()
+    if tracker.enabled:
+        await set_tracking(False)
+    # Level: that's where the servo goes quiet (firmware, TILT_RELAX), stuck or not.
+    await send_to_robot({"type": "tilt", "deg": 0.0}, sure=True)
+    await send_to_robot(robot_settings())
+    eyes.tracking_info["tilt"] = 0.0
 
+
+async def tilt_free() -> None:
+    """Only when asked: small slow tilts, to see if a stuck head comes loose (neck.free_tilt). It stays locked after."""
+    global awake_until
+    awake_until = max(awake_until, time.time() + 90 + config.AWAKE_SECONDS)
+    await wake_up()
+    m = tracker.motion["tilt"]
+
+    async def pace(speed: float, accel: float) -> None:
+        await send_to_robot({"type": "motion", "axis": "tilt", "speed": speed, "accel": accel})
+        m.speed, m.accel = speed, accel
+
+    try:
+        await pace(neck.FREE_SPEED, neck.FREE_ACCEL)
+        async with (body.hold() if body is not None else _no_hold()):
+            result = await neck.free_tilt(_neck_go("tilt"), asyncio.sleep)
+        eyes.tracking_info["tilt_free"] = result
+        for s in result["steps"]:
+            print(f"tilt recovery: {s['from']:+.0f} to {s['to']:+.0f}: turned {s['turned']}")
+        print("tilt recovery: it moves again. Next: a tilt check" if result["ok"] else f"tilt recovery: {result['why']}")
+    finally:
+        await pace(config.TRACK_TILT_SPEED, config.TRACK_TILT_ACCEL)
+        await _neck_done()
+
+
+async def _neck_task(job) -> None:
+    try:
+        await job
+    finally:             # (the robot dropped out half-way, say)
+        tracker.checking, tracker.judging = False, True
+
+
+def _neck_go(axis: str):
     async def go(deg: float):
         await send_to_robot({"type": axis, "deg": deg})
         tracker.note_pose(**{axis: deg})
@@ -520,17 +591,49 @@ async def neck_check(reach: float, axis: str = "pan") -> None:
             if tracker.view.still and tracker.view.at > sent + 0.2:
                 return tracker.view.gray
         return None
+    return go
+
+
+async def _neck_done() -> None:
+    """A tilt check or recovery is over, however it ended: level, and everyone may move the head again (or not)."""
+    if tracker.motion["tilt"].target != 0.0:
+        await send_to_robot({"type": "tilt", "deg": 0.0})
+        tracker.note_pose(tilt=0.0)
+    tracker.checking, tracker.judging = False, True
+
+
+async def neck_check(reach: float, axis: str = "pan") -> None:
+    """Turn a little each way and say how far the head really went (neck.py). Someone should be watching him."""
+    global awake_until
+    awake_until = max(awake_until, time.time() + (240 if axis == "tilt" else 60) + config.AWAKE_SECONDS)
+    await wake_up()
+    let_go()
+    if tracker.enabled:
+        await set_tracking(False)
+    if body is not None:
+        body.stop()
 
     async with (body.hold() if body is not None else _no_hold()):
         tracker.judging = False      # this check does its own
         try:
-            result = await (neck.measure_tilt if axis == "tilt" else neck.measure)(go, reach)
+            result = await (neck.measure_tilt(_neck_go(axis), min(reach, -config.TRACK_TILT_MIN),
+                                              min(reach, config.TRACK_TILT_MAX))
+                            if axis == "tilt" else neck.measure(_neck_go(axis), reach))
         finally:
             tracker.judging = True
+            if axis == "tilt":
+                await _neck_done()
+    if axis == "tilt":
+        eyes.tracking_info.pop("tilt_free", None)
+        if result["ok"] and reach >= TILT_CHECK_REACH:
+            await tilt_lock(False)
+        elif result.get("moved") is False and not tracker.tilt_locked:
+            await tilt_lock(True)
     for s in result["steps"]:
         print(f"neck check: {axis} {s['from']:+.0f} to {s['to']:+.0f}: turned {s['turned']}")
     if axis == "tilt":
-        print("neck check: tilting works" if result["ok"] else f"neck check: {result['why']}")
+        print(("neck check: tilting works" if result["ok"] else f"neck check: {result['why']}") +
+              f". He went and came back from {result['down']:.0f} deg down and {result['up']:.0f} up")
     else:
         print(f"neck check: play {result['play']} deg, picture {result['fov']:.0f} deg wide (config says "
               f"{result['fov_now']:.0f})" if result["ok"] else f"neck check stopped: {result['why']}")
@@ -583,7 +686,7 @@ async def fall_asleep() -> None:
     await send_to_robot({"type": "pan", "deg": 0})
     await send_to_robot({"type": "tilt", "deg": 0})
     if tracker is not None:
-        tracker.note_pose(pan=0, tilt=0)
+        tracker.note_pose(pan=0, tilt=0, sure=True)      # (the robot centers it by itself)
     await send_to_robot({"type": "asleep", "on": True})
 
 
@@ -606,7 +709,7 @@ def start_dance(name: str | None = None) -> str | None:
     """One of his four routines, at random (or by name); it starts once his line is said. The routine's name, or
     None with no robot to dance."""
     global awake_until
-    if dancer is None or robot_socket is None:
+    if dancer is None or robot_socket is None or head_off():
         return None
     picked = dancer.start(name)
     awake_until = max(awake_until, time.time() + dance_length(picked) + config.AWAKE_SECONDS)   # no dozing mid-dance
@@ -617,7 +720,7 @@ async def dance() -> tuple:
     """The `dance` ability. Done: nothing more for the model to say about it."""
     picked = start_dance()
     if picked is None:
-        return ("No body connected: can't dance right now.", None)
+        return (f"Can't dance right now: {head_off() or 'no body connected'}.", None)
     return (f"Dancing now ({picked}, about {dance_length(picked):.0f} s). Your line before it was enough: say nothing "
             "more, and don't describe the dance.", None, True)
 
@@ -885,7 +988,7 @@ def watch_here(pan: float, tilt: float) -> None:
 
 async def watch_aim() -> None:
     """The head back where it pointed when he started watching, if something turned it since (a look, a dance)."""
-    if tracker is None or watch_pose is None or tracker.enabled:
+    if tracker is None or watch_pose is None or tracker.enabled or head_off():
         return
     pan, tilt = watch_pose
     if abs(tracker.pan - pan) < 1 and abs(tracker.tilt - tilt) < 1:
@@ -947,6 +1050,7 @@ def apply_settings(s: dict) -> None:
     config.BODY_LANGUAGE = r["body_language"]
     config.OPENERS, config.OPENERS_ASLEEP = r["openers"], r["openers_asleep"]
     v = s["vision"]
+    config.TRACK_TILT_MAX, config.TRACK_TILT_MIN = v["tilt_up"], -v["tilt_down"]
     config.VISION_EVERY_QUESTION = v["every_question"]
     config.SNAPSHOT_SIZE = "" if v["snapshot"] == "off" else v["snapshot"]
     config.PERCEPTION = v["perception"]
@@ -978,11 +1082,20 @@ def persist(section: str, key: str, value) -> None:
         print(f"(couldn't save {section}.{key}: {e})")
 
 
+def robot_settings() -> dict:
+    """The robot's part of the settings. In the "roam" idle screen the robot moves its head by itself, up to 42 degrees
+    up and down (firmware): not while his head is to be left alone, or if he isn't to look that far."""
+    payload = settings.robot_payload(current_settings)
+    if payload["idle"] == "roam" and (min(config.TRACK_TILT_MAX, -config.TRACK_TILT_MIN) < 42.5 or head_off()):
+        payload["idle"] = "clock"
+    return payload
+
+
 async def reload_settings() -> None:
     """The launcher saved the settings file: apply it and send the robot its part."""
     apply_settings(settings.load())
     await switch_mic()
-    await send_to_robot(settings.robot_payload(current_settings))
+    await send_to_robot(robot_settings())
     await send_face_pack()
     await send_to_robot({"type": "volume", "level": volume_now()})
     await send_camera_rate()
@@ -2339,6 +2452,8 @@ def console_state() -> dict:
         "notices": perception.summary() if perception is not None and config.PERCEPTION else None,
         "voice": {k: getattr(config, k) for k in VOICE_TUNABLE},
         "head_held": head_held,
+        "tilt_locked": tracker.tilt_locked if tracker is not None else False,
+        "neck_busy": tracker.checking if tracker is not None else False,
         "tracking_enabled": tracker.enabled if tracker is not None else False,
         "finder": {"on": config.FACE_TALKER, "looking": finder.active, "last": finder.last,
                    "facing": tracker.who if tracker.attending else None,
@@ -2406,6 +2521,8 @@ async def _console_command(action: str, payload: dict) -> dict:
     elif action == "head":
         pan = _number(payload, "pan", -config.TRACK_PAN_LIMIT, config.TRACK_PAN_LIMIT)
         tilt = _number(payload, "tilt", config.TRACK_TILT_MIN, config.TRACK_TILT_MAX)
+        if head_off():
+            raise ValueError(head_off())
         let_go()
         if body is not None:
             body.stop()
@@ -2419,6 +2536,8 @@ async def _console_command(action: str, payload: dict) -> dict:
         if watcher.active:
             watch_here(pan, tilt)
     elif action == "center":
+        if head_off():
+            raise ValueError(head_off())
         let_go()
         if body is not None:
             body.stop()
@@ -2479,12 +2598,28 @@ async def _console_command(action: str, payload: dict) -> dict:
         await set_tracking(on)
     elif action == "neck_check":
         # {"reach": 20}: measure how far the head really turns, up to that many degrees each way (neck.py). The answer
-        # is in the log and in /status (neck_check). {"axis": "tilt", "reach": 30}: the same up and down
+        # is in the log and in /status (neck_check). {"axis": "tilt", "reach": 30}: the same up and down; reach 85
+        # finds how far he can go and still come back ("up", "down" in the answer), as far as the two settings allow
         reach = _number(payload, "reach", 15, config.TRACK_PAN_LIMIT)
         if robot_socket is None or tracker is None:
             raise ValueError("the robot isn't connected")
+        tilting = payload.get("axis") == "tilt"
+        if tracker.checking or (tracker.tilt_locked and not tilting):
+            raise ValueError(head_off())
         eyes.tracking_info.pop("neck_check", None)
-        asyncio.create_task(neck_check(min(reach, 45.0), "tilt") if payload.get("axis") == "tilt" else neck_check(reach))
+        if tilting:         # (locked: a smaller check than this doesn't end it)
+            tracker.checking = True
+            reach = max(reach, TILT_CHECK_REACH) if tracker.tilt_locked else reach
+        asyncio.create_task(_neck_task(neck_check(reach, "tilt" if tilting else "pan")))
+    elif action == "tilt_free":
+        # His head is stuck and stays still: small slow tilts to see if it comes loose. Someone should be watching.
+        if robot_socket is None or tracker is None:
+            raise ValueError("the robot isn't connected")
+        if tracker.checking or not tracker.tilt_locked:
+            raise ValueError(head_off() or "his head isn't stuck")
+        eyes.tracking_info.pop("tilt_free", None)
+        tracker.checking, tracker.judging = True, False
+        asyncio.create_task(_neck_task(tilt_free()))
     elif action == "sleep":
         if payload.get("on", True):
             awake_until = 0.0
@@ -2847,7 +2982,7 @@ def look_for_talker(called: bool, question: str = "") -> bool:
 
 def _may_look_round() -> bool:
     return (robot_socket is not None and time.time() < awake_until and not watcher.active and not focus.active
-            and not first_hello.armed and not first_hello.delivering
+            and not head_off() and not first_hello.armed and not first_hello.delivering
             and not (dancer is not None and dancer.dancing))
 
 
@@ -3083,6 +3218,8 @@ async def main() -> None:
         wordless=lambda: {"pictionary"} if game.playing else set(),
         extra_prompt=lambda: first_hello.persona() + memory.store.prompt(memory.context))
     tracker = Tracker(eyes, lambda p, t, on: loop.call_soon_threadsafe(head_moves.put_nowait, (p, t, on)))
+    tracker.tilt_locked = current_settings["rocky"]["tilt_locked"]
+    tracker.on_tilt_lock = lambda: asyncio.run_coroutine_threadsafe(tilt_lock(True), loop)
     body = Body(send_to_robot, tracker)
     tracker.free = lambda: robot_socket is not None and not finder.active    # (he follows them while he talks, too)
     tracker.quiet = lambda: ears is not None and ears.hearing                 # (the servos hum)
@@ -3098,6 +3235,7 @@ async def main() -> None:
     dancer.ready = lambda: not thinking and not speaking_now()
     dancer.before = _before_dancing
     body.allowed = lambda: (robot_socket is not None and time.time() < awake_until and not tracker.enabled
+                            and not head_off()
                             and current_emotion != "sleepy" and not dancer.dancing
                             and not watcher.active)   # watching: his eyes stay on it
     body.hot = lambda: camera_pace.hot

@@ -223,7 +223,8 @@ class Body:
         if tilt != last[1]:
             await self.send({"type": "tilt", "deg": tilt})
         self._sent = (pan, tilt) if (dpan or dtilt) else None
-        self._moved_at = now
+        if (pan, tilt) != last:          # (at the end of its range, or resting: nothing was sent)
+            self._moved_at = now
         return True
 
     async def _rest(self) -> None:

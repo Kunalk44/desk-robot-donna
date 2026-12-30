@@ -36,6 +36,8 @@ SCHEMA: dict[str, dict[str, tuple]] = {
         "mic":           ("auto", "choice", ("auto", "robot", "computer")),
         "mic_device":    ("", "str", 120),
         "camera_rotate": (270, "choice", (0, 90, 180, 270)),
+        # his head didn't tilt when told to, twice in a row: it's left alone until a tilt check passes (main.py)
+        "tilt_locked":   (False, "bool", None),
         "body_language": (True, "bool", None),           # small head moves while he talks (body.py)
         "openers":       (True, "bool", None),           # look at him for a bit and he starts talking (opener.py)
         "openers_asleep": (False, "bool", None),         # ... also while he's asleep: some camera, some heat
@@ -67,6 +69,8 @@ SCHEMA: dict[str, dict[str, tuple]] = {
         "perception":       (True, "bool", None),        # local detectors: faces, and hands for a wave
         "gestures":         (True, "bool", None),        # a wave wakes him
         "face_talker":      (False, "bool", None),       # turns to whoever talks to him (finder.py)
+        "tilt_up":          (85.0, "float", (15.0, 85.0)),    # how far his head tilts up and down, in degrees,
+        "tilt_down":        (85.0, "float", (15.0, 85.0)),    # whoever moves it (config.TRACK_TILT_MAX, _MIN)
         "stream":           ("vga", "choice", ("qvga", "vga")),   # the camera stream: 320x240 or 640x480
     },
     "character": {

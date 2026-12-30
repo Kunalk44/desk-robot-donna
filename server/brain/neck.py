@@ -160,22 +160,72 @@ def fit_fov(pairs: list[tuple[tuple[np.ndarray, np.ndarray, int], float]]) -> fl
     return best[1] if best else None
 
 
-async def measure_tilt(go: Callable[[float], Awaitable[object]], reach: float = 30.0) -> dict:
-    """Tilt up in steps, down past level and back to level, comparing pictures as in measure(). go(tilt) works like its
-    go(pan). ok: every step went at least halfway."""
-    path = [reach / 2, reach, reach / 2, 0.0, -reach / 2, -reach, -reach / 2, 0.0]
+TILT_STEP = 15.0          # each time out goes this much further than the last ...
+TILT_STAGE = 30.0         # ... in moves of at most this much, so that the pictures overlap
+LEVEL_DEG = 6.0           # this close to where it was is back
+
+
+async def measure_tilt(go: Callable[[float], Awaitable[object]], down: float = 30.0, up: float = 30.0) -> dict:
+    """Tilt out and back to level, a step further each time, first down and then up. go(tilt) works like measure()'s
+    go(pan). On the way out each move has to go at least halfway; the way back is one move (high up, small ones get
+    lost in the play), and the picture has to be the one from the start again. Stops at the first that fails, or that
+    the pictures don't show. ok: all of it worked. down, up: the furthest he went and came back from."""
     steps: list[dict] = []
-    last, at = await go(0.0), 0.0
-    for tilt in path:
+    result = {"ok": False, "steps": steps, "down": 0.0, "up": 0.0}
+
+    def step(at: float, to: float, m) -> None:
+        steps.append({"from": round(at, 1), "to": round(to, 1), "turned": None if m is None else round(m[1], 1)})
+
+    level = await go(0.0)
+    for side, sign, far in (("down", -1, down), ("up", 1, up)):
+        n = max(1, math.ceil(far / TILT_STEP - 1e-6))
+        for out in (sign * far * i / n for i in range(1, n + 1)):
+            stages = math.ceil(abs(out) / TILT_STAGE - 1e-6)
+            last, at = level, 0.0
+            for tilt in (out * i / stages for i in range(1, stages + 1)):
+                picture = await go(round(tilt, 1))
+                m = moved(last, picture)
+                step(at, tilt, m)
+                if m is None or m[1] / (tilt - at) < 0.5:
+                    result.update(moved=None if m is None else False,
+                                  why="the pictures don't tell" if m is None else "it didn't tilt as far as told")
+                    return result
+                last, at = picture, tilt
+            back = await go(0.0)
+            m = moved(level, back)
+            step(at, 0.0, None if m is None else (m[0], m[1] - at))
+            if m is None or abs(m[1]) > LEVEL_DEG:
+                stayed = moved(last, back)
+                stuck = m is not None or (stayed is not None and abs(stayed[1]) < abs(at) / 2)
+                result.update(moved=False if stuck else None,
+                              why=f"it didn't come all the way back from {at:+.0f} deg" if stuck
+                              else "the pictures don't tell")
+                return result
+            result[side] = round(abs(out), 1)
+    result["ok"] = True
+    return result
+
+
+FREE_PATH = (-5.0, 0.0, -10.0, 0.0, -15.0, 0.0)     # (the tilt servo goes quiet by itself between -15 and 1)
+FREE_SPEED, FREE_ACCEL = 20.0, 60.0                 # deg/s, deg/s^2: slow
+FREE_REST_S = 3.0                                   # between moves: the servo lets go after 1.5 s
+
+
+async def free_tilt(go: Callable[[float], Awaitable[object]], rest: Callable[[float], Awaitable[None]]) -> dict:
+    """The head is stuck: small slow tilts, with a rest after each, until the camera sees two in a row really happen.
+    Never far, and once through at most. ok: it moves again (then do measure_tilt)."""
+    steps: list[dict] = []
+    last, at, good = await go(0.0), 0.0, 0
+    for tilt in FREE_PATH:
+        await rest(FREE_REST_S)
         picture = await go(tilt)
         m = moved(last, picture)
-        steps.append({"from": round(at, 1), "to": round(tilt, 1), "turned": None if m is None else round(m[1], 1)})
+        steps.append({"from": at, "to": tilt, "turned": None if m is None else round(m[1], 1)})
+        good = good + 1 if m is not None and 0.5 <= m[1] / (tilt - at) <= 2.0 else 0
         last, at = picture, tilt
-    known = [(s["to"] - s["from"], s["turned"]) for s in steps if s["turned"] is not None]
-    result = {"ok": len(known) == len(steps) and all(real / want >= 0.5 for want, real in known), "steps": steps}
-    if not result["ok"]:
-        result["why"] = "the pictures don't tell" if len(known) < len(steps) else "it didn't tilt as far as told"
-    return result
+        if good >= 2 and tilt == 0.0:
+            return {"ok": True, "steps": steps}
+    return {"ok": False, "steps": steps, "why": "it still doesn't tilt"}
 
 
 async def measure(go: Callable[[float], Awaitable[object]], reach: float = 20.0) -> dict:

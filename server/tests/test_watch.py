@@ -199,7 +199,7 @@ class AbilityTests(unittest.TestCase):
         self.assertIn("no picture", text)
 
     def test_starts_where_the_head_points_with_tracking_off(self):
-        tracker = mock.Mock(enabled=True, pan=-30.0, tilt=-10.0)
+        tracker = mock.Mock(enabled=True, pan=-30.0, tilt=-10.0, tilt_locked=False, checking=False)
 
         async def set_tracking(on, announce=True):
             tracker.enabled = on
@@ -219,6 +219,10 @@ class AbilityTests(unittest.TestCase):
 class FakeTracker:
     def __init__(self, pan=0.0, tilt=0.0):
         self.pan, self.tilt, self.enabled, self.tracking = pan, tilt, False, False
+        self.tilt_locked = self.checking = False
+
+    def may_tilt(self):
+        return True
 
     def note_pose(self, pan=None, tilt=None):
         self.pan = self.pan if pan is None else pan
