@@ -437,11 +437,16 @@ TRACK_TILT_SIGN = 1        # flip to -1 if it nods the wrong way
 # The head's range, used everywhere the brain moves it (tracking, `look`, the dashboard's sliders, what the model
 # is told it can do).
 TRACK_PAN_LIMIT = 95.0     # must match PAN_MIN/MAX_DEG in firmware config.h
-TRACK_TILT_MIN = -85.0     # must match TILT_MIN/MAX_DEG in firmware config.h
+# Tilt: the lowest and highest he looks, whoever moves the head. Set in Settings > Vision (vision.tilt_down, tilt_up);
+# the firmware's own limit is 85 each way (TILT_MIN/MAX_DEG), and by design the head clears 94 down and 99 up.
+# neck.measure_tilt() finds how far it really goes and still comes back.
+TRACK_TILT_MIN = -85.0
 TRACK_TILT_MAX = 85.0
 TRACK_LOST_SECONDS = 4.0   # no face this long → he stops following and the head stays where it is
-# Face tracking's own tilt range, inside the head's +-85: plenty to follow a face without nodding right down.
-TRACK_FOLLOW_TILT = (-30.0, 60.0)
+TILT_HIGH = 30.0           # tipped back further than this, its weight leans on the neck: on the way down the first
+TILT_HIGH_PLAY = 10.0      # ... this many deg are lost (measured 2026-12-30: at 50 up, 9 of the first 10)
+TILT_REST_S = 5.0          # the head didn't tilt when told to: no tilt is sent for this long. The second time in a row
+                           # the head is left alone until a tilt check passes (tracker.tilt_locked)
 # A frame shows where the head was a moment ago (exposure, JPEG, WiFi). The tracker keeps a copy of the firmware's
 # motion (speed + acceleration limits, firmware config.h), and only believes frames that arrive at least this long
 # after the head came to rest.

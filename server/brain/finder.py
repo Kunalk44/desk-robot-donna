@@ -222,7 +222,7 @@ class Finder:
         while self.clock() < until:
             await self.sleep(0.03)
             view = t.view
-            if self.clock() < t.stuck_until:
+            if self.clock() < t.stuck_until or t.tilt_locked:
                 raise Stuck
             if view.seq != seq and view.still:
                 return view
@@ -231,13 +231,14 @@ class Finder:
     async def _turn(self, pan: float, tilt: float) -> bool:
         """Send the head there (it's on its way when this returns). False if it's there already."""
         t = self.tracker
-        if self.clock() < t.stuck_until:
+        if self.clock() < t.stuck_until or t.tilt_locked:
             raise Stuck
         pan = round(max(-config.TRACK_PAN_LIMIT, min(config.TRACK_PAN_LIMIT, pan)), 1)
         tilt = round(max(config.TRACK_TILT_MIN, min(config.TRACK_TILT_MAX, tilt)), 1)
         move_pan, move_tilt = abs(pan - t.pan) >= 1, abs(tilt - t.tilt) >= 1
         if move_pan:
             await self.send({"type": "pan", "deg": pan})
+        move_tilt = move_tilt and t.may_tilt()
         if move_tilt:
             await self.send({"type": "tilt", "deg": tilt})
         t.note_pose(pan if move_pan else None, tilt if move_tilt else None)
@@ -281,7 +282,7 @@ class Finder:
 
     def _aimed(self, pan: float, tilt: float) -> tuple[float, float]:
         """What to send for the head to point there."""
-        lo, hi = config.TRACK_FOLLOW_TILT
+        lo, hi = config.TRACK_TILT_MIN, config.TRACK_TILT_MAX
         return self.tracker.motion["pan"].aim(pan), max(lo, min(hi, tilt))
 
     def _stay(self, face: Face, began: float) -> str:
