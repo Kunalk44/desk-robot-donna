@@ -46,8 +46,9 @@ import time
 import websockets
 
 from . import computer, config, decisions, drawing, faces, mouth, music, people, personality, pictionary, settings, \
-    updates, voices, weather
+    updates, weather
 from . import focus as focus_mode
+from . import voices
 from . import watch as watch_mode
 from .body import Body
 from .dance import Dancer, length as dance_length
