@@ -193,6 +193,24 @@ LINES = {
     "track_off": "Okay. Eyes free.",
 }
 
+# Learning someone's voice (voices.py). {name}: whose.
+VOICE_LINES = {
+    "name": "Question: who is this? Say your name.",
+    "start": "Okay {name}. Talk to me, any story. I need twenty seconds. I only listen.",
+    "done": "Done! I know your voice now, {name}. Amaze.",
+    "short": "Not enough of your voice. Try again when room is quiet.",
+    "stop": "Okay. I stop. I keep nothing.",
+    "again": "Did not hear you good. Say again: learn my voice.",
+    "own": "Each human teaches own voice. They say: learn my voice.",
+    "other": "Problem. You sound like {name}.",
+    "changed": "This not sound like {name} I know. First say: forget {name}'s voice.",
+    "forgot": "Okay. I forget {name}'s voice. All gone.",
+    "none": "I not have {name}'s voice. Nothing to forget.",
+    "whose": "Question: whose voice? Say: forget, then the name, then voice.",
+    "unknown": "I not know this name. Name goes in my crew list first.",
+    "off": "Can not learn voices now. Look at the log.",
+}
+
 # The first hello (first_hello.py): you told him to get ready for it, or called it off.
 # "arm" is your proof that he's really watching; they may be in the next room, so no name and no secret in it.
 HELLO_LINES = {"arm": "Okay! I get ready.", "cancel": "Okay. I not wait.",
