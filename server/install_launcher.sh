@@ -45,8 +45,9 @@ AGENT_PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 OLD_PATH="$("$PY" -c 'import plistlib, sys
 print(plistlib.load(open(sys.argv[1], "rb"))["EnvironmentVariables"]["PATH"])' "$PLIST" 2>/dev/null || true)"
 GIT_OK=0
+LOOK_IN="${OLD_PATH#"$AGENT_PATH"}:$PATH:$AGENT_PATH"   # (a folder added earlier comes first)
 OLD_IFS="$IFS"; IFS=:
-for d in ${OLD_PATH#"$AGENT_PATH"}:$PATH:$AGENT_PATH; do   # (a folder added earlier comes first)
+for d in $LOOK_IN; do
   case "$d" in /*) ;; *) continue ;; esac
   if [ -x "$d/git" ] && "$d/git" --version >/dev/null 2>&1; then
     GIT_OK=1
