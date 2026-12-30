@@ -44,6 +44,10 @@ firmware's own default is QVGA, 320×240), sent continuously while streaming
 is on. The server keeps the latest frame for the live-view page, the face
 tracker, perception, and the language model.
 
+Binary `0x05` frames (firmware 0.4.7, instead of `0x02` once a `stream`
+message had `"ages": true`): 2 bytes (little-endian), how old the picture was
+when it was sent, in ms (the WiFi's share isn't in it); then the JPEG.
+
 Binary `0x03` frames: one sharp still (JPEG), the answer to a `snapshot` request. The stream pauses for it
 (~0.1-0.4 s). The server's WebSocket accepts messages up to 1 MB.
 
@@ -60,7 +64,7 @@ Binary `0x03` frames: one sharp still (JPEG), the answer to a `snapshot` request
 {"type": "asleep", "on": true}    // sleep face for ~5 s, then the clock screen; false = wake up (the face). Asleep = no idle glances.
 {"type": "glance", "on": false}   // allow/forbid the firmware's idle head glances; the server sends off on connect and leaves them off
 {"type": "mic", "on": true, "talking": false}   // stream the microphone to the server; talking: also while the robot talks (0x04 frames)
-{"type": "stream", "on": true, "fps": 10, "size": "vga"}   // start/stop the camera stream, set rate and size (qvga | vga)
+{"type": "stream", "on": true, "fps": 10, "size": "vga", "ages": true}   // start/stop the camera stream, set rate and size (qvga | vga); ages: 0x05 frames instead of 0x02
 {"type": "snapshot", "size": "xga"}   // one sharp still back as a 0x03 frame: vga svga xga sxga uxga
 {"type": "settings", "tz": "EST5EDT,M3.2.0,M11.1.0", "h24": false, "dmy": false, "wday": true,
  "wx": true, "lat": 40.71, "lon": -74.01, "unit": "f", "sun": false, "wxmin": 30,

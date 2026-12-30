@@ -226,7 +226,8 @@ class BrainTests(Base):
         self.assertLess(main.awake_until, time.time())          # back to sleep: talk nearby gets no answer
         self.assertEqual(self.sent[-1], {"type": "asleep", "on": True})
         asyncio.run(main.send_camera_rate())                    # but the camera is on
-        self.assertEqual(self.sent[-1], {"type": "stream", "on": True, "fps": config.FIRST_HELLO_FPS, "size": "vga"})
+        self.assertEqual(self.sent[-1], {"type": "stream", "on": True, "fps": config.FIRST_HELLO_FPS, "size": "vga",
+                                         "ages": True})
         self.said.clear()
         self.run_loop()
         self.assertEqual(self.said, [])                         # nobody there yet

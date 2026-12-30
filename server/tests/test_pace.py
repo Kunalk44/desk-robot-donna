@@ -1,8 +1,9 @@
-"""The camera rate he asks the robot for: what he's doing, and how hot the chip is."""
+"""The camera rate he asks the robot for: what he's doing, and how hot the chip is. And how late its pictures are."""
 
 import unittest
 
 from brain import config
+from brain.eyes import Eyes
 from brain.pace import CameraPace
 
 
@@ -22,6 +23,14 @@ class PaceTests(unittest.TestCase):
         self.assertEqual(p.fps(True, True, between), config.CAMERA_FPS_HOT)    # no flapping
         self.assertEqual(p.fps(True, True, config.CAMERA_COOL_C), config.CAMERA_FPS)
         self.assertEqual(p.fps(True, True, between), config.CAMERA_FPS)
+
+    def test_a_picture_can_say_how_old_it_is(self):
+        eyes = Eyes()
+        eyes.push_frame(b"jpeg", 0.25)
+        self.assertAlmostEqual(eyes.frame_at - eyes.taken_at, 0.25, places=3)
+        for age in (None, 65.535):        # older firmware, or a time that can't be right
+            eyes.push_frame(b"jpeg", age)
+            self.assertIsNone(eyes.taken_at)
 
 
 if __name__ == "__main__":

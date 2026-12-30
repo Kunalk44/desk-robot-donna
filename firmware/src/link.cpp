@@ -215,7 +215,7 @@ void Link::handleMessage(const char* json) {
     cmd = String("snapshot ") + (doc["size"] | "xga");
   } else if (!strcmp(type, "stream")) {
     cmd = String("stream ") + ((doc["on"] | false) ? "on " : "off ") + String(doc["fps"] | 10.0f, 1) + " " +
-          (doc["size"] | "qvga");
+          (doc["size"] | "qvga") + ((doc["ages"] | false) ? " ages" : "");
   } else {
     Serial.printf("brain: unknown message type \"%s\"\n", type);
     return;

@@ -32,7 +32,7 @@ class NameInNoiseTests(unittest.TestCase):
         e = self.ears = Ears.__new__(Ears)
         self.names, self.turns, self.starts = [], [], []
         e.on_name, e.on_turn_end, e.transcribing, e._look_at, e._maybe = self.names.append, None, False, 0.0, False
-        e._rooms = ears.deque(maxlen=8)
+        e._rooms, e.voices = ears.deque(maxlen=8), None
         e.on_utterance = lambda text, t0, t1, level: self.turns.append((text, t0, level))
         e._blocks = ears.queue.Queue()
         e._segmenter = Segmenter(lambda c: 0.9 if c.any() else 0.0, None, lambda: self.starts.append(1))

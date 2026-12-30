@@ -63,6 +63,7 @@ Mic mic;
 Camera camera;
 uint32_t nextTempMs = 0;
 bool micWhileTalking = false;            // send the microphone while he talks too, so the brain can hear you interrupt
+bool pictureAges = false;                // say with each camera picture how old it is (0x05 messages instead of 0x02)
 volatile bool speakDonePending = false;  // set by the speaker task, sent from loop()
 uint32_t slowestLoopMs = 0;              // longest pass of loop() during the last reply (reported with it)
 // While he talks the camera stream is thinned to this (8 fps), so sending pictures doesn't crowd out his voice
@@ -356,7 +357,9 @@ static void runCommand(String line) {
       Serial.printf("  level %.3f %.*s\n", mic.level(), min(bars, 40), "########################################");
     }
   } else if (cmd == "stream") {
-    // stream on|off [fps] [qvga|vga]
+    // stream on|off [fps] [qvga|vga] [ages]   (ages: the brain also wants to know how old each picture is)
+    pictureAges = arg.endsWith(" ages");
+    if (pictureAges) arg.remove(arg.length() - 5);
     int sp = arg.indexOf(' ');
     String onoff = sp < 0 ? arg : arg.substring(0, sp);
     String rest = sp < 0 ? String() : arg.substring(sp + 1);
@@ -932,9 +935,17 @@ void loop() {
   uint32_t frameGap = speaker.speaking() ? TALKING_FRAME_MS : face.asleep() ? ASLEEP_FRAME_MS : 0;
   if (brainLink.connected() && camera.streaming() && now - lastJpgMs >= frameGap) {
     static uint8_t* jpg = static_cast<uint8_t*>(ps_malloc(64 * 1024));
-    size_t n = jpg ? camera.takeFrame(jpg, 64 * 1024) : 0;
+    uint32_t takenMs;
+    size_t n = jpg ? camera.takeFrame(jpg + 2, 64 * 1024 - 2, &takenMs) : 0;
     if (n > 0) {
-      brainLink.sendBinary(0x02, jpg, n);
+      if (pictureAges) {     // how old it is as it leaves, in ms, little-endian; then the picture
+        uint32_t age = min<uint32_t>(millis() - takenMs, 65535);
+        jpg[0] = age & 0xFF;
+        jpg[1] = age >> 8;
+        brainLink.sendBinary(0x05, jpg, n + 2);
+      } else {
+        brainLink.sendBinary(0x02, jpg + 2, n);
+      }
       lastJpgMs = now;
     }
   }

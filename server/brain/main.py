@@ -281,6 +281,8 @@ async def handle_robot(websocket: websockets.ServerConnection) -> None:
                     heard_while_talking(int.from_bytes(message[1:5], "little"), message[5:])
                 elif kind == b"\x02":
                     eyes.push_frame(message[1:])
+                elif kind == b"\x05" and len(message) > 3:
+                    eyes.push_frame(message[3:], int.from_bytes(message[1:3], "little") / 1000)
                 elif kind == b"\x03":
                     on_snapshot(message[1:])
                 continue
@@ -2304,7 +2306,7 @@ async def send_camera_rate(only_if_changed: bool = False) -> None:
     if only_if_changed and (fps, size) == camera_rate:
         return
     camera_rate = (fps, size)
-    await send_to_robot({"type": "stream", "on": fps > 0, "fps": fps, "size": size})
+    await send_to_robot({"type": "stream", "on": fps > 0, "fps": fps, "size": size, "ages": True})
 
 
 async def camera_rate_loop() -> None:
