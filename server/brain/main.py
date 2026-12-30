@@ -48,6 +48,7 @@ import websockets
 from . import bodies, computer, config, decisions, drawing, faces, mouth, music, neck, people, personality, pictionary, \
     settings, updates, weather
 from . import focus as focus_mode
+from . import memory
 from . import voices, who
 from . import watch as watch_mode
 from .body import Body
@@ -886,6 +887,7 @@ ABILITIES = {
     "watch_for": _sync(watch_ability),
     "remember_face": _sync(remember_face_ability),
     "weather": lambda args: (weather.look_up(args), None),
+    "memory": memory.ability,   # remember / forget / what do you know about me (memory.py)
     # the computer abilities (computer.py) are plain functions: no event loop, nothing sent to the robot
     **{name: (lambda fn: lambda args: (fn(args), None))(fn) for name, fn in computer.ACTIONS.items()},
     **{name: (lambda fn: lambda args: (fn(args), None))(fn) for name, fn in music.ABILITIES.items()},
@@ -1573,6 +1575,33 @@ async def update_talk(norm: str, called: bool, started_at: float) -> bool:
     return True
 
 
+def sure_speaker(spoken_at: float | None) -> str | None:
+    """Who asked, only when he's sure (who.SURE takes a sure voice): memories go under a person only then. Not sure, or
+    typed: None, and what's said is nobody's in particular (memory.py)."""
+    s = who.asker.current()
+    if spoken_at is None or s is None or s.started_at != spoken_at or s.confidence < who.SURE or not s.name:
+        return None
+    return None if people.recognizer.hides(s.name) else s.name
+
+
+def _ask_for_summary(prompt: str) -> str:
+    """One plain call to the model, for memory.py's summary of a conversation (on a worker thread)."""
+    out = brain.client.chat.completions.create(model=config.MODEL, max_tokens=700, extra_body=brain._extra,
+                                               messages=[{"role": "user", "content": prompt}])
+    return out.choices[0].message.content or ""
+
+
+async def memory_loop() -> None:
+    """Once a conversation has gone quiet (memory.QUIET_S), its summary and any notes worth keeping."""
+    loop = asyncio.get_running_loop()
+    while True:
+        await asyncio.sleep(20)
+        if memory.notebook.due() and not thinking:
+            kept = await loop.run_in_executor(None, memory.notebook.summarize, _ask_for_summary)
+            if kept["summary"] or kept["notes"]:
+                print(f"(memory: kept a summary{' and ' + str(len(kept['notes'])) + ' notes' if kept['notes'] else ''})")
+
+
 lesson = voices.Lesson()          # someone is recording their voice (voices.py)
 _naming: tuple[voices.Turn, float] | None = None   # they asked, and he asked who they are: their turn, and until when
 
@@ -1778,6 +1807,8 @@ async def converse(question: str, ended_at: float | None = None, heard_at: float
         print(f"  (who: {speaker.name or 'not sure'}, {speaker.confidence:.0%}"
               f"{f', maybe {speaker.maybe}' if speaker.maybe else ''}; {speaker.how or 'nothing to go by'})")
         who.asker.learn(turn, speaker)
+    memory.context.speaker = sure_speaker(spoken_at)   # whose memories he may use in this reply
+    memory.context.in_view = [n for n in people.recognizer.here() if not people.recognizer.hides(n)]
     notes = " ".join(n for n in (faces_note, voice_note, personality.language_note(question), notes) if n)
     if notes:
         print("  " + notes)
@@ -1802,6 +1833,7 @@ async def converse(question: str, ended_at: float | None = None, heard_at: float
         return False
     if reply.text:
         eyes.last_said = reply.text
+        memory.notebook.heard(speaker, question, reply.text)   # in RAM until the conversation is summarized
         if config.DEBUG_TTS_CHECK and reply.pcm:
             loop.run_in_executor(None, check_tts, reply.text, b"".join(reply.pcm))
     awake_until = max(awake_until, time.time() + config.AWAKE_SECONDS)   # a drawing may keep him up longer
@@ -1894,6 +1926,7 @@ def console_state() -> dict:
         "first_hello": first_hello.status(),
         "voices": voices.recognizer.status(),
         "who": who.asker.status(),
+        "memory": memory.store.status(),
         "robot_mic_ago": round(time.time() - robot_mic_at, 1) if robot_mic_at else None,
     }
 
@@ -2088,6 +2121,10 @@ async def _console_command(action: str, payload: dict) -> dict:
             asyncio.create_task(say_first_hello(practice=True))
         else:
             raise ValueError("do must be arm, cancel or practice")
+    elif action == "memory":
+        # the dashboard's Memory card: {"delete": "<id>"} deletes one note or summary
+        if not memory.store.delete(str(payload.get("delete") or "")):
+            raise ValueError("no such memory (deleted already?)")
     elif action == "update_result":
         asyncio.create_task(update_result(str(payload.get("result")), payload.get("says") or []))   # the launcher's
     elif action == "settings_reload":
@@ -2465,16 +2502,20 @@ async def main() -> None:
     apply_settings(settings.load())
     loop = asyncio.get_running_loop()
     main_loop = loop
+    if memory.ENABLED:
+        memory.store.load()
+        print(f"long memory: {len(memory.store.notes)} notes, {len(memory.store.summaries)} summaries")
     brain = RobotBrain(
         ABILITIES, quick=computer.QUICK | music.QUICK,
         extra_tools=lambda: [weather.tool()] + music.tools() + music.beside(computer.tools(computer.controller)) + (
             [focus_mode.TOOL, watch_mode.TOOL] if decisions.available() else []) + (
-            [people.TOOL] if people.recognizer.enabled else []),   # both need the Decisions API
+            [people.TOOL] if people.recognizer.enabled else []) + (   # both need the Decisions API
+            [memory.TOOL] if memory.ENABLED else []),
         # Pictionary: he never names the drawing up now, and says nothing before checking a guess (he'd guess the
         # result, or the answer)
         unsayable=lambda sentence: game.playing and pictionary.names(game.secret, sentence),
         wordless=lambda: {"pictionary"} if game.playing else set(),
-        extra_prompt=first_hello.persona)
+        extra_prompt=lambda: first_hello.persona() + memory.store.prompt(memory.context))
     tracker = Tracker(eyes, lambda p, t, on: loop.call_soon_threadsafe(head_moves.put_nowait, (p, t, on)))
     body = Body(send_to_robot, tracker)
     tracker.free = lambda: (robot_socket is not None and not body.moving() and not body.talking and not thinking
@@ -2529,6 +2570,7 @@ async def main() -> None:
         rate_task = asyncio.create_task(camera_rate_loop())
         mic_task = asyncio.create_task(mic_watch())
         hello_task = asyncio.create_task(first_hello_loop()) if first_hello.name else None
+        memory_task = asyncio.create_task(memory_loop()) if memory.ENABLED else None
         if config.LISTEN_ON_START:
             await start_listening()
         try:
@@ -2541,6 +2583,8 @@ async def main() -> None:
             mic_task.cancel()
             if hello_task is not None:
                 hello_task.cancel()
+            if memory_task is not None:
+                memory_task.cancel()
             if ears is not None:
                 stop_listening()
 
