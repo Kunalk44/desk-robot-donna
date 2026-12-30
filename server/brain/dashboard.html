@@ -734,6 +734,8 @@
           <div class="set"><label class="check"><input type="checkbox" name="vision.perception" aria-describedby="vphint"> Notice faces and waves</label>
             <p class="hint" id="vphint">Two small models on this computer (nothing leaves it): faces (smiling, looking at him, how far; a one-line note next to the picture when you ask what he sees) and hands, for a wave. Objects and what you hold he reads from the picture itself.</p>
             <label class="check"><input type="checkbox" name="vision.gestures"> A wave wakes him</label></div>
+          <div class="set"><label class="check"><input type="checkbox" name="vision.face_talker" aria-describedby="fthint"> Turn to whoever talks to him</label>
+            <p class="hint" id="fthint">Spoken to with no one he knows in view, he looks round until he finds a face he recognizes, then stays on it. "Rocky, stop following me" turns it off; "look at us when we talk" turns it on.</p></div>
           <fieldset class="set"><legend class="k">Camera stream</legend>
             <div class="choices"><label><input type="radio" name="vision.stream" value="vga"> Sharp (640×480)</label>
               <label><input type="radio" name="vision.stream" value="qvga"> Light (320×240, less WiFi)</label></div></fieldset>
@@ -1386,6 +1388,7 @@ const FaceKit = (() => {
     { sec: "listening", key: "VAD_THRESHOLD",    name: "Hears speech above",   help: "lower = more sensitive",       min: 0.1, max: 0.95, step: 0.05 },
     { sec: "listening", key: "TURN_THRESHOLD",   name: "Sure you're finished", help: "raise if he cuts you off",     min: 0.1, max: 0.95, step: 0.05 },
     { sec: "listening", key: "TURN_MAX_SILENCE", name: "Longest pause",        help: "seconds he waits when unsure", min: 0.5, max: 6,    step: 0.1, unit: " s" },
+    { sec: "listening", key: "NEARBY_LEVEL",     name: "Ignores talk quieter than", help: "0 = hears the whole room · \u201chey\u201d + his name always works", min: 0, max: 0.2, step: 0.001 },
   ];
   const VOICE = [
     { sec: "voice", key: "TTS_LEVEL",       name: "Voice level", help: "loudness he's held to",                  min: 0.08, max: 0.40, step: 0.01 },
@@ -1805,7 +1808,7 @@ const FaceKit = (() => {
     wrap.innerHTML = `<label class="k" for="${id}">${d.name}</label>
       <div class="slide"><input type="range" id="${id}" name="${d.sec}.${d.key}" min="${d.min}" max="${d.max}" step="${d.step}"><output for="${id}"></output></div>
       <p class="hint" style="margin:0">${d.help}</p>`;
-    const out = wrap.querySelector("output"); out.dataset.unit = d.unit || ""; out.dataset.fixed = d.step >= 1 ? "0" : d.step < 0.1 ? "2" : "1";
+    const out = wrap.querySelector("output"); out.dataset.unit = d.unit || ""; out.dataset.fixed = d.step >= 1 ? "0" : d.step < 0.01 ? "3" : d.step < 0.1 ? "2" : "1";
     into.appendChild(wrap);
   }
   TUNES.forEach(d => sliderRow($("tunes"), d)); VOICE.forEach(d => sliderRow($("voicetunes"), d));
@@ -1910,7 +1913,7 @@ const FaceKit = (() => {
   form.addEventListener("change", ev => { if (ev.target.type !== "range") changed(ev.target, 0); });
   form.addEventListener("submit", ev => ev.preventDefault());
   $("advanced").addEventListener("input", ev => changed(ev.target, 350));
-  $("advreset").onclick = () => save({ listening: { VAD_THRESHOLD: null, TURN_THRESHOLD: null, TURN_MAX_SILENCE: null },
+  $("advreset").onclick = () => save({ listening: { VAD_THRESHOLD: null, TURN_THRESHOLD: null, TURN_MAX_SILENCE: null, NEARBY_LEVEL: null },
                                        voice: { TTS_LEVEL: null, TTS_HIGHPASS_HZ: null, TTS_PRESENCE_DB: null } }, "listening")
                                  .then(() => toast("Back to the defaults · restart the server to apply them"));
   $("tzauto").onclick = () => { $("tz").value = ""; save({ clock: { timezone: "" } }, "clock"); };

@@ -56,6 +56,14 @@ class HighPass:
         return out
 
 
+def loudness(levels: list[float]) -> float:
+    """How loud a turn is, from the levels of its chunks with speech: what its loudest half second reaches (of a
+    short one, its loudest quarter), so pauses, soft syllables and one clatter don't decide it."""
+    if not levels:
+        return 0.0
+    return sorted(levels, reverse=True)[min(int(0.5 / CHUNK_SECONDS) - 1, len(levels) // 4)]
+
+
 class Segmenter:
     """Feed float32 audio in (any block size); get whole turns (numpy arrays) out.
 
@@ -76,10 +84,12 @@ class Segmenter:
         pre_roll: float = 0.3,
         min_length: float = 0.4,
         max_length: float = 15.0,
+        floor: Callable[[], float] | None = None,
     ) -> None:
         self.vad = vad
         self.judge = judge
         self.on_speech_start = on_speech_start
+        self.floor = floor or (lambda: 0.0)   # quieter than this, right now, is faraway talk (config.NEARBY_LEVEL)
         self.pre_roll: deque[np.ndarray] = deque(maxlen=max(1, int(pre_roll / CHUNK_SECONDS)))
         self.min_chunks = int(min_length / CHUNK_SECONDS)
         self.max_chunks = int(max_length / CHUNK_SECONDS)
@@ -88,7 +98,8 @@ class Segmenter:
         self._last_push = 0.0
         self.current: list[np.ndarray] = []
         self.quiet_run = 0
-        self.speech_chunks = 0
+        self.levels: list[float] = []   # of this turn's chunks with speech
+        self.level = 0.0                # how loud the finished turn was (loudness())
         self.speaking = False
         self.announced = False   # on_speech_start fired for this turn
         self.started_at = 0.0    # wall-clock time the current turn began
@@ -152,8 +163,9 @@ class Segmenter:
         if self.speaking:
             threshold = max(0.01, threshold - 0.15)
         loud = prob > threshold
+        level = float(np.sqrt(np.mean(chunk * chunk)))
         with self._recent_lock:
-            self._recent.append((time.time(), float(np.sqrt(np.mean(chunk * chunk))), prob, loud))
+            self._recent.append((time.time(), level, prob, loud))
         if not self.speaking:
             self.pre_roll.append(chunk)
             if loud:
@@ -163,17 +175,18 @@ class Segmenter:
                 self._last_loud_at = self.started_at
                 self.current = list(self.pre_roll)
                 self.quiet_run = 0
-                self.speech_chunks = 1
+                self.levels = [level]
                 self._next_check = self.pause_chunks
             return None
 
         self.current.append(chunk)
         if loud:
             self.quiet_run = 0
-            self.speech_chunks += 1
+            self.levels.append(level)
             self._last_loud_at = time.time()
             self._next_check = self.pause_chunks
-            if not self.announced and self.speech_chunks >= self.confirm_chunks:
+            # (faraway talk isn't announced: it mustn't cut off a reply)
+            if not self.announced and len(self.levels) >= self.confirm_chunks and loudness(self.levels) >= self.floor():
                 self.announced = True
                 if self.on_speech_start is not None:
                     self.on_speech_start()
@@ -203,6 +216,7 @@ class Segmenter:
         self.current = []
         self.pre_roll.clear()
         self.last_decision = why
+        self.level = loudness(self.levels)
         if len(turn) - self.quiet_run < self.min_chunks:
             return None  # a click or a cough, not words
         return np.concatenate(turn)
@@ -317,21 +331,25 @@ def _save_wav(audio: np.ndarray, path: str) -> None:
 
 class Ears:
     """Owns the microphone stream and a worker thread. Calls
-    on_utterance(text, started_at, ended_at) from the worker thread for every
-    turn heard: started_at is when the person began talking, ended_at when
-    their last word ended. on_speech_start() is called (same thread) once a
-    new turn has lasted CANCEL_MIN_SPEECH."""
+    on_utterance(text, started_at, ended_at, level) from the worker thread for
+    every turn heard: started_at is when the person began talking, ended_at
+    when their last word ended, level how loud they were (loudness()).
+    on_speech_start() is called (same thread) once a new turn has lasted
+    CANCEL_MIN_SPEECH and is at least as loud as floor() says."""
 
     def __init__(
         self,
-        on_utterance: Callable[[str, float, float], None],
+        on_utterance: Callable[[str, float, float, float], None],
         on_speech_start: Callable[[], None] | None = None,
         device: int | str | None = None,
         on_turn_end: Callable[[], None] | None = None,
+        floor: Callable[[], float] | None = None,
+        voices=None,
     ) -> None:
         self.on_utterance = on_utterance
         self.on_turn_end = on_turn_end      # the moment a turn ends, before it's transcribed
         self.transcribing = False           # a turn is being turned into text right now
+        self.voices = voices                # tells who is talking (voices.Recognizer); None: nobody does
         self.device = device
         self.device_name = "?"
         self.mac_error: str | None = None  # why the Mac mic could not be opened, if it couldn't
@@ -340,10 +358,11 @@ class Ears:
         self.source = "mac"             # "mac" or "robot": whose audio is live
         self.level = 0.0                # RMS of the latest live block (for `mic`)
         self._blocks: queue.Queue[np.ndarray | None] = queue.Queue()
+        self._shown = (0.0, 0.0)        # the turn last handed to `voices` unfinished, and how much speech it had
         self._stream = None
         self._worker: threading.Thread | None = None
         self._highpass = HighPass()
-        self._segmenter = Segmenter(SileroVAD(), SmartTurn(), on_speech_start)
+        self._segmenter = Segmenter(SileroVAD(), SmartTurn(), on_speech_start, floor=floor)
         self.transcriber = Transcriber()
 
     def set_source(self, source: str) -> None:
@@ -462,6 +481,23 @@ class Ears:
             self.level = float(np.sqrt(np.mean(block * block)))
             self._blocks.put(block)
 
+    def _show_voice(self, utterance: np.ndarray | None) -> None:
+        """Hand the voice to whoever tells who it is: the finished turn, and every second of speech before that, so
+        he can know who it is while they're still talking."""
+        s = self._segmenter
+        if self.voices is None or not self.voices.wanted:
+            return
+        seconds = len(s.levels) * CHUNK_SECONDS
+        if utterance is not None:
+            speech = utterance[:len(utterance) - max(0, s.quiet_run - 3) * VAD_CHUNK]   # without the silence after it
+            self.voices.hear(speech, s.started_at, seconds, True)
+        elif s.speaking and s.quiet_run == 0:
+            if s.started_at != self._shown[0]:
+                self._shown = (s.started_at, 0.0)
+            if seconds - self._shown[1] >= 1.0:
+                self._shown = (s.started_at, seconds)
+                self.voices.hear(np.concatenate(s.current), s.started_at, seconds, False)
+
     def _run(self) -> None:
         segmenter = self._segmenter
         while True:
@@ -469,6 +505,7 @@ class Ears:
             if block is None:
                 return
             utterance = segmenter.push(block)
+            self._show_voice(utterance)
             if utterance is None:
                 continue
             if self.on_turn_end is not None:
@@ -486,6 +523,7 @@ class Ears:
             finally:
                 self.transcribing = False
             heard_in = " in Hindi/Punjabi" if self.transcriber.language != "en" else ""
-            print(f"  (turn: {segmenter.last_decision}; transcribed{heard_in} in {time.time() - t0:.2f}s)")
+            print(f"  (turn: {segmenter.last_decision}; transcribed{heard_in} in {time.time() - t0:.2f}s; "
+                  f"level {segmenter.level:.4f})")
             if text:
-                self.on_utterance(text, segmenter.started_at, segmenter.ended_at)
+                self.on_utterance(text, segmenter.started_at, segmenter.ended_at, segmenter.level)

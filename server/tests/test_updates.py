@@ -113,7 +113,7 @@ class ConversationTests(unittest.TestCase):
         async def go():
             for text in texts:
                 now = time.time()
-                await main._handle_heard((text, now, now, now))
+                await main._handle_heard((text, now, now, now, 1.0))
         asyncio.run(go())
 
     def test_check_then_yes(self):

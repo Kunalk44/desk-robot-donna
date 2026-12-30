@@ -199,7 +199,7 @@ class BrainTests(Base):
 
         self.brain = mock.Mock(history=[])
         for name, value in (("first_hello", self.h), ("send_to_robot", send), ("say", say), ("robot_socket", object()),
-                            ("brain", self.brain), ("awake_until", 0.0), ("speaker_out", "robot"), ("tracker", None),
+                            ("brain", self.brain), ("awake_until", 0.0), ("_call_until", 0.0), ("speaker_out", "robot"), ("tracker", None),
                             ("camera_rate", (0.0, "")), ("converse", mock.AsyncMock(return_value=True)),
                             ("robot_speak_done", asyncio.Event())):
             p = mock.patch.object(main, name, value)
@@ -209,7 +209,7 @@ class BrainTests(Base):
     def hear(self, text):
         now = time.time()
         with mock.patch.object(main, "strip_wake_word", lambda t: (t.startswith("hey rocky"), t[10:].strip())):
-            asyncio.run(main._handle_heard((text, now, now, now)))
+            asyncio.run(main._handle_heard((text, now, now, now, 1.0)))
 
     def run_loop(self, seconds=0.6):
         async def go():

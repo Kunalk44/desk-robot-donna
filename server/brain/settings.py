@@ -64,6 +64,7 @@ SCHEMA: dict[str, dict[str, tuple]] = {
         "snapshot":         ("xga", "choice", ("off", "svga", "xga", "uxga")),  # sharp still when he looks
         "perception":       (True, "bool", None),        # local detectors: faces, and hands for a wave
         "gestures":         (True, "bool", None),        # a wave wakes him
+        "face_talker":      (False, "bool", None),       # turns to whoever talks to him (finder.py)
         "stream":           ("vga", "choice", ("qvga", "vga")),   # the camera stream: 320x240 or 640x480
     },
     "character": {
@@ -95,6 +96,7 @@ SCHEMA: dict[str, dict[str, tuple]] = {
         "VAD_THRESHOLD":    (None, "float", (0.1, 0.95)),
         "TURN_THRESHOLD":   (None, "float", (0.1, 0.95)),
         "TURN_MAX_SILENCE": (None, "float", (0.5, 6.0)),
+        "NEARBY_LEVEL":     (None, "float", (0.0, 0.2)),   # quieter than this is faraway talk; 0 = off
     },
     "voice": {
         "TTS_LEVEL":        (None, "float", (0.08, 0.40)),
