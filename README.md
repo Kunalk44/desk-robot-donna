@@ -426,7 +426,8 @@ also watch the stream a few times a second:
 - **Hands**: MediaPipe's hand model, watching for a wave. A wave wakes him
   up.
 - **A look**: face him for about 2 seconds without a word and he starts the
-  conversation (`brain/opener.py`; within about a metre). At most every 10
+  conversation (`brain/opener.py`; within about a metre). For 5 minutes after a
+  talk with him he only goes on with that talk, and not before 90 seconds. At most every 10
   minutes, less often when nobody answers, and not while people talk or music plays, at
   night, or for an hour after "be quiet". "Hey Rocky, stop starting
   conversations" turns it off, "you can start conversations" back on. While

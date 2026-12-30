@@ -7,8 +7,8 @@ main.py does the talking (opener_loop).
     OPENERS_ASLEEP   also while he's asleep. His camera is off then, because it heats him, so he peeks: on for
                      PEEK_FOR seconds every PEEK_EVERY, and longer only while someone is looking back
 
-He keeps quiet: before the first hello (first_hello.py) has happened; for QUIET_S after anyone, him included, has
-talked; for GAP_S after his last opener, twice as long each time nobody answered it; until you look away and back; at
+He keeps quiet: before the first hello (first_hello.py) has happened; for TALK_S after a talk with him (from
+TOPIC_AFTER_S he may go on with that talk, nothing else), and QUIET_S after any other voice; for GAP_S after his last opener, twice as long each time nobody answered it; until you look away and back; at
 night (the dashboard's night hours); while music plays; once told to be quiet (HUSH_S) or to sleep (until you say his name); and when hot.
 """
 
@@ -26,7 +26,9 @@ LOOKS = 4             # ... with at least this many pictures of it ...
 SHARE = 0.7           # ... this much of them looking at him: one blink or bad picture doesn't undo it
 LOST_S = 1.0          # no look at him for this long: that look is over
 AWAY_S = 0.8          # pictures of nobody looking for this long: they really did look away
-QUIET_S = 30.0        # since anyone last talked
+QUIET_S = 30.0        # since he last heard a voice, whoever it was for
+TALK_S = 300.0        # since they last talked with him: a pause isn't an invitation
+TOPIC_AFTER_S, TOPIC_S = 90.0, 1800.0   # between these two after a talk, he opens with what it was about
 GAP_S = 600.0         # between openers
 GAP_MAX_S = 7200.0    # ... however many went unanswered
 ANSWER_S = 40.0       # no answer in this long: it went unanswered
@@ -47,7 +49,10 @@ IDEAS = [
     "Say one funny thing about being a small robot on a desk.",
     "Ask what they think about something small and fun: a would-you-rather, or a silly choice.",
 ]
-# ... unless something about this person fits better.
+# ... unless they talked a while ago, or something about this person fits better.
+TOPIC = ("You talked with them about {} ago. Pick up the last thing you two talked about: offer to go on with it if "
+         "it felt unfinished, or ask or add one thing about it, and make clear what you mean. Don't bring up anything "
+         "unrelated, and no random facts.")
 FOLLOW_UP = 'You know this about them, to ask about some time: "{}". Ask how it went or is going, if the time is right for it.'
 LIKE = 'You know this about them: "{}". Say or ask one small thing that goes with it.'
 NEW = "You have not talked with them before: say how glad you are to meet them, and ask them one easy, fun question."
@@ -90,7 +95,8 @@ def note(idea: str, names: list[str]) -> str:
 MIN_WIDTH = 0.055     # of the picture: under 2 m away. Smaller faces are guesswork
 STRANGER_WIDTH = 0.10 # about 1 m: he only talks to a face he doesn't know from here (it may be on a TV further off)
 EYES_WIDTH = 0.10     # from here the eyes are sharp enough to count; further off, only the head
-MAX_ANGLE = 16.0      # degrees off him, sideways or up and down
+MAX_ANGLE = 10.0      # degrees off him in all, for someone straight in front of him ...
+MAX_ANGLE_SIDE = 7.0  # ... and at the edge of the picture: from there he's easily just near what they're looking at
 EYE_YAW, EYE_PITCH = 35.0, 30.0   # degrees at an eye's full swing (the face model's scores run 0..1)
 
 
@@ -104,6 +110,11 @@ def gaze(matrix, shapes: dict[str, float], eyes: bool) -> tuple[float, float]:
         yaw += EYE_YAW * (s("OutLeft") + s("InRight") - s("InLeft") - s("OutRight")) / 2
         pitch += EYE_PITCH * (s("UpLeft") + s("UpRight") - s("DownLeft") - s("DownRight")) / 2
     return yaw, pitch
+
+
+def at_him(yaw: float, pitch: float, side: float) -> bool:
+    """Is that gaze meant for him? side: how far from the middle of the picture the face is, 0..1 (the edge)."""
+    return math.hypot(yaw, pitch) <= MAX_ANGLE - (MAX_ANGLE - MAX_ANGLE_SIDE) * min(1.0, side)
 
 
 class Gaze:
@@ -143,8 +154,10 @@ class Gaze:
             if min(shapes.get("eyeBlinkLeft", 0), shapes.get("eyeBlinkRight", 0)) > 0.6:
                 continue   # eyes closed
             yaw, pitch = gaze(res.facial_transformation_matrixes[0], shapes, fw >= EYES_WIDTH * w)
-            self.last = f"{yaw:+.0f} deg sideways, {pitch:+.0f} up, face {fw / w:.0%} of the picture"
-            if abs(yaw) <= MAX_ANGLE and abs(pitch) <= MAX_ANGLE:
+            side = abs(float(x + fw / 2) / w * 2 - 1)
+            self.last = (f"{yaw:+.0f} deg sideways, {pitch:+.0f} up, face {fw / w:.0%} of the picture, "
+                         f"{side:.0%} of the way to its edge")
+            if at_him(yaw, pitch, side):
                 return (float(x + fw / 2), float(y + fh / 2)), float(fw / w)
         return None
 
@@ -172,6 +185,8 @@ class Opener:
         self._opened_at = 0.0
         self._waiting = False         # for an answer to it
         self._sound_at = 0.0
+        self._talk_at = 0.0           # when they last talked with him, or he talked
+        self._topic = (0.0, "")       # the last answer he gave: when, and to whom ("": can't tell)
         self._hush_until = 0.0
         self._too_warm = False
         self._ideas: list[str] = []
@@ -217,13 +232,30 @@ class Opener:
         """Someone (or he) is talking."""
         self._sound_at = now
 
+    def talking(self, now: float) -> None:
+        """He's thinking or talking."""
+        self._sound_at = self._talk_at = now
+
+    def talked(self, now: float, name: str) -> None:
+        """He has answered something they said. name: who, or "" if he can't tell."""
+        self.talking(now)
+        self._topic = (now, name)
+
+    def _last_topic(self, names: list[str], stranger_near: bool, now: float) -> str | None:
+        """The last talk to go on with, if it was with the one person looking at him and nobody else is around."""
+        at, name = self._topic
+        if not at or now - at > TOPIC_S or stranger_near or names != [name]:
+            return None
+        minutes = max(1, round((now - at) / 60))
+        return TOPIC.format(f"{minutes} minute{'s' if minutes > 1 else ''}")
+
     def answers(self, started_at: float) -> bool:
         """Is what someone began to say then the answer to his opener? It needs no name."""
         return self._waiting and self._opened_at <= started_at <= self._opened_at + LISTEN_S
 
     def heard(self, now: float, by_name: bool) -> None:
         """Something said to him: an answer, if he just opened. His name ends "go to sleep"."""
-        self.sound(now)
+        self.talking(now)
         if self._waiting:
             self._waiting, self.misses = False, 0
         if by_name and self._hush_until == math.inf:
@@ -245,8 +277,19 @@ class Opener:
         gap = min(GAP_MAX_S, GAP_S * 2 ** min(self.misses, 10))
         return now < self._hush_until or bool(self._opened_at) and now - self._opened_at < gap
 
+    def _quiet(self, now: float, talk: float = TALK_S) -> bool:
+        return now - self._sound_at >= QUIET_S and now - self._talk_at >= talk
+
+    def _may_go_on(self, now: float) -> bool:
+        """Sooner after a talk than TALK_S: is it one he can go on with, with whoever is looking?"""
+        return self._quiet(now, TOPIC_AFTER_S) and self._last_topic(self.who(), self._stranger_near(now), now) is not None
+
+    @staticmethod
+    def _stranger_near(now: float) -> bool:
+        return now - people.recognizer.strangers_at < STRANGERS_S
+
     def ready(self, now: float) -> bool:
-        return not self.opening and not self.resting(now) and now - self._sound_at >= QUIET_S and self.held(now)
+        return not self.opening and not self.resting(now) and self.held(now) and (self._quiet(now) or self._may_go_on(now))
 
     def peek(self, now: float, temperature: float | None) -> bool:
         """Asleep: should the camera be on right now?"""
@@ -256,7 +299,7 @@ class Opener:
             self._too_warm = True
         elif temperature <= PEEK_COOL_C:
             self._too_warm = False
-        if self._too_warm or self.resting(now) or now - self._sound_at < QUIET_S:
+        if self._too_warm or self.resting(now) or not self._quiet(now):
             return False
         checking = self._since and now - self._last <= LOST_S and now - self._since <= PEEK_MOST
         return bool(checking) or now % PEEK_EVERY < PEEK_FOR
@@ -266,8 +309,11 @@ class Opener:
     def began(self, now: float) -> str:
         """He's opening: what the model is told."""
         names = self.who()
-        stranger_near = now - people.recognizer.strangers_at < STRANGERS_S
-        idea = idea_for(names, stranger_near, self._raised, now) if names else STRANGER
+        stranger_near = self._stranger_near(now)
+        idea = STRANGER
+        if names:
+            idea = self._last_topic(names, stranger_near, now) or idea_for(names, stranger_near, self._raised, now)
+        self._topic = (0.0, "")       # each talk once
         self.opening = self._used = True
         self._opened_at = now
         if idea is None:
@@ -286,7 +332,7 @@ class Opener:
         ago = lambda t: round(now - t) if t else None
         return {"on": config.OPENERS, "asleep_too": config.OPENERS_ASLEEP, "too_warm_to_peek": self._too_warm,
                 "resting": self.resting(now), "looking": self.who() if self._last and now - self._last < LOST_S else None,
-                "opened_ago": ago(self._opened_at), "sound_ago": ago(self._sound_at)}
+                "opened_ago": ago(self._opened_at), "sound_ago": ago(self._sound_at), "talk_ago": ago(self._talk_at)}
 
 
 def at_night(screen: dict, now: float | None = None) -> bool:

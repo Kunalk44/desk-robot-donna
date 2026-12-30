@@ -61,6 +61,29 @@ class HoldBackTests(unittest.TestCase):
         self.assertFalse(o.ready(stare(o, T + 5, 3)))
         self.assertTrue(o.ready(stare(o, T + 40, 3)))
 
+    def test_five_minutes_after_a_talk_with_him(self):
+        o = Opener()
+        o.talking(T)                                        # (he can't tell with whom, so nothing to go on with)
+        self.assertFalse(o.ready(stare(o, T + 100, 3)))
+        self.assertFalse(o.ready(stare(o, T + 290, 3)))
+        self.assertFalse(o.peek(T + 290, 60.0))             # nor does he look
+        self.assertTrue(o.ready(stare(o, T + 302, 3)))
+
+    def test_sooner_only_to_go_on_with_that_talk(self):
+        def ready(looking, after, stranger=0.0):
+            o = Opener()
+            o.talked(T, "Ann")
+            for i in range(12):
+                o.look(True, T + after + i / 5, looking)
+            with mock.patch.object(people.recognizer, "strangers_at", stranger):
+                yes = o.ready(T + after + 2.2)
+                return yes, yes and "minutes ago" in o.began(T + after + 2.2)
+        self.assertEqual(ready("Ann", 41), (False, False))     # she was waiting for more of the story
+        self.assertEqual(ready("Ann", 95), (True, True))
+        self.assertEqual(ready("Ben", 95), (False, False))     # not his talk
+        self.assertEqual(ready("", 95), (False, False))
+        self.assertEqual(ready("Ann", 95, T + 95), (False, False))   # someone he doesn't know is near
+
     def test_gap_doubles_until_answered(self):
         o = Opener()
         t = self.opened(o, T)
@@ -93,7 +116,7 @@ class HoldBackTests(unittest.TestCase):
         o.hush(T, float("inf"))
         self.assertFalse(o.ready(stare(o, T + 90000, 3)))
         o.heard(T + 90010, by_name=True)
-        self.assertTrue(o.ready(stare(o, T + 90100, 3)))
+        self.assertTrue(o.ready(stare(o, T + 90400, 3)))
 
     def test_night(self):
         s = settings.defaults()["screen"]
@@ -148,6 +171,11 @@ class GazeTests(unittest.TestCase):
         self.assertLess(abs(yaw), 3)
         self.assertLess(abs(pitch), 3)
         self.assertAlmostEqual(gaze(self.turned(20), back, False)[0], 20)   # too far off to trust the eyes
+
+    def test_looking_near_him_is_not_looking_at_him(self):
+        for yaw, pitch, side, at in ((0, 0, 0, True), (7, -6, 0, True), (-12, -6, 0, False), (9, 9, 0, False),
+                                     (8, 0, 0.1, True), (8, 0, 0.9, False), (5, 3, 1.0, True)):
+            self.assertEqual(opener.at_him(yaw, pitch, side), at, (yaw, pitch, side))
 
     def test_nobody_there(self):
         self.assertIsNone(opener.Gaze().looking(np.zeros((640, 480, 3), np.uint8), None))
@@ -214,9 +242,20 @@ class MainTests(unittest.TestCase):
         self.assertIn("start the conversation", self.asked[0])
 
     def test_what_he_is_told_does_not_ask_for_a_sharp_picture(self):
-        for idea in [*opener.IDEAS, opener.FOLLOW_UP, opener.LIKE, opener.NEW, opener.STRANGER]:
+        for idea in [*opener.IDEAS, opener.TOPIC, opener.FOLLOW_UP, opener.LIKE, opener.NEW, opener.STRANGER]:
             for names in ([], ["Ben"]):
                 self.assertFalse(main.wants_camera(opener.note(idea, names)), idea)
+
+    def test_a_pause_after_a_story_is_no_invitation(self):
+        with mock.patch.object(main, "speaking_now", lambda: True):
+            self.run_loop()                        # he's telling it
+        self.o._sound_at -= 41
+        self.o._talk_at -= 41
+        self.run_loop()
+        self.assertEqual(self.asked, [])
+        self.o._talk_at -= 300
+        self.run_loop()
+        self.assertEqual(len(self.asked), 1)
 
     def test_never_before_the_first_hello(self):
         for armed in (False, True):
@@ -251,7 +290,7 @@ class MainTests(unittest.TestCase):
             with p:
                 self.run_loop()
             self.assertEqual(self.asked, [], p.attribute)
-            self.o._sound_at = 0.0
+            self.o._sound_at = self.o._talk_at = 0.0
 
     def test_asleep_only_if_allowed(self):
         main.awake_until = 0.0
@@ -293,7 +332,7 @@ class MainTests(unittest.TestCase):
 
     def test_told_to_be_quiet(self):
         self.hear("Can you be quiet please")
-        self.o._sound_at = 0.0
+        self.o._sound_at = self.o._talk_at = 0.0
         self.run_loop()
         self.assertEqual(len(self.asked), 1)       # only the answer to that
 
@@ -381,6 +420,24 @@ class ProfileTests(unittest.TestCase):
         self.m.add("Ann likes tulips", "Ann", kind="like", now=T)
         self.assertIsNone(idea_for(["Ann"], True, set(), T))
         self.assertIsNone(idea_for(["Ann", "Cal"], False, set(), T))
+
+    def test_picks_up_the_last_talk_with_that_person(self):
+        self.m.add("Ann likes tulips", "Ann", kind="like", now=T)
+
+        def opens(talked_with, looking, after=360.0, stranger=0.0):
+            o = Opener()
+            o.talked(T, talked_with)
+            for i in range(12):
+                o.look(True, T + after + i / 5, looking)
+            with mock.patch.object(people.recognizer, "strangers_at", stranger):
+                return o, o.began(T + after + 3)
+        o, said = opens("Ann", "Ann")
+        self.assertIn("about 6 minutes ago", said)
+        self.assertNotIn("tulips", said)
+        self.assertNotIn("minutes ago", o.began(T + 1000))          # once
+        for case in (("Ben", "Ann"), ("", "Ann"), ("Ann", "Ben"), ("", ""), ("Ann", "Ann", 2000),
+                     ("Ann", "Ann", 360, T + 360)):                 # someone else's talk, too long ago, or a stranger near
+            self.assertNotIn("minutes ago", opens(*case)[1], case)
 
     def test_family_he_has_not_talked_with(self):
         self.assertEqual(idea_for(["Cal"], False, set(), T), opener.NEW)

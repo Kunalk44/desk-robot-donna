@@ -1808,7 +1808,9 @@ async def opener_loop() -> None:
         await asyncio.sleep(0.25)
         try:
             now = time.time()
-            if _you_first(now):
+            if thinking or speaking_now():
+                opener.talking(now)
+            elif _you_first(now):
                 opener.sound(now)
             elif (opener.ready(now) and opener_allowed() and now >= drawing_until and not _he_asked(now)
                     and not _head_busy() and _hello is None):
@@ -2228,6 +2230,9 @@ async def converse(question: str, ended_at: float | None = None, heard_at: float
         return False
     if reply.text:
         eyes.last_said = reply.text
+        if spoken_at is not None:
+            near = memory.context.in_view
+            opener.talked(time.time(), asked_by or (near[0] if len(near) == 1 else ""))
         memory.notebook.heard(asked_by, question, reply.text)   # in RAM until the conversation is summarized
         if asked_by and memory.ENABLED:
             memory.store.talked(asked_by)                        # their profile: when he last talked with them
