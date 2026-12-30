@@ -5,18 +5,19 @@ and turns each into a direction: where the head pointed plus how far off the mid
 View goes to finder.py (which looks for whoever is talking), and when the head should follow, _steer() turns it. The
 proposed head pose goes into an outbox; main.py sends it to the robot.
 
-The head moves like eyes do: one smooth turn onto the face, then still. Correcting it on every frame gave many small
-moves instead, and with a neck that stuck, ever bigger ones, up to the end of its reach (2026-12-30). A frame also shows
-the head as it was some time ago, and nobody knows quite how long: WiFi can hold pictures back for a second. So only
-pictures taken with the head at rest
-count (a copy of the firmware's motion profile, class Motion, knows when it got there, and pictures that arrive late in
-a clump are skipped), and a face within TRACK_START of the middle is close enough: no constant small moves.
+The head moves like eyes do: one smooth turn onto the face, then still. A frame shows the head as it was some time ago,
+and nobody knows how long: usually 0.2-0.4 s, but WiFi can hold pictures back for seconds. Believing old pictures, he
+turns again and again after a face he is already past. So after a turn he waits until the picture itself has changed and
+come to rest (_settled), and only then believes where faces are. A face within TRACK_START of the middle is close
+enough: no constant small moves. Once he knows who he's facing, he stays on them: other faces, or things that look like
+one, don't draw him away.
 
 The pan gear has play: after a change of direction the servo turns a few degrees before the head comes along. Motion
 keeps track of that too, and aim() turns that much further.
 
-The camera also says whether a turn really happened (neck.py). If it clearly didn't, the head is left alone for
-NECK_REST_S instead of driving the motor against whatever is holding it.
+If the picture doesn't change although the head was told to turn, or by far less than it should (neck.py), the neck
+isn't following. Then he goes back to where he was, so the motor doesn't push, and tries again after a short rest;
+only after several failures is the neck left alone for longer (RESTS).
 """
 
 from __future__ import annotations
@@ -39,6 +40,9 @@ MODEL = Path(__file__).resolve().parent.parent / "models" / "face_detection_yune
 LATE_GAP_S = 0.7     # no picture for this long: the next ones were probably stuck on the WiFi ...
 LATE_SKIP_S = 0.3    # ... so don't trust what arrives in the first moment after it
 SAME_DEG = 12.0      # a face this close to where one was a moment ago is the same one
+LAG_MAX_S = 4.0      # the picture still hasn't changed this long after a turn: it isn't late, the head didn't turn
+RESTS = (3.0, 20.0, config.NECK_REST_S)   # s to leave the neck alone after its 1st, 2nd, further failures in a row
+TRY_AGAIN_S = 60.0   # ... but someone who says his name gets a try once this much of a long rest is over
 
 
 class Motion:
@@ -137,6 +141,20 @@ class View:
     img: object = None       # ... and in color, for bodies.py
 
 
+@dataclass
+class Move:
+    """A turn that the camera hasn't shown to be over yet."""
+    before: object           # the picture just before it (None: there was none)
+    sure: bool               # ... taken with the head at rest
+    was: float               # where the head was, and where it should end up
+    want: float
+    pan: float               # the pan command before it, to go back to
+    level: bool              # no tilting in it (tilt has no play: that always shows)
+    rested: float = 0.0      # when the head should have come to rest
+    changed: float = 0.0     # when the picture had changed
+    last: object = None      # the picture before this one
+
+
 class Tracker:
     def __init__(self, eyes: Eyes, on_pose: Callable[[float | None, float | None, bool], None]) -> None:
         """on_pose(pan, tilt, tracking) is called from the tracker thread
@@ -165,16 +183,24 @@ class Tracker:
         self.people = None   # main.py: people.recognizer, which says who each face is
         self._lost_reported = True
         self._where: tuple[float, float] | None = None   # where the face it follows was last
-        self._names: list[tuple[float, float, float, str]] = []   # recognized lately: (when, pan, tilt, name)
+        self._where_at = 0.0
         self._prev_at = self._late_until = 0.0
         self._ready = 0          # pictures in a row that said "turn"
+        self._offs = (0.0, 0.0)  # where the last of them had the face
         self._turns: deque[tuple[float, int]] = deque(maxlen=4)   # recent pan turns: when, which way
         self._calm_until = 0.0
-        self._vain: list = []    # turns the same way, one after the other, that brought the face no nearer the middle:
-        #                          [which way, how far off it was, how many, the picture and head angle before them, when, and the pan sent before]
-        self._vain_rest = 10.0   # s to rest when the picture can't tell; longer each time, until a turn works again
         self._gain = 1.0         # how much of the way a turn goes: less after overshooting
-        self._check: tuple[object, float, float] | None = None   # before the last big turn: picture, head angle, when
+        self._move: Move | None = None
+        self.judging = True      # neck.measure() does its own
+        self.fails: list[float] = []     # when the neck didn't follow, since it last did
+        self._seen_it = True     # the pictures showed the last turn: they're up to date
+        self._lags: deque[float] = deque([0.0], maxlen=4)   # how much later than TRACK_LATENCY_S the last turns showed
+        self._good_pan = 0.0     # the last pan command that they showed
+        self._unmoved = 0        # small turns in a row that changed nothing
+        self._after: tuple[float, float, float] | None = None   # the last turn to a face: its offsets, how far it went
+        self._glued = 0          # turns in a row that left a face at the same spot in the picture
+        self._spot: tuple[float, float, float] | None = None    # ... so it's no face: where, and ignored until when
+        self.same = neck.same
         self.motion = {"pan": Motion(config.TRACK_PAN_SPEED, config.TRACK_PAN_ACCEL, config.TRACK_PAN_PLAY),
                        "tilt": Motion(config.TRACK_TILT_SPEED, config.TRACK_TILT_ACCEL)}
 
@@ -189,16 +215,105 @@ class Tracker:
     # Called from main.py when it moves the head itself, so we stay in sync.
     def note_pose(self, pan: float | None = None, tilt: float | None = None) -> None:
         now = self.clock()
+        p, t = self.motion["pan"], self.motion["tilt"]
+        for m in (p, t):
+            m.advance(now)
+        was, tilted, before = p.head, t.pos, self.pan
         if pan is not None:
-            m = self.motion["pan"]
-            if self._check is None and self.view.gray is not None and self.view.still and \
-                    abs(pan - m.pos) >= neck.STUCK_FROM:
-                self._check = (self.view.gray, m.head, now)
             self.pan = pan
-            self.motion["pan"].set_target(pan, now)
+            p.set_target(pan, now)
         if tilt is not None:
             self.tilt = tilt
-            self.motion["tilt"].set_target(tilt, now)
+            t.set_target(tilt, now)
+        size = max(abs(p.target_head() - was), abs(t.target - tilted))
+        if size >= 4.0:
+            fresh = now - self.view.at < 2.0
+            self._move = Move(self.view.gray if fresh else None, fresh and self.view.still and self._seen_it,
+                              was, p.target_head(), before, abs(t.target - tilted) < 4.0)
+
+    def _settled(self, gray, seen_at: float, rested: bool, now: float) -> bool:
+        """Has the head come to rest in the picture too, after its last turn?"""
+        mv = self._move
+        if mv is None:
+            return rested
+        if rested and not mv.rested:
+            mv.rested = seen_at
+        waited = seen_at - mv.rested if mv.rested else 0.0
+        if not mv.changed:
+            alike = self.same(mv.before, gray)
+            if alike:
+                # A small turn may all go into the play, so that nothing changes: that costs only as long as the
+                # pictures have lately been late. Being wrong is worth one small turn; the
+                # second in a row gets the full wait.
+                small = not self._unmoved and mv.level and abs(mv.want - mv.was) < 16
+                if not mv.rested or waited < (min(LAG_MAX_S, max(0.3, 2 * max(self._lags))) if small else LAG_MAX_S):
+                    return False
+                self._move, self._seen_it = None, True
+                self._did_not_turn(mv, 0.0, now)
+                return True
+            if alike is None and mv.before is not None:      # too dark or bare to tell: a good while is all there is
+                if waited < 1.5:
+                    return False
+                self._move, self._seen_it = None, False
+                return True
+            mv.changed = seen_at
+            if mv.before is not None and mv.rested:
+                self._lags.append(waited)
+        still = self.same(mv.last, gray) if mv.last is not None else False
+        mv.last = gray
+        if not rested:
+            return False
+        want = mv.want - mv.was
+        real = self.measure(mv.before, gray) if mv.sure and abs(want) >= neck.STUCK_FROM else None
+        if not still:            # someone's moving in it, or it's a late one from the middle of the turn
+            if waited < (LAG_MAX_S / 2 if real is None else LAG_MAX_S) and (
+                    real is None or abs(real - want) > 8 or seen_at - mv.changed < 0.8):
+                return False
+        if real is not None and abs(real) < 5 and waited < LAG_MAX_S:
+            mv.before, mv.changed = gray, 0.0      # something else changed (a late picture of the turn before this)
+            return False
+        self._move, self._unmoved, self._seen_it = None, 0, mv.before is not None
+        self._good_pan = self.pan
+        if self.judging and real is not None:
+            if neck.stuck(want, real) and (abs(real) < 5 or real * want > 0):    # (the other way: a wrong reading)
+                self._did_not_turn(mv, real, now)
+            elif real * want > 0:
+                self.fails.clear()
+        return True
+
+    def _did_not_turn(self, mv: Move, real: float, now: float) -> None:
+        """The pictures say the head stayed behind."""
+        want = mv.want - mv.was
+        if not self.judging or not mv.sure or abs(want) < 5.0:
+            return
+        if abs(want) < 16.0:              # it may all have gone into the play, once
+            self._unmoved += 1
+            if self._unmoved < 2:
+                return
+        self._unmoved = 0
+        self.fails = [t for t in self.fails if now - t < 1800] + [now]
+        rest = RESTS[min(len(self.fails), len(RESTS)) - 1]
+        self.stuck_until = now + rest
+        face = self._after
+        print(f"neck: sent from {mv.pan:.0f} to {self.pan:.0f} (head {mv.was:.0f} to {mv.want:.0f}), but the camera saw "
+              f"it turn {real:.0f}" + (f"; the face was {face[0]:+.0f} deg across, {face[1]:+.0f} up" if face else "")
+              + f". Failure {len(self.fails)}: resting it {rest:.0f} s")
+        # Back to where it really is, so the motor doesn't push and the angles are true again.
+        back = self._good_pan if abs(real) < 5 else round(max(-config.TRACK_PAN_LIMIT, min(
+            config.TRACK_PAN_LIMIT, mv.was + real)), 1)
+        self.note_pose(pan=back)
+        self._move, self._good_pan = None, back
+        self.on_pose(back, None, None)
+
+    def called(self) -> bool:
+        """Someone said his name: may the neck be tried, even if it was resting?"""
+        now = self.clock()
+        if now >= self.stuck_until:
+            return True
+        if len(self.fails) < len(RESTS) or now - self.fails[-1] >= TRY_AGAIN_S:
+            self.stuck_until = 0.0
+            return True
+        return False
 
     def _detector(self, w: int, h: int):
         if self._det is None or self._size != (w, h):
@@ -251,8 +366,9 @@ class Tracker:
         self._prev_at = seen_at
         for m in self.motion.values():
             m.advance(now)
-        still = seen_at >= self._late_until and all(m.rested(seen_at - config.TRACK_LATENCY_S)
-                                                    for m in self.motion.values())
+        rested = seen_at >= self._late_until and all(m.rested(seen_at - config.TRACK_LATENCY_S)
+                                                     for m in self.motion.values())
+        still = self._settled(gray, seen_at, rested, now)
         head = {axis: m.head for axis, m in self.motion.items()}
         faces = []
         for box, name in boxes:
@@ -260,16 +376,11 @@ class Tracker:
             off_pan = float(neck.bearing(x + fw / 2, w, neck.pan_fov())) * config.TRACK_PAN_SIGN
             off_tilt = -float(neck.bearing(y + fh / 2, h, neck.tilt_fov())) * config.TRACK_TILT_SIGN
             faces.append(Face(box, head["pan"] + off_pan, head["tilt"] + off_tilt, off_pan, off_tilt, name))
-        if still:
-            self._did_it_turn(gray, now)
-        if looked and still:
-            self._names = [n for n in self._names if now - n[0] < 2.0 and not any(f.name == n[3] for f in faces)] + \
-                          [(now, f.pan, f.tilt, f.name) for f in faces if f.name]
         self.view = View(self.view.seq + 1, seen_at, still, looked, faces, gray, img)
         if not (self.enabled or self.attending):
             self.face = None
             return None
-        target = self._pick(faces, now)
+        target = self._pick(faces, now, still)
         self.face = target.box if target else None
         if target is not None:
             self.last_seen = now
@@ -277,8 +388,10 @@ class Tracker:
             self._lost_reported = False
             self.tracking = True
             if still:
-                self._where = (target.pan, target.tilt)
+                self._where, self._where_at = (target.pan, target.tilt), now
                 self._steer(target, now)
+            else:                # (one of the two pictures that have to agree)
+                self._ready, self._offs = 1, (target.off_pan, target.off_tilt)
         elif self.tracking and still and self._by_body(img, w, h, now):
             pass
         elif self.tracking and now - self.last_seen > config.TRACK_LOST_SECONDS:
@@ -301,11 +414,16 @@ class Tracker:
         if not found:
             return False
         off_pan, off_tilt = bodies.head_from(found[0], w, h)
+        if self._where is not None and abs(self.motion["pan"].head + off_pan - self._where[0]) > 30:
+            return False               # someone else's
         if max(abs(off_pan), abs(off_tilt)) < config.TRACK_START:
             return False               # facing where their head should be already: turned away, perhaps
         self._body_turns += 1
         self.last_seen = now           # (not lost yet)
         pan, tilt = self.aim_at(self.face_at(found[0], off_pan, off_tilt))
+        self._after = (off_pan, off_tilt, 0.0)
+        print(f"tracking: no face, but a body whose head should be {off_pan:+.0f} deg across, {off_tilt:+.0f} up: pan "
+              f"{self.pan:.0f} to {pan:.0f}, tilt {self.tilt:.0f} to {tilt:.0f}")
         self.note_pose(pan, tilt)
         self.on_pose(pan, tilt, True)
         return True
@@ -315,22 +433,31 @@ class Tracker:
         off_pan, off_tilt = off_pan * config.TRACK_PAN_SIGN, off_tilt * config.TRACK_TILT_SIGN
         return Face(box, self.motion["pan"].head + off_pan, self.motion["tilt"].head + off_tilt, off_pan, off_tilt)
 
-    def _pick(self, faces: list[Face], now: float) -> Face | None:
+    def _pick(self, faces: list[Face], now: float, still: bool) -> Face | None:
         """The face to stay on: the person he turned to, else the one he was on, else the biggest."""
+        if self._spot is not None:
+            if now > self._spot[2]:
+                self._spot = None
+            else:
+                faces = [f for f in faces if f.name or math.dist((f.off_pan, f.off_tilt), self._spot[:2]) > 3.0]
         if not faces:
             return None
-        if self.who:
-            for f in faces:
-                if f.name == self.who:
-                    return f
-            for t, pan, tilt, name in self._names:      # recognized a moment ago, though not in this picture
-                near = [f for f in faces if math.hypot(f.pan - pan, f.tilt - tilt) <= SAME_DEG and not f.name]
-                if name == self.who and near:
-                    return near[0]
+        for f in faces:
+            if self.who and f.name == self.who:
+                return f
+        others = [f for f in faces if not (self.who and f.name)]        # (someone else he knows isn't who he faces)
+        if not others:
+            return None
+        if not still:            # their directions aren't true, so this only says someone's there
+            return max(others, key=lambda f: f.box[2] * f.box[3])
         if self._where is not None:
-            near = min(faces, key=lambda f: math.hypot(f.pan - self._where[0], f.tilt - self._where[1]))
-            if math.hypot(near.pan - self._where[0], near.tilt - self._where[1]) <= SAME_DEG:
+            gone = now - self._where_at      # they may have walked on meanwhile; someone he knows, he recognizes again
+            reach = SAME_DEG + (min(8.0, 5 * gone) if self.who else min(28.0, 20 * gone))
+            near = min(others, key=lambda f: math.hypot(f.pan - self._where[0], f.tilt - self._where[1]))
+            if math.hypot(near.pan - self._where[0], near.tilt - self._where[1]) <= reach:
                 return near
+        if self.who or (self._where is not None and now - self.last_seen < 1.5):
+            return None          # not them, as far as he can tell
         return max(faces, key=lambda f: f.box[2] * f.box[3])
 
     def _steer(self, face: Face, now: float) -> None:
@@ -340,9 +467,20 @@ class Tracker:
             self._ready = 0
             return
         self._ready += 1
-        if self._ready < 2:      # one picture can be wrong
+        last, self._offs = self._offs, (face.off_pan, face.off_tilt)
+        if self._ready < 2 or math.dist(last, self._offs) > 5.0:     # one picture can be wrong: two that agree
             return
         self._ready = 0
+        if self._after is not None and not face.name and self._after[2] >= 8 and \
+                math.dist(self._after[:2], self._offs) < 1.5:
+            self._glued += 1
+            if self._glued >= 2:         # however he turns, it stays at that spot in the picture: it isn't a face
+                self._glued, self._after = 0, None
+                self._spot, self._where = (*self._offs, now + 300), None
+                print("tracking: that \"face\" turns along with his head, so it isn't one: ignoring it for 5 min")
+                return
+        else:
+            self._glued = 0
         pan, tilt = self.aim_at(face)
         if abs(pan - self.pan) < 1 and abs(tilt - self.tilt) < 1:
             return               # as far as the neck goes
@@ -354,46 +492,20 @@ class Tracker:
                 self._gain = 1.0
             elif t[-1][1] != way:
                 self._gain = max(0.3, self._gain * 0.6)
+            else:                                # still short of them, so it wasn't too far after all
+                self._gain = min(1.0, self._gain / 0.6)
             pan = round(self.pan + (pan - self.pan) * self._gain, 1)
             t.append((now, way))
-            if self._in_vain(way, abs(face.off_pan), now):
-                return
             if len(t) == 4 and now - t[0][0] < 10 and all(t[i][1] != t[i + 1][1] for i in range(3)):
                 self._calm_until = now + 10      # left, right, left, right: something's off, so rest
                 t.clear()
                 print("tracking: the head was swinging to and fro — resting it 10 s")
                 return
+        print(f"tracking: {face.name or 'a face'} {face.off_pan:+.0f} deg across, {face.off_tilt:+.0f} up: pan "
+              f"{self.pan:.0f} to {pan:.0f}, tilt {self.tilt:.0f} to {tilt:.0f}")
+        self._after = (face.off_pan, face.off_tilt, abs(pan - self.pan))
         self.note_pose(pan, tilt)
         self.on_pose(pan, tilt, True)
-
-    def _in_vain(self, way: int, off: float, now: float) -> bool:
-        """About to turn this way again although the last turns didn't bring the face nearer: is the head following at
-        all? Small turns are too small for _did_it_turn, but together they'd drive a stuck neck to the end of its
-        reach. Someone walking looks the same, so the picture decides; if it can't tell, rest a while."""
-        head, v = self.motion["pan"].head, self._vain
-        if not v or v[0] != way or now - v[5] > 5.0 or off < 0.6 * v[1]:
-            if v and v[0] == way and off < 0.6 * v[1]:
-                self._vain_rest = 10.0
-            self._vain = [way, off, 0, self.view.gray, head, now, self.pan]
-            return False
-        v[1], v[2], v[5] = off, v[2] + 1, now
-        if v[2] < 2:
-            return False
-        expected = head - v[4]
-        real = self.measure(v[3], self.view.gray)
-        self._vain = []
-        if real is not None and real * way >= 0.4 * abs(expected):
-            return False                # it turns: they're on the move
-        rest = config.NECK_REST_S if real is not None else self._vain_rest
-        self._vain_rest = min(config.NECK_REST_S, self._vain_rest * 6)
-        self.stuck_until = now + rest
-        said = "the camera can't tell" if real is None else f"the camera says {real:.0f}"
-        print(f"neck: turned {expected:.0f} deg after a face that got no nearer ({said}) — leaving it alone for "
-              f"{rest:.0f} s")
-        if real is None:                # take those turns back, so that tries after a rest don't add up
-            self.note_pose(pan=v[6])
-            self.on_pose(v[6], None, True)
-        return True
 
     def aim_at(self, face: Face) -> tuple[float, float]:
         """The pan and tilt to send for the head to face someone (an axis that's close enough stays as it is)."""
@@ -405,20 +517,6 @@ class Tracker:
         if abs(face.off_tilt) >= config.TRACK_START / 2:
             tilt = max(lo, min(hi, face.tilt))
         return round(pan, 1), round(tilt, 1)
-
-    def _did_it_turn(self, gray, now: float) -> None:
-        """After a big turn, at rest again: does the picture agree that the head turned?"""
-        if self._check is None:
-            return
-        (before, was, when), self._check = self._check, None
-        expected = self.motion["pan"].head - was
-        if abs(expected) < neck.STUCK_FROM or now - when > 8.0:   # (long ago: the room may have changed)
-            return
-        real = self.measure(before, gray)
-        if neck.stuck(expected, real):
-            self.stuck_until = now + config.NECK_REST_S
-            print(f"neck: told to turn {expected:.0f} deg, the camera says {real:.0f} — leaving it alone for "
-                  f"{config.NECK_REST_S / 60:.0f} minutes")
 
     def _annotate(self, img, face, w: int, h: int) -> bytes:
         cv2.drawMarker(img, (w // 2, h // 2), (90, 90, 90), cv2.MARKER_CROSS, 12, 1)

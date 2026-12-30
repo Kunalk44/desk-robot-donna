@@ -12,7 +12,7 @@ If the voice says who it is (speaker(), optional), he looks for that person, and
 
 It's kept short, since the camera's full rate heats him: FIND_MAX_S at most, not again for FIND_AGAIN_S unless he hears
 his name, and when he's hot only the place he last saw someone. If the camera shows that the head didn't turn when told
-to (tracker.stuck_until), he stops there and then, and doesn't try to turn back.
+to (tracker.stuck_until), he waits a moment and tries that turn once more, and stops if it fails again.
 """
 
 from __future__ import annotations
@@ -27,7 +27,7 @@ from . import bodies, config, neck
 from .tracker import Face, Tracker, View
 
 FIRST_PICTURE_S = 3.0     # the camera is off while he sleeps: this long for its first picture
-NEXT_PICTURE_S = 1.5
+NEXT_PICTURE_S = 4.5      # (a picture that doesn't change after a turn is given up on after 4 s: tracker.LAG_MAX_S)
 NAME_S = 1.2              # a face in view gets this long to be recognized
 EMPTY_LOOKS = 2           # pictures without a face before he looks elsewhere
 BODY_TURNS = 3            # turns toward one body's head before he looks elsewhere
@@ -63,7 +63,10 @@ class Finder:
     def spoken_to(self, called: bool) -> None:
         """Someone said something to him. called: with his name in it."""
         now = self.clock()
-        if self.active or not self.allowed() or now < self.tracker.stuck_until:
+        if self.active or not self.allowed():
+            return
+        if now < self.tracker.stuck_until and not (called and self.tracker.called()):
+            print(f"(not looking for who's talking: his neck is resting for {self.tracker.stuck_until - now:.0f} s)")
             return
         if not called and now - self.failed_at < config.FIND_AGAIN_S:
             return
@@ -100,14 +103,26 @@ class Finder:
                 start, best = (t.pan, t.tilt), None
                 seen: list[float] = []       # directions looked in
                 self._tried = []
+                goal, tried_twice = None, False
                 try:
                     first = self._remembered()
                     if not (t.view.faces and began - t.view.at < 1.0):   # no one in view (or no picture yet, just
                         here = (t.motion["pan"].head, config.FIND_TILT)      # woken): start turning straight away
-                        moved = await self._turn(*self._aimed(*(first or here)))
+                        goal = first or here
+                        moved = await self._turn(*self._aimed(*goal))
                     while True:
                         seen.append(t.motion["pan"].target_head())
-                        found, best = await self._examine(best, FIRST_PICTURE_S if len(seen) == 1 else NEXT_PICTURE_S)
+                        try:
+                            found, best = await self._examine(
+                                best, FIRST_PICTURE_S if len(seen) == 1 else NEXT_PICTURE_S)
+                        except Stuck:
+                            if tried_twice or goal is None or t.stuck_until - self.clock() > 5:
+                                raise
+                            tried_twice = True
+                            seen.pop()
+                            await self.sleep(t.stuck_until - self.clock() + 0.1)
+                            await self._turn(*self._aimed(*goal))
+                            continue
                         if found is not None:
                             return self._stay(found, began)
                         seen.append(t.motion["pan"].head)
@@ -116,6 +131,7 @@ class Finder:
                         there = self._next(seen, first)
                         if there is None:
                             break
+                        goal = there
                         moved = await self._turn(*self._aimed(*there)) or moved
                     if best is not None:
                         await self._turn(*self._aimed(best.pan, best.tilt))
@@ -159,6 +175,10 @@ class Finder:
                 face = max(named, key=_size)
             if face is not None:
                 if not turned_to and max(abs(face.off_pan), abs(face.off_tilt)) > config.TRACK_START:
+                    name, again = face.name, await self._picture(wait)     # a second picture, before turning
+                    near = [f for f in again.faces if _near(f, face)] if again is not None else []
+                    face = min(near, key=lambda f: math.hypot(f.pan - face.pan, f.tilt - face.tilt), default=face)
+                    face.name = name
                     await self._turn(*t.aim_at(face))
                 return face, best
             new = [f for f in view.faces if not f.name and (until is not None or not any(
@@ -265,15 +285,17 @@ class Finder:
     def _stay(self, face: Face, began: float) -> str:
         t = self.tracker
         t.who = face.name
-        t._where = (face.pan, face.tilt)
+        t._where, t._where_at = (face.pan, face.tilt), self.clock()
         t.last_seen = self.clock()
+        t._after = (face.off_pan, face.off_tilt, 0.0)
         t.attending = True
         self.failed_at = 0.0
         self._ended(f"found {face.name or 'someone he does not recognize'}", began)
         return face.name or ""
 
     def _ended(self, how: str, began: float) -> None:
-        self.last = f"{how} ({self.clock() - began:.1f} s)"
+        t = self.tracker
+        self.last = f"{how} ({self.clock() - began:.1f} s, now at pan {t.pan:.0f}, tilt {t.tilt:.0f})"
         print(f"(looking for who's talking: {self.last})")
 
 

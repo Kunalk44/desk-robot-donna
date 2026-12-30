@@ -41,6 +41,11 @@ def bearing(x, width: float, fov: float):
 
 def match(before, after) -> tuple[np.ndarray, np.ndarray, int] | None:
     """The same details of the room in two grayscale pictures: their columns in each, and the picture's width."""
+    m = _match(before, after)
+    return None if m is None else (m[0][:, 0], m[1][:, 0], before.shape[1])
+
+
+def _match(before, after) -> tuple[np.ndarray, np.ndarray] | None:
     import cv2
     if before is None or after is None or before.shape != after.shape:
         return None
@@ -52,8 +57,7 @@ def match(before, after) -> tuple[np.ndarray, np.ndarray, int] | None:
     found = cv2.BFMatcher(cv2.NORM_HAMMING, crossCheck=True).match(da, db)
     if len(found) < MIN_MATCHES:
         return None
-    return (np.array([ka[m.queryIdx].pt[0] for m in found]), np.array([kb[m.trainIdx].pt[0] for m in found]),
-            before.shape[1])
+    return np.array([ka[m.queryIdx].pt for m in found]), np.array([kb[m.trainIdx].pt for m in found])
 
 
 def _agreed(turns: np.ndarray) -> float | None:
@@ -66,31 +70,66 @@ def _agreed(turns: np.ndarray) -> float | None:
 
 
 def turned(before, after, fov: float | None = None) -> float | None:
-    """How far the head turned between two grayscale pictures (deg, + = his right), or None if they don't tell:
-    too dark, too plain, or nothing in common."""
-    m = match(before, after)
+    """How far the head turned between two grayscale pictures (deg, + = his right), or None if they don't tell: too
+    dark, too plain, or too little in common (past about 45 degrees they hardly overlap)."""
+    m = _match(before, after)
     if m is None:
         return None
-    xa, xb, width = m
+    (a, b), (h, w) = m, before.shape
     fov = fov or pan_fov()
-    turn = _agreed((bearing(xa, width, fov) - bearing(xb, width, fov)) * config.TRACK_PAN_SIGN)
-    if turn is not None and abs(turn) < 8.0 and not _alike(before, after, turn, fov):
-        return None      # what matched is on him (the edge of his dome, a smudge), not in the room
-    return turn
+    turns = bearing(a[:, 0], w, fov) - bearing(b[:, 0], w, fov)
+    turn = _agreed(turns)
+    if turn is None:
+        return None
+    # The few details that match can be on him (the edge of his dome, a smudge) or chance. So check the whole
+    # picture: turned by that much, does the one from before look like the one from after?
+    f = w / 2 / math.tan(math.radians(fov / 2))
+    agree = np.abs(turns - turn) <= AGREE_DEG
+    up = math.radians(float(np.median(np.degrees(np.arctan((b[agree, 1] - h / 2) / f))
+                                      - np.degrees(np.arctan((a[agree, 1] - h / 2) / f)))))
+    if not _looks_turned(before, after, math.radians(turn), up, f):
+        return None
+    return turn * config.TRACK_PAN_SIGN
 
 
-def _alike(before, after, turn: float, fov: float) -> bool:
-    """If the head turned only this little, the middle of the picture must look the same, shifted that much."""
+def _looks_turned(before, after, right: float, up: float, f: float) -> bool:
     import cv2
     h, w = before.shape
-    shift = round(w / 2 * math.tan(math.radians(turn * config.TRACK_PAN_SIGN)) / math.tan(math.radians(fov / 2)))
-    x0, x1, y0, y1 = w // 5, w * 4 // 5, h // 5, h * 4 // 5
-    a = cv2.GaussianBlur(before, (0, 0), 6)[y0:y1, max(0, x0 + shift):x1 + shift].astype(np.float32)
-    b = cv2.GaussianBlur(after, (0, 0), 6)[y0:y1, max(0, x0):x1].astype(np.float32)
-    b = b[:, :a.shape[1]]
-    a, b = a[:, :b.shape[1]] - a.mean(), b - b.mean()
+    k = np.array([[f, 0, w / 2], [0, f, h / 2], [0, 0, 1]])
+    pan = np.array([[math.cos(right), 0, -math.sin(right)], [0, 1, 0], [math.sin(right), 0, math.cos(right)]])
+    tilt = np.array([[1, 0, 0], [0, math.cos(up), math.sin(up)], [0, -math.sin(up), math.cos(up)]])
+    warp = k @ tilt @ pan @ np.linalg.inv(k)
+    seen = cv2.warpPerspective(np.full(before.shape, 255, np.uint8), warp, (w, h)) > 250
+    inner = np.zeros(before.shape, bool)
+    inner[h // 10:h * 9 // 10, w // 10:w * 9 // 10] = True      # (not his own edges)
+    seen &= inner
+    if seen.mean() < 0.12:
+        return False
+    a = cv2.GaussianBlur(cv2.warpPerspective(before, warp, (w, h)), (0, 0), 5)
+    return _like(a[seen], cv2.GaussianBlur(after, (0, 0), 5)[seen]) > 0.6
+
+
+def _like(a, b) -> float:
+    a, b = a.astype(np.float32) - a.mean(), b.astype(np.float32) - b.mean()
     size = math.sqrt(float((a * a).sum()) * float((b * b).sum()))
-    return size > 0 and float((a * b).sum()) / size > 0.6
+    return float((a * b).sum()) / size if size > 0 else 0.0
+
+
+SAME = 0.90          # two pictures this much alike were taken with the head pointing the same way
+PLAIN = 5.0          # less light and shade than this: too dark or bare to compare
+
+
+def same(a, b) -> bool | None:
+    """Do two grayscale pictures show the same view? None if there's too little in them to say."""
+    import cv2
+    if a is None or b is None or a.shape != b.shape:
+        return None
+    h, w = a.shape
+    a, b = (cv2.GaussianBlur(cv2.resize(p[h // 10:h * 9 // 10, w // 10:w * 9 // 10], (96, 128),
+                                        interpolation=cv2.INTER_AREA), (0, 0), 1.0) for p in (a, b))
+    if min(a.std(), b.std()) < PLAIN:
+        return None
+    return _like(a, b) >= SAME
 
 
 def stuck(expected: float, real: float | None) -> bool:

@@ -498,16 +498,19 @@ async def neck_check(reach: float) -> None:
     async def go(pan: float):
         await send_to_robot({"type": "pan", "deg": pan})
         tracker.note_pose(pan=pan)
-        tracker._check = None        # this check does its own judging
         sent = time.time()
-        while time.time() - sent < 5.0:
+        while time.time() - sent < 7.0:
             await asyncio.sleep(0.05)
             if tracker.view.still and tracker.view.at > sent + 0.2:
                 return tracker.view.gray
         return None
 
     async with (body.hold() if body is not None else _no_hold()):
-        result = await neck.measure(go, reach)
+        tracker.judging = False      # this check does its own
+        try:
+            result = await neck.measure(go, reach)
+        finally:
+            tracker.judging = True
     for s in result["steps"]:
         print(f"neck check: {s['from']:+.0f} to {s['to']:+.0f}: turned {s['turned']}")
     print(f"neck check: play {result['play']} deg, picture {result['fov']:.0f} deg wide (config says "
@@ -2166,6 +2169,9 @@ async def head_loop() -> None:
     was_tracking = False
     while True:
         pan, tilt, tracking = await head_moves.get()
+        if tracking is None:         # the neck didn't turn: back to where it really is, whoever moved it
+            await send_to_robot({"type": "pan", "deg": pan})
+            continue
         if tracker is not None and not (tracker.enabled or tracker.attending):
             continue
         if tracking != was_tracking:
