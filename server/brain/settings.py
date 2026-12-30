@@ -60,7 +60,7 @@ SCHEMA: dict[str, dict[str, tuple]] = {
         "refresh_min":   (30, "int", (10, 180)),
     },
     "vision": {
-        "every_question":   (True, "bool", None),        # a picture with every question while awake
+        "every_question":   (False, "bool", None),       # a picture with every question, not only ones about seeing
         "snapshot":         ("xga", "choice", ("off", "svga", "xga", "uxga")),  # sharp still when he looks
         "perception":       (True, "bool", None),        # local detectors: faces, and hands for a wave
         "gestures":         (True, "bool", None),        # a wave wakes him

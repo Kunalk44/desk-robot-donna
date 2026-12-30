@@ -270,7 +270,7 @@ SEND_CAMERA_TO_BRAIN = True  # let Rocky see the camera at all (False = no pictu
 #   PERCEPTION             watch the stream with two small local models (brain/perception.py): faces (a short
 #                          note next to the picture with questions about seeing) and hands (for a wave)
 #   GESTURE_REACTIONS      a wave wakes him (objects and what you hold come from the picture, read by the model)
-VISION_EVERY_QUESTION = True
+VISION_EVERY_QUESTION = False
 SNAPSHOT_SIZE = "xga"
 PERCEPTION = True
 PERCEPTION_FPS = 8.0         # looks per second (hands every look; faces every other)
@@ -294,7 +294,10 @@ CAMERA_WORDS = [
     "who is this", "who is that", "who's this", "who's that", "who is here", "who's here", "who is with me",
     "recognize me", "recognise me", "recognize this", "recognise this", "recognize that", "recognise that",
     "describe what", "describe this", "describe that", "describe me", "describe my",
+    "my outfit", "my dress", "my shirt", "my hair", "my makeup", "my nails", "my sweater", "am i smiling",
+    "what do you think of this", "do you like this", "anyone here", "anybody here",
     # the camera, and places in view
+    "behind me", "next to me",
     "your camera", "the camera", "a picture", "a photo", "in front of you", "behind you", "on my desk",
     "on the desk", "in the room", "whiteboard", "on the screen", "on my screen",
     "read this", "read that", "read what", "can you read",
