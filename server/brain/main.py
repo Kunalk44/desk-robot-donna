@@ -47,8 +47,8 @@ import time
 import numpy as np
 import websockets
 
-from . import bodies, computer, config, days, decisions, drawing, faces, interrupt, mouth, music, neck, people, \
-    personality, pictionary, settings, updates, weather
+from . import arrival, bodies, computer, config, days, decisions, drawing, faces, interrupt, mouth, music, neck, \
+    people, personality, pictionary, settings, updates, weather
 from . import focus as focus_mode
 from . import memory
 from . import voices, who
@@ -2890,6 +2890,7 @@ async def main() -> None:
     people.recognizer.start()
     voices.recognizer.start()
     music.controller.start()
+    arrival.start()
     focus.frame = eyes.latest
     focus.busy = focus_busy
     focus.react = focus_react
