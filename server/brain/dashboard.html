@@ -663,9 +663,13 @@
         </div>
         <div class="card" id="memcard" hidden>
           <h2 class="label"><span>Long memory</span><span class="sonar-state" id="memstate">—</span></h2>
+          <h3 class="label">People</h3>
+          <ul class="results" id="mempeople" aria-live="polite"></ul>
+          <h3 class="label">Notes and talks</h3>
           <ul class="results" id="memlist" aria-live="polite"></ul>
           <p class="hint">Notes and conversation summaries, kept only on this computer. Private ones show only whose they
-            are; only their person hears them. Delete anything here; by voice: "forget that", "what do you know about me?"</p>
+            are; only their person hears them. Deleting a person deletes their profile and memories (a guest's voice
+            and learned face too); face photos you added stay in server/people/. Delete anything here; by voice: "forget that", "what do you know about me?"</p>
         </div>
         <div class="card">
           <h2 class="label"><span>Focus</span><span class="sonar-state" id="focusstate">—</span></h2>
@@ -1666,7 +1670,7 @@ const FaceKit = (() => {
   }
 
   // ── long memory ────────────────────────────────────────────────────────
-  let memShown = "";
+  let memShown = ""; let memPeopleShown = "";
   function renderMemory(m) {
     $("memcard").hidden = !m || !m.on;
     if (!m || !m.on) return;
@@ -1677,6 +1681,34 @@ const FaceKit = (() => {
                            + (x.private ? ": private" : ": " + x.text) }))].sort((a, b) => b.at - a.at);
     $("memstate").textContent = (m.mode === "full" ? "full: " : "only when asked: ") + m.notes.length + " notes"
       + (m.mode === "full" || m.summaries.length ? ", " + m.summaries.length + " talks" : "");
+    const day = t => t ? new Date(t * 1000).toLocaleDateString() : "";
+    const ppl = (m.people || []).map(p => {
+      const mine = m.notes.filter(n => n.about.toLowerCase() === p.name.toLowerCase());
+      const likes = mine.filter(n => n.kind === "like" && !n.private).map(n => n.text);
+      const follow = mine.filter(n => n.kind === "follow_up" && !n.private).map(n => n.text);
+      const hidden = mine.filter(n => n.private).length;
+      return { name: p.name, text: [
+        p.name + (p.relation ? " (" + p.relation + ")" : "") + (p.kind === "guest" ? ", guest" : ""),
+        p.first_met ? "met " + day(p.first_met) : "not met yet",
+        p.last_talked ? "last talked " + day(p.last_talked) : "",
+        likes.length ? "likes: " + likes.join("; ") : "",
+        follow.length ? "follow up: " + follow.join("; ") : "",
+        mine.length - likes.length - follow.length - hidden > 0 ? (mine.length - likes.length - follow.length - hidden) + " other notes" : "",
+        hidden ? hidden + " private" : "",
+        "face: " + (p.face_photos ? p.face_photos + " photos" : "no photos") + (p.face_learned ? " + learned" : ""),
+        "voice: " + (p.voice ? "known" : "not taught")].filter(Boolean).join(" · ") };
+    });
+    const pkey = ppl.map(p => p.text).join("|");
+    if (pkey !== memPeopleShown) {
+      memPeopleShown = pkey;
+      $("mempeople").replaceChildren(...ppl.map(p => {
+        const li = document.createElement("li"), span = document.createElement("span"), b = document.createElement("button");
+        span.textContent = p.text; b.type = "button"; b.textContent = "Delete";
+        b.onclick = () => { if (confirm("Delete " + p.name + "'s profile and everything Rocky remembers about them?"))
+          act("memory", { person: p.name }, "Deleted " + p.name + "'s profile and memories"); };
+        li.append(span, " ", b); return li;
+      }));
+    }
     const key = items.map(i => i.id).join();
     if (key === memShown) return;   // only redraw when something changed
     memShown = key;

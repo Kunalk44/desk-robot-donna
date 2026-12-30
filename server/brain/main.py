@@ -1443,6 +1443,8 @@ async def say_first_hello(practice: bool = False) -> bool:
             said += 1
             if said == 1 and not practice:
                 first_hello.happened()
+                if memory.ENABLED:
+                    memory.store.seed(people.roster(), first_meetings())   # her profile: met just now
         if said and not practice and brain is not None:   # so he knows they've met when they answer him
             brain.history += [
                 {"role": "user", "content": f"({people.describe(first_hello.name)}, is in front of you for the very "
@@ -1593,6 +1595,32 @@ def _ask_for_summary(prompt: str) -> str:
     out = brain.client.chat.completions.create(model=config.MODEL, max_tokens=700, extra_body=brain._extra,
                                                messages=[{"role": "user", "content": prompt}])
     return out.choices[0].message.content or ""
+
+
+def first_meetings() -> dict[str, tuple[float, str]]:
+    """Whom he has met already, for their profiles: the first hello (first_hello.py)."""
+    if first_hello.name and first_hello.done_at:
+        gift = f", {config.HUMAN_NAME}'s {config.FIRST_HELLO_GIFT} gift to them" if config.FIRST_HELLO_GIFT else ""
+        return {first_hello.name: (first_hello.done_at, f"at your first hello: you were introduced{gift}")}
+    return {}
+
+
+def delete_person(name: str) -> dict:
+    """The dashboard's delete on a person: their profile and memories. A guest's voice numbers and the face numbers
+    learned with it go too, so nothing about them is left but photos someone put in server/people/ by hand. People in
+    the settings keep their face and voice; they get an empty profile again at the next start."""
+    p, notes, summaries = memory.store.delete_person(name)
+    if p is None and not notes and not summaries:
+        raise ValueError(f"no profile or memories for {name}")
+    out = {"notes": len(notes), "summaries": len(summaries), "voice": False, "face_learned": False}
+    if p is not None and p.get("kind") == "guest":
+        out["voice"] = voices.recognizer.voices.forget(name)
+        who.asker.forget(name)
+        learned = people._folder(name) / people.LEARNED
+        out["face_learned"] = learned.exists()
+        learned.unlink(missing_ok=True)
+    print(f"(memory: deleted {name}'s profile: {out})")
+    return out
 
 
 async def memory_loop() -> None:
@@ -1843,6 +1871,8 @@ async def converse(question: str, ended_at: float | None = None, heard_at: float
     if reply.text:
         eyes.last_said = reply.text
         memory.notebook.heard(asked_by, question, reply.text)   # in RAM until the conversation is summarized
+        if asked_by and memory.ENABLED:
+            memory.store.talked(asked_by)                        # their profile: when he last talked with them
         if config.DEBUG_TTS_CHECK and reply.pcm:
             loop.run_in_executor(None, check_tts, reply.text, b"".join(reply.pcm))
     awake_until = max(awake_until, time.time() + config.AWAKE_SECONDS)   # a drawing may keep him up longer
@@ -2131,7 +2161,9 @@ async def _console_command(action: str, payload: dict) -> dict:
         else:
             raise ValueError("do must be arm, cancel or practice")
     elif action == "memory":
-        # the dashboard's Memory card: {"delete": "<id>"} deletes one note or summary
+        # the dashboard's Memory card: {"delete": "<id>"} deletes one note or summary; {"person": "<name>"} a profile
+        if payload.get("person"):
+            return {"deleted": delete_person(str(payload["person"]))}
         if not memory.store.delete(str(payload.get("delete") or "")):
             raise ValueError("no such memory (deleted already?)")
     elif action == "update_result":
@@ -2516,6 +2548,7 @@ async def main() -> None:
     main_loop = loop
     if memory.ENABLED:
         memory.store.load()
+        memory.store.seed(people.roster(), first_meetings())   # Kunal, the household and family; who he has met
         print(f"long memory ({memory.MODE}): {len(memory.store.notes)} notes, {len(memory.store.summaries)} summaries")
     brain = RobotBrain(
         ABILITIES, quick=computer.QUICK | music.QUICK,
