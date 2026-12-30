@@ -68,6 +68,8 @@ class Camera {
   volatile bool streamSizeChanged_ = false;
   volatile int clockWanted_ = 20;  // MHz
   int clock_ = 20;                 // what the sensor runs at now
+  void standby(bool on);           // camera task only
+  bool standby_ = false;           // sensor powered down: nobody wants pictures
   uint8_t* snap_ = nullptr;        // PSRAM
   volatile size_t snapLen_ = 0;
   volatile bool snapReady_ = false;

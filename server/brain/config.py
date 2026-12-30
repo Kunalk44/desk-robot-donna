@@ -238,9 +238,9 @@ from .faces import EMOTIONS  # noqa: E402
 # is at http://localhost:<LIVE_VIEW_PORT>/ on this computer.
 CAMERA_FPS = 10             # pictures a second while the head follows a face, he watches for something, or focus mode
 # The rest of the time he sends fewer: sending them is what heats the chip most (it reached 84 C in the closed head
-# at a steady 10). See pace.py. Below ~5 a second asleep he may miss a wave; "hey Rocky" always wakes him.
+# at a steady 10). See pace.py. "hey Rocky" always wakes him.
 CAMERA_FPS_AWAKE = 5
-CAMERA_FPS_ASLEEP = 2
+CAMERA_FPS_ASLEEP = 0       # 0 = camera off (it gets hot): no waking him with a wave, no hello when you come back
 CAMERA_FPS_HOT = 2          # from CAMERA_HOT_C up, whatever he's doing, until he's down to CAMERA_COOL_C
 CAMERA_HOT_C = 75.0
 CAMERA_COOL_C = 70.0

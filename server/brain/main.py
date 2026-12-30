@@ -1761,7 +1761,7 @@ async def send_camera_rate(only_if_changed: bool = False) -> None:
     if only_if_changed and fps == camera_fps:
         return
     camera_fps = fps
-    await send_to_robot({"type": "stream", "on": True, "fps": fps, "size": config.CAMERA_STREAM_SIZE})
+    await send_to_robot({"type": "stream", "on": fps > 0, "fps": fps, "size": config.CAMERA_STREAM_SIZE})
 
 
 async def camera_rate_loop() -> None:

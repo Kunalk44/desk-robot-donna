@@ -73,6 +73,7 @@ bool Camera::initSensor() {
   cfg.pin_reset = PIN_RESET;
   cfg.xclk_freq_hz = 20000000;
   clock_ = 20;
+  standby_ = false;
   cfg.pixel_format = PIXFORMAT_JPEG;
   // Buffers sized for the biggest still (UXGA, 1600x1200); the stream runs at VGA or QVGA (the brain picks) and a
   // snapshot switches up for one frame.
@@ -173,9 +174,29 @@ void Camera::takeSnapshot() {
   lastGoodMs_ = millis();
 }
 
+// The sensor takes pictures nonstop (and gets hot) even when nobody reads them, so while there's no stream it powers
+// down. OV5640 only: its SYSTEM_CTRL0 register, bit 6. If it doesn't come back, the no-frames check restarts it.
+void Camera::standby(bool on) {
+  sensor_t* s = esp_camera_sensor_get();
+  if (s == nullptr || s->id.PID != OV5640_PID) return;
+  s->set_reg(s, 0x3008, 0x40, on ? 0x40 : 0);
+  standby_ = on;
+  if (!on) {
+    vTaskDelay(pdMS_TO_TICKS(30));
+    for (int i = 0; i < 3; ++i) {   // an old one, then exposure settling
+      camera_fb_t* fb = esp_camera_fb_get();
+      if (fb == nullptr) break;
+      esp_camera_fb_return(fb);
+    }
+  }
+  lastGoodMs_ = millis();
+  Serial.printf("camera: %s\n", on ? "off" : "on");
+}
+
 void Camera::taskEntry(void* self) { static_cast<Camera*>(self)->task(); }
 
 void Camera::task() {
+  uint32_t idleSinceMs = millis();
   for (;;) {
     uint32_t now = millis();
     if (!ok_) {                                   // not up yet (or a restart failed): retry every 3 s
@@ -183,6 +204,7 @@ void Camera::task() {
       vTaskDelay(pdMS_TO_TICKS(100));
       continue;
     }
+    if (standby_ && (streaming_ || snapWanted_ >= 0)) standby(false);
     if (snapWanted_ >= 0) {
       takeSnapshot();
       continue;
@@ -205,9 +227,11 @@ void Camera::task() {
     }
     if (!streaming_) {
       lastGoodMs_ = now;                          // idle is not a stall
+      if (!standby_ && now - idleSinceMs > 2000) standby(true);
       vTaskDelay(pdMS_TO_TICKS(50));
       continue;
     }
+    idleSinceMs = now;
     uint32_t t0 = millis();
     camera_fb_t* fb = esp_camera_fb_get();
     if (fb != nullptr) {

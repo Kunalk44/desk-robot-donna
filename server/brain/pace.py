@@ -1,7 +1,7 @@
 """How many pictures a second to ask the robot for.
 
 Sending camera pictures over WiFi is what heats the robot's chip most, and the closed head traps that heat. So he only
-sends as many as what he's doing needs: a trickle asleep, some awake, the full rate while the head follows a face or he
+sends as many as what he's doing needs: none asleep, some awake, the full rate while the head follows a face or he
 watches for something. Too hot: a trickle whatever he's doing, until he has cooled well below the limit.
 """
 
@@ -21,8 +21,10 @@ class CameraPace:
                 self.hot = True
             elif temperature <= config.CAMERA_COOL_C:
                 self.hot = False
+        if not (awake or busy):
+            return config.CAMERA_FPS_ASLEEP
         if self.hot:
             return config.CAMERA_FPS_HOT
         if busy:
             return config.CAMERA_FPS
-        return config.CAMERA_FPS_AWAKE if awake else config.CAMERA_FPS_ASLEEP
+        return config.CAMERA_FPS_AWAKE
