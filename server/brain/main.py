@@ -3264,7 +3264,7 @@ async def main() -> None:
     body.why = lambda: ("the robot isn't connected" if robot_socket is None else "asleep" if time.time() >= awake_until
                         else "following a face (track me)" if tracker.enabled else "sleepy face"
                         if current_emotion == "sleepy" else "dancing" if dancer.dancing else "watching something"
-                        if watcher.active else "")
+                        if watcher.active else "the head is switched off" if head_off() else "")
     body.hot = lambda: camera_pace.hot
     body.listening = lambda: ears is not None and ears.hearing
     eyes.has_annotator = True
