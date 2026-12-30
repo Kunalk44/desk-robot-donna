@@ -165,11 +165,11 @@ class StayingUpTests(Conversation):
 
 
 class SleepSticksTests(unittest.TestCase):
-    def run_answer(self, during=None, **kw):
+    def run_answer(self, during=None, text="", **kw):
         class Reply:
-            text, pcm = "", []
+            pcm = []
 
-            def __init__(self, *a): pass
+            def __init__(self, *a): self.text = text
             def think_and_speak(self, *a): pass
 
             async def play(self, interruptible):
@@ -181,6 +181,15 @@ class SleepSticksTests(unittest.TestCase):
                 mock.patch.object(main, "awake_until", 0.0), mock.patch("builtins.print"):
             asyncio.run(main.converse("hi", **kw))
             return main.awake_until - time.time()
+
+    def test_what_he_remembers_of_an_answer(self):
+        """A line of his own (focus, watching) has no voice asking; and who asked is a name, only when he's sure."""
+        with mock.patch.object(main.memory.notebook, "heard") as heard:
+            self.run_answer(text="Done.")
+            with mock.patch.object(main, "sure_speaker", return_value="Alex"), \
+                    mock.patch.object(main, "voice_turn", mock.AsyncMock(return_value=None)):
+                self.run_answer(text="Done.", spoken_at=time.time())
+        self.assertEqual([c.args for c in heard.call_args_list], [(None, "hi", "Done."), ("Alex", "hi", "Done.")])
 
     def test_put_to_sleep_during_an_answer(self):
         self.assertGreater(self.run_answer(), config.AWAKE_SECONDS - 2)
