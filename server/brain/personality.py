@@ -194,7 +194,9 @@ LINES = {
 }
 
 # The first hello (first_hello.py): you told him to get ready for it, or called it off.
-HELLO_LINES = {"arm": "Yes yes yes. I wait. I very quiet. Is secret.", "cancel": "Okay. I not wait."}
+# "arm" is your proof that he's really watching; they may be in the next room, so no name and no secret in it.
+HELLO_LINES = {"arm": "Okay! I get ready.", "cancel": "Okay. I not wait.",
+               "not_ready": "Problem, problem! I can not do it. Look at dashboard."}
 
 
 # ── A character made in the dashboard (server/characters/; brain/characters.py) ──────────────────────────────────

@@ -1412,18 +1412,39 @@ async def first_hello_asked(what: str) -> None:
     if what == "practice":
         await say_first_hello(practice=True)
         return
+    await wake_up()
     if what == "arm":
         first_hello_arm()
-        print(f"(first hello: watching for {first_hello.name} for {config.FIRST_HELLO_MINUTES} minutes)")
+        if why := await first_hello_blocked():
+            first_hello.disarm(why)
+            print(f"(first hello: NOT watching: {why})")
+            what = "not_ready"
+        else:
+            print(f"(first hello: watching for {first_hello.name} for {config.FIRST_HELLO_MINUTES} minutes)")
     else:
         first_hello.disarm()
         print("(first hello: called off)")
-    await wake_up()
-    await send_to_robot({"type": "emotion", "name": "happy" if what == "arm" else "neutral"})
+    await send_to_robot({"type": "emotion",
+                         "name": {"arm": "happy", "not_ready": "sad"}.get(what, "neutral")})
     await say(personality.HELLO_LINES[what])
     if what == "arm":
         awake_until = 0.0   # back to sleep (doze_loop), so he doesn't answer talk nearby before he has met them
         await fall_asleep()
+
+
+async def first_hello_blocked(wait: float = 5.0) -> str:
+    """Why he couldn't recognize them right now ("" if he can): their photos loaded, and pictures coming in."""
+    r = people.recognizer
+    if not (r.enabled and r.ready):
+        return "face recognition isn't running"
+    if not any(first_hello.is_them(n) for n in r.gallery.names):
+        return f"no photos of {first_hello.name} loaded"
+    asked_at = time.time()
+    while eyes.frame_at < asked_at:   # a picture taken since you asked
+        if time.time() - asked_at > wait:
+            return "no pictures from his camera"
+        await asyncio.sleep(0.1)
+    return ""
 
 
 async def gesture_seen(name: str) -> None:
@@ -1936,8 +1957,12 @@ async def voice_loop() -> None:
             print(f"(voice loop error, ignoring that turn: {e})")
 
 
+CALLED_S = 12.0     # s after a bare "hey Rocky" that what you say next still goes with it
+_called_at = 0.0    # when you last said just that
+
+
 async def _handle_heard(item: tuple[str, float, float, float]) -> None:
-    global awake_until
+    global awake_until, _called_at
     text, started_at, ended_at, heard_at = item
     woke, question = strip_wake_word(text)
     if first_hello.during(started_at):
@@ -1963,7 +1988,11 @@ async def _handle_heard(item: tuple[str, float, float, float]) -> None:
     watcher.heard()   # your answer to "the water is boiling!": no more reminders
     awake_until = time.time() + config.AWAKE_SECONDS  # anything you say keeps him up
     norm = normalize(text)
-    if woke and (what := first_hello.asked(normalize(question))):
+    # "Hey Rocky." and then the rest often arrive as two sentences: just called counts as called.
+    called = woke or started_at - _called_at < CALLED_S
+    if woke and not normalize(question):
+        _called_at = ended_at
+    if what := first_hello.asked(normalize(question), called):
         await first_hello_asked(what)
         return
     lines = personality.LINES

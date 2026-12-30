@@ -12,6 +12,7 @@ import numpy as np
 from brain import config, main, people
 from brain.faces import EMOTIONS
 from brain.first_hello import SCRIPTS, TOO_HOT_C, FirstHello
+from brain.ears import normalize, strip_wake_word
 from tests.test_people import FakeFaces, FakeGallery, row
 
 THEM = [("Sonia", 0.62, 0.1)]
@@ -109,6 +110,22 @@ class StateTests(Base):
         self.h.happened()
         self.assertIsNone(self.h.asked("meet sonia"))
 
+    def test_the_ways_it_is_heard(self):
+        n = lambda t: normalize(strip_wake_word(t)[1])
+        for text, what in (("Practice for Sonia.", "practice"), ("Hey Rocky, practise for Sonja!", "practice"),
+                           ("Practice, for Sonya.", "practice"), ("Okay, practice for so nia", "practice"),
+                           ("Practice Sonia.", "practice"), ("Let's practice for Sonia now.", "practice"),
+                           ("Get ready for Sonja.", "arm"), ("Okay, get ready to meet Sonia please", "arm"),
+                           ("Practice for school.", None), ("Practice for some day", None),
+                           ("Get ready for some fun", None), ("Get ready for Sunday", None)):
+            self.assertEqual(self.h.asked(n(text), called=False), what, text)
+        for text in ("Meet Sonia.", "This is Sonia.", "Say hi to Sonia."):
+            self.assertIsNone(self.h.asked(n(text), called=False), text)    # only if he was called
+            self.assertEqual(self.h.asked(n(text)), "meet", text)
+        for text in ("When you meet Sonia, be nice.", "I can't wait for you to meet Sonia", "Don't meet Sonia",
+                     "Meet Sonia later", "Meet so nia", "Practice, then meet Sonia", "This is Sonia's gift"):
+            self.assertNotEqual(self.h.asked(n(text)), "meet", text)
+
     def test_the_gift_is_a_secret_until_they_met(self):
         with mock.patch.object(config, "FIRST_HELLO_GIFT", "Christmas"):
             self.assertEqual(self.h.persona(), "")
@@ -121,7 +138,8 @@ class StateTests(Base):
             self.assertEqual(self.h.persona(), "")
             self.assertEqual(FirstHello("").persona(), "")
         self.h.happened()
-        self.assertEqual(self.h.persona(), "")                  # not a gift
+        with mock.patch.object(config, "FIRST_HELLO_GIFT", ""):
+            self.assertEqual(self.h.persona(), "")              # not a gift
 
     def test_the_model_gets_it(self):
         from brain.thinking import RobotBrain
@@ -201,9 +219,10 @@ class BrainTests(Base):
         asyncio.run(go())
 
     def test_the_reveal(self):
-        self.hear("hey rocky get ready for sonia")
+        with mock.patch.object(main, "first_hello_blocked", mock.AsyncMock(return_value="")):
+            self.hear("hey rocky get ready for sonia")
         self.assertTrue(self.h.armed)
-        self.assertEqual(self.said, ["Yes yes yes. I wait. I very quiet. Is secret."])
+        self.assertEqual(self.said, ["Okay! I get ready."])
         self.assertLess(main.awake_until, time.time())          # back to sleep: talk nearby gets no answer
         self.assertEqual(self.sent[-1], {"type": "asleep", "on": True})
         asyncio.run(main.send_camera_rate())                    # but the camera is on
@@ -248,6 +267,30 @@ class BrainTests(Base):
         self.assertFalse(self.h.pending)
         self.hear("hey rocky meet sonia")                       # from then on, an ordinary question
         main.converse.assert_called_once()
+
+    def test_get_ready_says_so_only_if_he_can(self):
+        for why, line in (("", "arm"), ("no pictures from his camera", "not_ready")):
+            self.said.clear()
+            with mock.patch.object(main, "first_hello_blocked", mock.AsyncMock(return_value=why)), \
+                    mock.patch.object(main, "fall_asleep", mock.AsyncMock()):
+                self.hear("hey rocky get ready for sonia")
+            self.assertEqual(self.h.armed, not why)
+            self.assertEqual(self.said, [main.personality.HELLO_LINES[line]])
+            self.assertNotIn("sonia", self.said[0].lower())
+
+    def test_what_blocks_him(self):
+        r = mock.Mock(enabled=True, ready=True)
+        eyes = mock.Mock(frame_at=time.time() + 60)
+        check = lambda: asyncio.run(main.first_hello_blocked(wait=0.2))
+        with mock.patch.object(main.people, "recognizer", r), mock.patch.object(main, "eyes", eyes):
+            r.gallery.names = ["Kunal", "Sonia"]
+            self.assertEqual(check(), "")
+            eyes.frame_at = time.time() - 60
+            self.assertIn("camera", check())
+            r.gallery.names = ["Kunal"]
+            self.assertIn("photos", check())
+            r.ready = False
+            self.assertIn("recognition", check())
 
     def test_practice_keeps_it(self):
         self.hear("hey rocky practice for sonia")
