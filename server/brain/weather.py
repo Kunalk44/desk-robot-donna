@@ -33,7 +33,7 @@ TOOL = {"type": "function", "function": {
                    "needs no computer and no switch.",
     "parameters": {"type": "object", "properties": {
         "town": {"type": "string", "description": "only if they named a place: the town alone, like \"Boston\""},
-        "region": {"type": "string", "description": "its state or country in full, if they said it: \"New Jersey\""},
+        "region": {"type": "string", "description": "its state or country in full, if they said it: \"Pennsylvania\""},
     }, "required": []}}}
 
 _home: dict = {}
@@ -59,7 +59,7 @@ def tool() -> dict:
 
 
 def _alike(a: str, b: str) -> bool:
-    """Speech-to-text spells towns its own way ("Gutenberg" for "Guttenberg")."""
+    """Speech-to-text spells towns its own way ("Pittsburg" for "Pittsburgh")."""
     return difflib.SequenceMatcher(None, a.lower().strip(), b.lower().strip()).ratio() >= 0.85
 
 
@@ -71,7 +71,7 @@ def _home_place() -> tuple[str, float, float] | None:
 
 def _find(town: str, region: str) -> tuple[str, float, float] | None:
     home = _home_place()
-    parts = [p.strip() for p in town.split(",") if p.strip()]    # "Guttenberg, New Jersey" in one go
+    parts = [p.strip() for p in town.split(",") if p.strip()]    # "Pittsburgh, Pennsylvania" in one go
     town, region = (parts or [""])[0], region.strip() or (parts[1] if len(parts) > 1 else "")
     if not town:
         return home

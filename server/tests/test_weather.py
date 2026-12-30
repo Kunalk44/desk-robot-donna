@@ -4,7 +4,7 @@ from unittest import mock
 
 from brain import weather
 
-HOME = {"location": "Guttenberg, New Jersey, United States", "lat": 40.79205, "lon": -74.00375, "units": "f"}
+HOME = {"location": "Pittsburgh, Pennsylvania, United States", "lat": 40.44062, "lon": -79.99589, "units": "f"}
 ANSWER = {"current": {"temperature_2m": 31.6, "apparent_temperature": 24.2, "weather_code": 3, "wind_speed_10m": 9.7},
           "hourly": {"weather_code": [3, 2, 71], "precipitation_probability": [0, None, 40]},
           "daily": {"time": ["2026-12-30", "2026-12-31", "2027-01-01"], "weather_code": [3, 73, 0],
@@ -23,10 +23,10 @@ class WeatherTests(unittest.TestCase):
         self.addCleanup(mock.patch.stopall)
 
     def test_home(self):
-        for args in ({}, {"town": "Gutenberg"}, {"town": "Gutenberg", "region": "New Jersey"},
-                     {"town": "Guttenberg, New Jersey"}):
+        for args in ({}, {"town": "Pittsburg"}, {"town": "Pittsburg", "region": "Pennsylvania"},
+                     {"town": "Pittsburgh, Pennsylvania"}):
             text = weather.look_up(args)
-            self.assertIn("Guttenberg, New Jersey", text, args)
+            self.assertIn("Pittsburgh, Pennsylvania", text, args)
             self.assertIn("32 degrees, overcast", text)
             self.assertIn("Next 12 hours: light snow at worst, 40% chance", text)
             self.assertIn("Tomorrow: snow, high 33, low 25, 80% chance", text)
@@ -34,10 +34,10 @@ class WeatherTests(unittest.TestCase):
         self.find.assert_not_called()
         self.ask.assert_called_once()                       # the rest came from what he kept
         sent = self.ask.call_args.args[1]
-        self.assertEqual((sent["latitude"], sent["longitude"]), ("40.79", "-74.00"))    # rounded
+        self.assertEqual((sent["latitude"], sent["longitude"]), ("40.44", "-80.00"))    # rounded
 
     def test_he_knows_his_town(self):
-        self.assertIn("You live in Guttenberg and", weather.tool()["function"]["description"])
+        self.assertIn("You live in Pittsburgh and", weather.tool()["function"]["description"])
         weather.configure({**HOME, "lat": None, "lon": None})
         self.assertIs(weather.tool(), weather.TOOL)
 
