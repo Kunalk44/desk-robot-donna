@@ -45,7 +45,7 @@ import time
 
 import websockets
 
-from . import computer, config, decisions, drawing, faces, mouth, people, personality, pictionary, settings
+from . import computer, config, decisions, drawing, faces, mouth, people, personality, pictionary, settings, weather
 from . import focus as focus_mode
 from . import watch as watch_mode
 from .body import Body
@@ -826,6 +826,7 @@ ABILITIES = {
     "focus_mode": _sync(focus_ability),
     "watch_for": _sync(watch_ability),
     "remember_face": _sync(remember_face_ability),
+    "weather": lambda args: (weather.look_up(args), None),
     # the computer abilities (computer.py) are plain functions: no event loop, nothing sent to the robot
     **{name: (lambda fn: lambda args: (fn(args), None))(fn) for name, fn in computer.ACTIONS.items()},
 }
@@ -857,6 +858,7 @@ def apply_settings(s: dict) -> None:
     config.PERCEPTION = v["perception"]
     config.GESTURE_REACTIONS = v["gestures"]
     computer.controller.configure(s["computer"])
+    weather.configure(s["weather"])
     config.CAMERA_STREAM_SIZE = v["stream"]
     if perception is not None:
         perception.enabled = config.PERCEPTION
@@ -2090,7 +2092,7 @@ async def main() -> None:
     main_loop = loop
     brain = RobotBrain(
         ABILITIES, quick=computer.QUICK,
-        extra_tools=lambda: computer.tools(computer.controller) + (
+        extra_tools=lambda: [weather.TOOL] + computer.tools(computer.controller) + (
             [focus_mode.TOOL, watch_mode.TOOL] if decisions.available() else []) + (
             [people.TOOL] if people.recognizer.enabled else []),   # both need the Decisions API
         # Pictionary: he never names the drawing up now, and says nothing before checking a guess (he'd guess the
