@@ -22,6 +22,7 @@ import json
 import os
 import re
 import threading
+import time
 from collections.abc import Callable, Iterator
 
 import openai
@@ -202,6 +203,16 @@ def _image_part(jpeg: bytes) -> dict:
     return {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{data}"}}
 
 
+def time_note(now: float | None = None) -> str:
+    """For the model, next to the question being asked: this computer's local day, date and time. Without it he has
+    no clock at all (the one on his screen is run by the robot, and he can't see it)."""
+    t = time.localtime(now)
+    clock = f"{t.tm_hour % 12 or 12}:{t.tm_min:02d} {'AM' if t.tm_hour < 12 else 'PM'}"
+    return (f"(Your clock right now: {time.strftime('%A, %B', t)} {t.tm_mday}, {t.tm_year}, {clock} local time. Use it "
+            "when the answer needs the time, day or date, and trust it over any time said earlier. Otherwise don't "
+            "mention it.)")
+
+
 def reasoning_switch() -> dict:
     """The request's extra body that keeps the model's hidden reasoning off, unless config.LLM_REASONING. Each
     provider has its own switch for it (OpenRouter's "reasoning", Anthropic's "thinking"); other providers get
@@ -282,7 +293,7 @@ class RobotBrain:
         spoken: list[str] = []
         error: tuple[str, str] | None = None
 
-        gen = self._converse(on_emotion, cancelled or threading.Event())
+        gen = self._converse(on_emotion, cancelled or threading.Event(), user_msg)
         try:
             for sentence in gen:
                 spoken.append(sentence)
@@ -328,9 +339,13 @@ class RobotBrain:
             del self.history[mark:]
         self._inflight = None
 
-    def _converse(self, on_emotion: Callable[[str], None] | None, cancelled: threading.Event) -> Iterator[str]:
-        """One question, possibly several model calls if it uses its abilities.
-        Yields sentences as they complete."""
+    def _converse(self, on_emotion: Callable[[str], None] | None, cancelled: threading.Event,
+                  asked: dict) -> Iterator[str]:
+        """One question (`asked`, its message in the history), possibly several model calls if it uses its
+        abilities. Yields sentences as they complete."""
+        # The time goes out with this question only. It's never kept in the history, so there is no old time to mix
+        # up, and never in the system prompt, whose start has to stay the same for a provider to cache it.
+        timed = {**asked, "content": [*asked["content"], {"type": "text", "text": time_note()}]}
         nudged = False
         limit = config.REPLY_MAX_SENTENCES
         said = 0                 # sentences spoken so far in this reply, across rounds
@@ -341,7 +356,7 @@ class RobotBrain:
                 model=config.MODEL,
                 max_tokens=500,  # backstop; the sentence limit does the real work (abilities' arguments need room)
                 messages=[{"role": "system", "content": personality.SYSTEM_PROMPT + self.extra_prompt()},
-                          *self.history],
+                          *(timed if m is asked else m for m in self.history)],
                 tools=[*TOOLS, *self.extra_tools()] if self.actions else openai.NOT_GIVEN,
                 stream=True,
                 extra_body=self._extra,
