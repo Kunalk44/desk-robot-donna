@@ -2092,7 +2092,7 @@ async def main() -> None:
     main_loop = loop
     brain = RobotBrain(
         ABILITIES, quick=computer.QUICK,
-        extra_tools=lambda: [weather.TOOL] + computer.tools(computer.controller) + (
+        extra_tools=lambda: [weather.tool()] + computer.tools(computer.controller) + (
             [focus_mode.TOOL, watch_mode.TOOL] if decisions.available() else []) + (
             [people.TOOL] if people.recognizer.enabled else []),   # both need the Decisions API
         # Pictionary: he never names the drawing up now, and says nothing before checking a guess (he'd guess the

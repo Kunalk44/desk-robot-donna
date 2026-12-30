@@ -46,6 +46,18 @@ def configure(s: dict) -> None:
     _home = dict(s)
 
 
+def tool() -> dict:
+    """TOOL, with the town he's in: told only that it's optional, he asked "which town?" instead."""
+    home = _home_place()
+    if not home:
+        return TOOL
+    where = home[0].split(",")[0]
+    f = TOOL["function"]
+    return {**TOOL, "function": {**f, "description": f["description"] + (
+        f" You live in {where} and it knows that: when they name no town, call it right away with no town. Never ask "
+        "which town they mean.")}}
+
+
 def _alike(a: str, b: str) -> bool:
     """Speech-to-text spells towns its own way ("Gutenberg" for "Guttenberg")."""
     return difflib.SequenceMatcher(None, a.lower().strip(), b.lower().strip()).ratio() >= 0.85

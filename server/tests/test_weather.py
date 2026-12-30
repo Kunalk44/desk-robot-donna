@@ -36,6 +36,11 @@ class WeatherTests(unittest.TestCase):
         sent = self.ask.call_args.args[1]
         self.assertEqual((sent["latitude"], sent["longitude"]), ("40.79", "-74.00"))    # rounded
 
+    def test_he_knows_his_town(self):
+        self.assertIn("You live in Guttenberg and", weather.tool()["function"]["description"])
+        weather.configure({**HOME, "lat": None, "lon": None})
+        self.assertIs(weather.tool(), weather.TOOL)
+
     def test_elsewhere(self):
         self.assertIn("Missouri", weather.look_up({"town": "Springfield"}))
         self.assertIn("Illinois", weather.look_up({"town": "Springfield", "region": "Illinois"}))
