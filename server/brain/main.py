@@ -2355,9 +2355,9 @@ camera_rate = (0.0, "")   # what the robot was last asked for: pictures a second
 async def send_camera_rate(only_if_changed: bool = False) -> None:
     """Ask the robot for the pictures a second he needs right now (pace.py)."""
     global camera_rate
-    # (staying on whoever is talking doesn't need the full rate: it only looks now and then whether they've moved)
-    busy = (tracker is not None and tracker.enabled) or watcher.active or focus.active or (
-        finder is not None and finder.active)
+    # (staying on whoever is talking needs the full rate only while they walk about)
+    busy = (tracker is not None and (tracker.enabled or tracker.lively(time.time()))) or watcher.active or \
+        focus.active or (finder is not None and finder.active)
     was_hot = camera_pace.hot
     fps = camera_pace.fps(time.time() < awake_until, busy, eyes.temperature)
     if camera_pace.hot != was_hot:
