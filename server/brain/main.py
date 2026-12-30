@@ -1550,7 +1550,7 @@ async def person_arrived(name: str) -> None:
             or game.playing or (dancer is not None and dancer.dancing) or (ears is not None and ears.hearing)
             or now - _greeted_at < 60 or lesson.active
             or _answering or (heard is not None and not heard.empty()) or (ears is not None and ears.transcribing)
-            or now < _call_until):   # you just called him: a hello now would talk over your question
+            or now < max(_call_until, _named_at + CALLED_S)):   # you just called him: a hello now would talk over your question
         return
     _greeted_at = now
     print(f"(recognized {name} — {config.ROBOT_NAME} says hello)")
@@ -2484,6 +2484,7 @@ _call_until = 0.0    # until then, whoever last said his name is heard from wher
 _call_floor = 0.0    # ...down to this level
 _crowd_floor = 0.0   # talk without his name has to be this loud: he was last called over a TV or music this loud
 _named_turn = -1.0   # when the turn began in which the ears caught his name over other sound
+_named_at = 0.0      # when they did
 _music_down_until = 0.0   # the music stays down until then, and while he answers
 _stopped_him_at = 0.0     # when someone last talked over him and he stopped
 _JUST_STOP = re.compile(r"(?:(?:no|okay|ok|hey|rocky|please|just|wait|and) )*(?:stop(?: it| talking| that)?|enough|quiet|be quiet|"
@@ -2517,8 +2518,8 @@ def _background(started_at: float) -> float:
 def name_heard(started_at: float) -> None:
     """The ears caught his name over a TV or music (on the event loop); the question is still being said. Show that he
     heard, and turn the music down so the rest comes through."""
-    global _named_turn, awake_until
-    _named_turn = started_at
+    global _named_turn, _named_at, awake_until
+    _named_turn, _named_at = started_at, time.time()
     if focus.active or first_hello.armed or first_hello.delivering:
         return
     awake_until = max(awake_until, time.time() + config.AWAKE_SECONDS)

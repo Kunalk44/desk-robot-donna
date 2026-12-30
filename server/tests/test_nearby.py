@@ -17,7 +17,7 @@ FLOOR, NEAR, FAR = 0.02, 0.05, 0.006
 
 
 class FakeEars:
-    source, talking, hearing, muted = "robot", False, False, threading.Event()
+    source, talking, hearing, transcribing, muted = "robot", False, False, False, threading.Event()
 
 
 class ConversationTests(unittest.TestCase):
@@ -31,7 +31,7 @@ class ConversationTests(unittest.TestCase):
         self.say = mock.AsyncMock()
         for target, name, value in (
                 (main, "converse", self.model), (main, "say", self.say), (main, "send_to_robot", send),
-                (main, "ears", FakeEars()), (main, "awake_until", 0.0), (main, "_call_until", 0.0),
+                (main, "ears", FakeEars()), (main, "awake_until", 0.0), (main, "_call_until", 0.0), (main, "_named_at", 0.0),
                 (main, "_call_floor", 0.0), (main, "_called_at", 0.0), (main, "_greeted_at", 0.0), (config, "NEARBY_LEVEL", FLOOR)):
             p = mock.patch.object(target, name, value)
             p.start()

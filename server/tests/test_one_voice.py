@@ -54,7 +54,7 @@ class OneVoiceTests(unittest.TestCase):
             loop.cancel()
 
         with mock.patch.multiple(main, robot_socket=robot, heard=None, ears=None, brain=mock.Mock(emotion="happy"),
-                                 awake_until=time.time() + 60, _greeted_at=0.0, _call_until=0.0, _called_at=0.0,
+                                 awake_until=time.time() + 60, _greeted_at=0.0, _call_until=0.0, _called_at=0.0, _named_at=0.0,
                                  finder=None, tracker=None, body=None, perception=None, thinking=False,
                                  best_picture=mock.AsyncMock(return_value=None), speaker_out="robot"), \
                 mock.patch.object(main.SpokenReply, "think_and_speak", think_and_speak), \
@@ -72,7 +72,8 @@ class OneVoiceTests(unittest.TestCase):
     def test_a_hello_being_said_is_finished_first(self):
         async def go(ask, hello):
             hello()
-            await asyncio.sleep(0.22)
+            while main._hello_reply is None or not main._hello_reply.speaking:
+                await asyncio.sleep(0.001)
             ask()
         self.assertEqual(self.run_it(go), b"AAAAABBBBB")
 
@@ -81,6 +82,16 @@ class OneVoiceTests(unittest.TestCase):
             ask()
             await asyncio.sleep(0.02)
             hello()
+        self.assertEqual(self.run_it(go), b"BBBBB")
+
+    def test_no_hello_when_his_name_was_just_caught(self):
+        """As it happened (2026-12-30): his name mid-sentence, a face he knows, then the question as text."""
+        async def go(ask, hello):
+            main.name_heard(time.time())
+            hello()
+            await asyncio.sleep(0.05)
+            self.assertIsNone(main._hello)
+            ask()
         self.assertEqual(self.run_it(go), b"BBBBB")
 
     def test_two_lines_at_once_take_turns(self):
