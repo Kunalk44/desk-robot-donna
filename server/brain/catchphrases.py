@@ -21,6 +21,12 @@ _FIND = {kind: re.compile(rf"{_EDGE[0]}({w}){_EDGE[1]}{_SIGNS}(?:{_GAP}\1{_EDGE[
 MOST = 3        # repeats that get a move of their own
 
 
+def alone(text: str) -> str | None:
+    """Which catchphrase, if the line is nothing else ("Amaze!")."""
+    return next((kind for kind, p in _FIND.items()
+                 if re.fullmatch(rf"[\s,.!?;:…-]*{p.pattern}[\s,.!?;:…-]*", text, re.IGNORECASE)), None)
+
+
 def find(text: str) -> list[tuple[float, str, int]]:
     """The catchphrases in a line: (how far into it, 0 to 1; which; how many times in a row), in order."""
     found = []

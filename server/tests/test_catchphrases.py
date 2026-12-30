@@ -1,6 +1,8 @@
 """His head moves with his catchphrases, on the word, and never in the quiet between his sentences."""
 
 import asyncio
+import contextlib
+import io
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -133,6 +135,29 @@ class TalkTests(unittest.TestCase):
         self.assertEqual(len(hops), 2)
         self.assertAlmostEqual(hops[0], 1.5, delta=0.25)
         self.assertEqual(sent[-1][2], 10.0)
+
+    def test_two_hops_when_it_is_two_sentences(self):
+        for word, gap in ((0.4, 0.3), (0.6, 0.5), (1.1, 0.5)):
+            sent = self.talk([("Amaze!", word), ("Amaze!", word)], "surprised", gap)
+            self.assertEqual([d for _, _, d in sent], [18.0, 10.0, 18.0, 10.0], (word, gap))
+
+    def test_one_long_pause_is_still_a_pause(self):
+        t = make_track([("Amaze!", 0.6), ("Is good.", 1.0)])
+        self.assertFalse(t.follows_on("Amaze!"))
+        self.assertFalse(make_track([("Amaze!", 0.6)]).follows_on("Bad bad bad."))
+        self.assertFalse(t.sounding_for(0.7))
+        self.assertTrue(make_track([("Amaze!", 0.6), ("Amaze!", 1.0)]).sounding_for(0.7))
+
+    def test_the_log_tells_what_he_did_and_why_not(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.talk([("Amaze amaze, human.", 2.0)])
+            self.talk([("Amaze amaze, human.", 1.0)], allowed=lambda: False, why=lambda: "asleep")
+        log = out.getvalue()
+        self.assertIn('"amaze" x2 at 0.0 s: made, 4 of 4 moves', log)
+        self.assertIn("4 moves; gestures: 1 made", log)
+        self.assertIn("keeping still while he talks: asleep", log)
+        self.assertIn("1 not reached", log)
 
     def test_the_phrase_wins_over_the_emotion(self):
         sent = self.talk([("Yes yes yes. It work, human.", 2.6)], "happy")
