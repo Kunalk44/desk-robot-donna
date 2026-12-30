@@ -51,6 +51,8 @@ BODY_S = 15.0        # going by someone's body alone: this long after his last l
 LIVELY_S = 8.0       # more pictures a second for this long after someone has walked about
 TILT_CHECK_DEG = 12.0    # less tilting than this, in one go or several, can be lost in the play of its screws
 DATED_LAG_S = 2.0    # like LAG_MAX_S, when the robot says how old its pictures are
+CROWD_DEG = 8.0      # ... and then a face or body has to be this close to where they were, to be them
+CROWD_S = 10.0       # he saw two people at once in the last this many seconds
 LAG_MAX_S = 4.0      # the picture still hasn't changed this long after a turn: it isn't late, the head didn't turn
 RESTS = (3.0, 20.0, config.NECK_REST_S)   # s to leave the neck alone after its 1st, 2nd, further failures in a row
 TRY_AGAIN_S = 60.0   # ... but someone who says his name gets a try once this much of a long rest is over
@@ -196,6 +198,7 @@ class Chase:
     slow: float = 0.0        # since when they've stood still
     tilt: float = 0.0        # how it was tilted when it began
     off: float | None = None    # how far off the middle they were in the last picture (None: not in it)
+    trail: deque = field(default_factory=deque)      # when and where he saw them on the way
 
 
 class Tracker:
@@ -255,6 +258,8 @@ class Tracker:
         self._spot: tuple[float, float, float] | None = None    # ... so it's no face: where, and ignored until when
         self.same = neck.same
         self._walk = Walk()      # where the person he follows was in the last few pictures
+        self._crowd_at = -1e9    # when he last saw two people at once
+        self._spots: deque[tuple[float, float]] = deque(maxlen=30)     # when, direction: faces seen with the head at rest
         self._chase: Chase | None = None
         self._moved_on = 0.0     # when he last had to turn after them
         self._walked_at = 0.0    # when that last ended
@@ -518,6 +523,10 @@ class Tracker:
             off_tilt = -float(neck.bearing(y + fh / 2, h, neck.tilt_fov())) * config.TRACK_TILT_SIGN
             faces.append(Face(box, head["pan"] + off_pan, head["tilt"] + off_tilt, off_pan, off_tilt, name))
         before, earlier = self.view.gray, self.view.faces
+        if len(faces) > 1:
+            self._crowd_at = now
+        if rested and not self.walking:
+            self._spots.extend((seen_at - late, f.pan) for f in faces)
         self.view = View(self.view.seq + 1, seen_at, still, looked, faces, gray, img)
         if not (self.enabled or self.attending):
             self.face, self._chase = None, None
@@ -609,6 +618,10 @@ class Tracker:
         if len(walk.seen) == 2 and (abs(walk.moved()) > 20 or any(abs(f.pan - face.pan) < 4 for f in earlier)):
             self._walk = Walk()              # that's not them walking: it's another face, which was there already
             return False
+        # Two people, each missed in some pictures, look like one who jumps. One jump isn't a walk, then.
+        if (now - self._crowd_at < CROWD_S or len(walk.seen) > 2
+                or any(abs(pan - face.pan) < 6 for t, pan in self._spots if t < walk.seen[0][0] - 0.05)) and not walk.even():
+            return False
         # A late picture of his own turn looks the same, except that the whole room moves with them.
         room = self.measure(before, gray)
         if (room is None and (len(walk.seen) < 3 or not sure)) or (room is not None and abs(room) > 2.0):
@@ -669,6 +682,12 @@ class Tracker:
                 step = None
             walk.add(taken, found.pan, step)
             chase.off = found.off_pan
+            chase.trail.append((taken, found.pan))
+            while taken - chase.trail[0][0] > 1.6:
+                chase.trail.popleft()
+            if taken - chase.trail[0][0] > 1.2 and abs(found.pan - chase.trail[0][1]) < STOP_SPEED * 1.2:
+                self._end_walk(now)          # getting nowhere: he's going back and forth between two people
+                return self.face
             self._where, self._where_at = (found.pan, found.tilt), now
             if abs(walk.speed()) >= STOP_SPEED:
                 chase.slow = 0.0
@@ -759,7 +778,8 @@ class Tracker:
             return None
         near = [self.face_at(box, *bodies.head_from(box, w, h)) for box in self.bodies(img)]
         if self._where is not None:              # (further away, it's someone else's)
-            near = [f for f in near if abs(f.pan - self._where[0]) < 30]
+            reach = CROWD_DEG if now - self._crowd_at < CROWD_S else 30
+            near = [f for f in near if abs(f.pan - self._where[0]) < reach]
             near.sort(key=lambda f: abs(f.pan - self._where[0]))
         return near[0] if near else None
 
@@ -820,8 +840,10 @@ class Tracker:
         if self._where is not None:
             gone = now - self._where_at      # they may have walked on meanwhile; someone he knows, he recognizes again
             near = min(others, key=lambda f: math.hypot(f.pan - self._where[0], f.tilt - self._where[1]))
-            alike = self.lively(now) and len(faces) == 1 and 0.65 < near.box[3] / max(1, self._height) < 1.55
-            reach = SAME_DEG + (min(28.0, 20 * gone) if alike or not self.who else min(8.0, 5 * gone))
+            crowd = bool(self.who) and now - self._crowd_at < CROWD_S      # (someone else is close by: only by name, then)
+            alike = self.lively(now) and len(faces) == 1 and not crowd and 0.65 < near.box[3] / max(1, self._height) < 1.55
+            reach = CROWD_DEG if crowd else SAME_DEG + (
+                min(28.0, 20 * gone) if alike or not self.who else min(8.0, 5 * gone))
             if math.hypot(near.pan - self._where[0], near.tilt - self._where[1]) <= reach:
                 return near
         if self._left and self._left_at:         # he's looking where they went, and there's someone

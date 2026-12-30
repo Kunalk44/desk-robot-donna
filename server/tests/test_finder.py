@@ -559,6 +559,45 @@ class WhileTalkingTests(unittest.TestCase):
         self.assertEqual(sim.tracker.motion["pan"].target, 0.0)
 
 
+class TwoPeopleTests(unittest.TestCase):
+    """Someone next to the person he talks to, and each of them missed in some pictures."""
+
+    def pair(self, gap, seed, who="Alex"):
+        sim = Sim([Person("Alex", 8, clear=0.4), Person(None, 8 + gap, size=74)], play=14, seed=seed, fps=5.5, lag=0.45,
+                  see_bodies=True)
+        sim.tracker.attending, sim.tracker.who, real = True, who, sim.picture
+        sim.tracker.measure = lambda a, b: None if a is None or b is None or sim.rng.random() < 0.3 else (
+            b[0] - a[0] + sim.rng.gauss(0, 0.6))
+
+        def picture():
+            boxes, gray, bodies = real()
+            return [((x + int(sim.rng.gauss(0, 4)), y, w, h), name) for (x, y, w, h), name in boxes
+                    if sim.rng.random() < 0.7], gray, bodies
+        sim.picture = picture
+        return sim
+
+    def test_two_people_are_not_one_who_walks(self):
+        for who in ("Alex", None):
+            for gap in (12, 18, -15):
+                for seed in range(8):
+                    with mock.patch("brain.tracker.say") as said:
+                        sim = self.pair(gap, seed, who)
+                        sim.run(20)
+                    self.assertFalse([c for c in said.call_args_list if "is walking" in c.args[0]], (who, gap, seed))
+                    if who:              # he doesn't look from one to the other either
+                        self.assertLessEqual(len([m for m in sim.moves() if m[0] > 1006]), 2, (gap, seed))
+
+    def test_still_goes_with_the_one_he_talks_to(self):
+        for seed in range(8):
+            sim = self.pair(-15, seed)
+            sim.run(6)
+            while sim.people[0].pan < 55:
+                sim.people[0].pan += 0.2
+                sim.step()
+            sim.run(6)
+            self.assertLess(abs(sim.head() - 55), 18, seed)
+
+
 class StayUpTests(unittest.TestCase):
     def test_he_does_not_nod_off_in_the_face_of_someone_he_knows(self):
         now = time.time()
