@@ -15,10 +15,12 @@ Try it: python -m brain.music               (the speakers and favorites he can s
 from __future__ import annotations
 
 import difflib
+import json
 import os
 import re
 import threading
 import time
+from pathlib import Path
 
 TIMEOUT_S = 4.0
 FIND_S = 3.0           # how long to listen for speakers
@@ -26,6 +28,8 @@ KEEP_S = 10 * 60.0     # favorites are read again after this long
 MAX_NAMES = 60
 STEP = 6               # "louder" / "quieter", of 100
 MAX_VOLUME = 60        # the loudest he sets it, however it's asked: anyone (or a TV) can talk to him
+HUSH = 0.3             # while someone talks to him, the music goes down to this share of its volume...
+HUSH_MIN = 5           # ...but not below this, of 100
 ACTIONS = ("play", "resume", "pause", "next", "previous", "louder", "quieter", "volume")
 # Computer abilities that would also play music (on this computer): not offered while he has the Sonos.
 INSTEAD_OF = {"play_music", "now_playing", "media"}
@@ -73,12 +77,17 @@ def pick(asked: str, names: list[str], people: list[str] | None = None) -> str |
 
 
 class Sonos:
-    def __init__(self, discover=None) -> None:
+    def __init__(self, discover=None, hush_file: Path | None = None) -> None:
         self._discover = discover or _discover      # () -> speakers. Tests swap it.
         self.lock = threading.RLock()
         self._speaker = None
         self._favorites: dict[str, object] = {}
         self._read_at = 0.0
+        # The speakers turned down while someone talks to him: {uid: [volume before, volume now]}. Kept on disk too,
+        # so a restart in the middle can't leave the music quiet.
+        self._hushed: dict[str, list[int]] = {}
+        self.hush_file = hush_file
+        self.used_at = 0.0     # when he was last asked to do something to the music (time.monotonic())
 
     @staticmethod
     def wanted() -> str:
@@ -91,6 +100,7 @@ class Sonos:
     def start(self) -> None:
         """Find the speaker in the background, so the first "play some jazz" doesn't wait for it."""
         if self.wanted():
+            self._recall()
             threading.Thread(target=self._warm_up, daemon=True, name="sonos").start()
 
     def _warm_up(self) -> None:
@@ -107,10 +117,105 @@ class Sonos:
         action = str(args.get("action") or "")
         if action not in ACTIONS:
             raise NotDone(f"action must be one of {', '.join(ACTIONS)}")
+        self.used_at = time.monotonic()
         return self._ask(lambda s: self._do(s, action, args))
 
     def playing(self, args: dict) -> str:
         return self._ask(self._what)
+
+    # ── quieter while someone talks to him (called from the brain, off its event loop) ──
+
+    @property
+    def hushed(self) -> bool:
+        return bool(self._hushed)
+
+    def is_playing(self) -> bool:
+        """Whether music is on. False when it can't be told: he then listens as he does without music."""
+        if not self.wanted() or self._speaker is None:
+            return False
+        try:
+            with self.lock:
+                return self._on(self._speaker)
+        except Exception as e:
+            print(f"(music: {e})")
+            return False
+
+    def hush(self) -> bool:
+        """Turn the music down while someone talks to him. True when it is down now. It's quick or not at all: no
+        search for a speaker that hasn't been found yet."""
+        if not self.wanted() or self._speaker is None:
+            return False
+        try:
+            with self.lock:
+                if self._hushed:
+                    return True
+                if not self._on(self._speaker):
+                    return False
+                plan = {}
+                for m in self._together(self._speaker):
+                    now = int(m.volume)
+                    low = max(HUSH_MIN, round(now * HUSH))
+                    if low < now:
+                        plan[m.uid] = (m, now, low)
+                self._hushed = {uid: [now, low] for uid, (m, now, low) in plan.items()}
+                self._keep()       # before anything changes: a crash from here on is put right at the next start
+                for m, _, low in plan.values():
+                    m.volume = low
+                return self.hushed
+        except Exception as e:
+            print(f"(music: couldn't turn it down: {e})")
+            return self.hushed
+
+    def unhush(self) -> bool:
+        """Put the volume back. A speaker someone has changed meanwhile keeps what they chose. False: it didn't work,
+        so try again."""
+        try:
+            with self.lock:
+                if not self._hushed:
+                    return True
+                s = self._find()
+                by = {m.uid: m for m in s.all_zones}
+                for uid, (before, low) in list(self._hushed.items()):
+                    if uid in by and int(by[uid].volume) == low:
+                        by[uid].volume = before
+                    del self._hushed[uid]     # (a speaker that's gone from the WiFi has nothing to put back)
+                self._keep()
+                return True
+        except Exception as e:
+            print(f"(music: couldn't turn it back up yet: {e})")
+            self._speaker = None         # it may have moved to another address
+            return False
+
+    def _recall(self) -> None:
+        """What was still turned down when he last stopped (the brain's music_loop then puts it back)."""
+        try:
+            if self.hush_file is not None and self.hush_file.is_file():
+                self._hushed = {str(k): [int(a), int(b)] for k, (a, b) in
+                                json.loads(self.hush_file.read_text()).items()}
+        except (OSError, ValueError, TypeError, AttributeError) as e:
+            print(f"(music: {e})")
+
+    def _keep(self) -> None:
+        if self.hush_file is None:
+            return
+        try:
+            if self._hushed:
+                self.hush_file.parent.mkdir(parents=True, exist_ok=True)
+                self.hush_file.write_text(json.dumps(self._hushed))
+            else:
+                self.hush_file.unlink(missing_ok=True)
+        except OSError as e:
+            print(f"(music: {e})")
+
+    @staticmethod
+    def _on(s) -> bool:
+        lead = s.group.coordinator if s.group else s
+        return lead.get_current_transport_info().get("current_transport_state") == "PLAYING"
+
+    @staticmethod
+    def _together(s) -> list:
+        """The speakers playing along with this one, itself included."""
+        return [m for m in s.group.members if m.is_visible] if s.group else [s]
 
     # ── helpers ──
 
@@ -173,6 +278,8 @@ class Sonos:
         if action in ("next", "previous"):
             getattr(s, action)()
             return f"Done: {action} song."
+        if self._hushed:
+            return self._volume_after(action, args)
         now = s.group.volume if s.group else s.volume
         if action == "volume":
             try:
@@ -189,6 +296,24 @@ class Sonos:
         else:
             s.volume = level
         return f"The music is at {level}% now."
+
+    def _volume_after(self, action: str, args: dict) -> str:
+        """A volume command while the music is down for the conversation: it changes what it goes back up to."""
+        loudest = max(before for before, _ in self._hushed.values())
+        if action == "volume":
+            try:
+                level = round(float(args.get("level")))
+            except (TypeError, ValueError, OverflowError):
+                raise NotDone("give a level from 0 to 100") from None
+        else:
+            if action == "louder" and loudest >= MAX_VOLUME:
+                raise NotDone(f"it's at {loudest}% already, as loud as you go; they can turn it up on the speaker")
+            level = loudest + (STEP if action == "louder" else -STEP)
+        level = max(0, min(MAX_VOLUME, level))
+        for kept in self._hushed.values():
+            kept[0] = round(kept[0] * level / loudest) if loudest else level
+        self._keep()
+        return f"The music goes to {level}% when you're done talking."
 
     def _play(self, s, asked: str) -> str:
         name = pick(asked, self.names(), _people())
@@ -228,7 +353,8 @@ def _discover() -> list:
     return list(soco.discover(timeout=FIND_S) or [])
 
 
-controller = Sonos()
+controller = Sonos(hush_file=Path(os.environ.get("DESK_ROBOT_CACHE", Path.home() / ".cache" / "desk-robot"))
+                   / "music-volume.json")
 ABILITIES = {"music": controller.music, "music_playing": controller.playing}
 
 

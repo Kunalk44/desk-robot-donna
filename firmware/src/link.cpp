@@ -193,7 +193,7 @@ void Link::handleMessage(const char* json) {
   } else if (!strcmp(type, "volume")) {
     cmd = String("volume ") + String(doc["level"] | 0.5f, 2);
   } else if (!strcmp(type, "mic")) {
-    cmd = String("mic ") + ((doc["on"] | false) ? "on" : "off");
+    cmd = String("mic ") + ((doc["on"] | false) ? ((doc["talking"] | false) ? "always" : "on") : "off");
   } else if (!strcmp(type, "glance")) {
     cmd = String("glance ") + ((doc["on"] | true) ? "on" : "off");
   } else if (!strcmp(type, "asleep")) {
@@ -215,7 +215,7 @@ void Link::handleMessage(const char* json) {
     cmd = String("snapshot ") + (doc["size"] | "xga");
   } else if (!strcmp(type, "stream")) {
     cmd = String("stream ") + ((doc["on"] | false) ? "on " : "off ") + String(doc["fps"] | 10.0f, 1) + " " +
-          (doc["size"] | "qvga");
+          (doc["size"] | "qvga") + ((doc["ages"] | false) ? " ages" : "");
   } else {
     Serial.printf("brain: unknown message type \"%s\"\n", type);
     return;

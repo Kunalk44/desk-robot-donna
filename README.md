@@ -358,7 +358,7 @@ away from the computer.
 | Say | What happens |
 | --- | --- |
 | "hey Rocky" | He wakes, looks up with wide eyes, and listens for your question straight away. He says nothing: he can't hear while he talks. Works from across the room, and so does what you ask in the next 12 seconds. His name alone, without "hey", does not wake him. |
-| anything, while he is awake | He answers. No need to repeat his name for about a minute. With [only people nearby](#only-people-nearby) set up, this is for people close to him. |
+| anything, while he is awake | He answers. No need to repeat his name for about a minute after the last time you said it; talk without it doesn't add to that minute, so a TV can't keep him up. With [only people nearby](#only-people-nearby) set up, this is for people close to him. |
 | "Rocky, turn your head left" / "look up" | He turns his head and says so. Nothing about the room unless you ask. |
 | "Rocky, look at the door" / "what's over there?" | He turns his head, takes a fresh picture, and tells you what he sees. |
 | "Rocky, dance!" | One of his four routines at random (groove, robot, sprinkler, disco), about 10 seconds of neck moves on a beat. The dashboard's Head card has a Dance button too. |
@@ -773,6 +773,51 @@ He has one microphone, so this goes by loudness, not distance or direction:
 someone shouting in the next room can still count, and when people nearby and
 far away talk at the same moment he hears both. It applies to the robot's mic,
 not the computer's.
+
+### Over a TV or music
+
+A TV or a song with singing sounds like someone who never stops talking, so
+"hey Rocky" said over it used to be noticed only when the "turn" hit its 15
+second limit. Now, while such sound goes on, the computer looks for his name
+in the newest 2.5 seconds of it about twice a second, on its own processor;
+nothing leaves the computer. When it's there his eyes open wide, your question
+starts from his name, and until you say his name again only talk that stands
+out from the TV like yours did counts as you. `NAME_IN_NOISE = False` in
+`config.py` turns it off. The louder the TV is at his microphone compared to
+you, the more often he misses it: closer and louder helps.
+
+With `SONOS_SPEAKER` set, the music goes down to about a third the moment he
+hears his name and comes back about 8 seconds after his answer, or right away
+when you asked for something about the music. If someone changes the volume
+meanwhile, theirs stays, and a restart in the middle still brings it back.
+While music plays at its normal volume he answers only talk with his name in
+it, or he'd be answering the song. A TV's own sound he can't turn down.
+
+### Talking over him
+
+He normally finishes what he's saying, because his own voice drowns you out
+at his microphone. With firmware 0.4.7 he can listen while he talks: the
+computer knows what he's saying, learns how that sounds at his microphone,
+and takes it away (`brain/interrupt.py`). Speech that is left, clearly louder
+than what usually remains of his voice and than the room was before, stops
+him after about half a second, and what you said goes in as your question.
+"Stop" or "that's enough" just makes him stop.
+
+How well this works depends on the speaker, the case and the volume, so it's
+off until you've measured yours:
+
+1. Put `INTERRUPT=measure` in `server/.env` and restart the server. He
+   doesn't stop yet.
+2. Ask him three or four things with long answers. Stay quiet for the first
+   two, talk over him in the others.
+3. Run `python -m brain.interrupt` in `server`. `left_loudest` should be well
+   under `needed_level` in the quiet ones, `mic_peak` under 1.0, and `stopped`
+   true only where you talked over him.
+   The `robot` lines say how the robot coped: `dry_ms` (gaps in his voice)
+   should stay 0.
+4. If so, `INTERRUPT=on`. If not, a lower speaker volume helps most.
+
+It keeps numbers only, never sound.
 
 ### Change the face
 

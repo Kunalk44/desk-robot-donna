@@ -107,12 +107,13 @@ void Camera::setStreaming(bool on, float fps) {
   streaming_ = on;
 }
 
-size_t Camera::takeFrame(uint8_t* out, size_t cap) {
+size_t Camera::takeFrame(uint8_t* out, size_t cap, uint32_t* takenMs) {
   size_t n = 0;
   portENTER_CRITICAL(&lock_);
   if (fresh_ && latestLen_ <= cap) {
     n = latestLen_;
     memcpy(out, latest_, n);
+    if (takenMs != nullptr) *takenMs = latestMs_;
     fresh_ = false;
   }
   portEXIT_CRITICAL(&lock_);
@@ -235,10 +236,13 @@ void Camera::task() {
     uint32_t t0 = millis();
     camera_fb_t* fb = esp_camera_fb_get();
     if (fb != nullptr) {
+      // The driver stamps a frame when the sensor starts it, with the clock millis() counts.
+      uint32_t takenMs = static_cast<uint32_t>(fb->timestamp.tv_sec * 1000LL + fb->timestamp.tv_usec / 1000);
       if (fb->len <= latestCap_) {
         portENTER_CRITICAL(&lock_);
         memcpy(latest_, fb->buf, fb->len);
         latestLen_ = fb->len;
+        latestMs_ = takenMs;
         fresh_ = true;
         portEXIT_CRITICAL(&lock_);
         captured_ = captured_ + 1;

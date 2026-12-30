@@ -62,6 +62,10 @@ Speaker speaker;
 Mic mic;
 Camera camera;
 uint32_t nextTempMs = 0;
+bool micWhileTalking = false;            // send the microphone while he talks too, so the brain can hear you interrupt
+size_t talkFrames = 0;                   // frames of the next such message collected so far
+uint32_t talkSlowestMs = 0, talkSkipped = 0;   // this line: the longest one took to send, and frames not sent
+bool pictureAges = false;                // say with each camera picture how old it is (0x05 messages instead of 0x02)
 volatile bool speakDonePending = false;  // set by the speaker task, sent from loop()
 uint32_t slowestLoopMs = 0;              // longest pass of loop() during the last reply (reported with it)
 // While he talks the camera stream is thinned to this (8 fps), so sending pictures doesn't crowd out his voice
@@ -166,7 +170,7 @@ void printHelp() {
   Serial.println(F("  volume <0-1> speaker volume"));
   Serial.println(F("  beep         play a test tone through the speaker"));
   Serial.println(F("  oled off|on | oled <cmd> [arg]  screen power, or a raw SSD1309 command in hex (whine hunting)"));
-  Serial.println(F("  mic on|off   stream the microphone to the brain"));
+  Serial.println(F("  mic on|always|off  stream the microphone to the brain (always: also while he talks)"));
   Serial.println(F("  miclevel     print mic level for 3 s (talk to it)"));
   Serial.println(F("  stream on|off [fps] [qvga|vga]  stream camera JPEGs to the brain"));
   Serial.println(F("  snap         grab one frame and report its size"));
@@ -324,6 +328,7 @@ static void runCommand(String line) {
     }
   } else if (cmd == "speak_begin") {
     speaker.beginSpeech(static_cast<size_t>(arg.toInt()));
+    talkFrames = talkSlowestMs = talkSkipped = 0;
     slowestLoopMs = 0;
     faceGapSpeechMs = 0;
   } else if (cmd == "speak_end") {
@@ -345,7 +350,9 @@ static void runCommand(String line) {
     speaker.endSpeech();
     Serial.println(F("beep"));
   } else if (cmd == "mic") {
-    mic.setStreaming(arg == "on");
+    mic.setStreaming(arg == "on" || arg == "always");
+    micWhileTalking = arg == "always";
+    talkFrames = 0;
     Serial.printf("mic %s\n", mic.streaming() ? "on" : "off");
   } else if (cmd == "miclevel") {
     for (int i = 0; i < 12; ++i) {
@@ -354,7 +361,9 @@ static void runCommand(String line) {
       Serial.printf("  level %.3f %.*s\n", mic.level(), min(bars, 40), "########################################");
     }
   } else if (cmd == "stream") {
-    // stream on|off [fps] [qvga|vga]
+    // stream on|off [fps] [qvga|vga] [ages]   (ages: the brain also wants to know how old each picture is)
+    pictureAges = arg.endsWith(" ages");
+    if (pictureAges) arg.remove(arg.length() - 5);
     int sp = arg.indexOf(' ');
     String onoff = sp < 0 ? arg : arg.substring(0, sp);
     String rest = sp < 0 ? String() : arg.substring(sp + 1);
@@ -675,6 +684,7 @@ void setup() {
 
   speaker.begin(PIN_I2S_BCLK, PIN_I2S_LRC, PIN_I2S_DIN, SPEAKER_VOLUME,
                 []() { speakDonePending = true; });
+  mic.setPlayed([]() { return speaker.speaking() ? speaker.played() : Mic::NOT_TALKING; });
   mic.begin(PIN_PDM_CLK, PIN_PDM_DATA, MIC_GAIN);
 
   pinMode(PIN_BOOT_BUTTON, INPUT_PULLUP);
@@ -882,23 +892,56 @@ void loop() {
   if (speakDonePending) {
     speakDonePending = false;
     // With how it went, so the brain's log shows a voice that ran dry and the WiFi signal at the time.
-    char done[128];
-    snprintf(done, sizeof(done), "{\"type\":\"speak_done\",\"dry_ms\":%u,\"wait_ms\":%u,\"next_ms\":%u,\"rssi\":%d}",
+    char done[176];
+    snprintf(done, sizeof(done), "{\"type\":\"speak_done\",\"dry_ms\":%u,\"wait_ms\":%u,\"next_ms\":%u,\"rssi\":%d,"
+             "\"mic_ms\":%u,\"mic_skipped\":%u}",
              static_cast<unsigned>(speaker.lastUnderruns() * 5), static_cast<unsigned>(speaker.lastPrebufferMs()),
-             static_cast<unsigned>(speaker.headStartMs()), static_cast<int>(WiFi.RSSI()));
+             static_cast<unsigned>(speaker.headStartMs()), static_cast<int>(WiFi.RSSI()),
+             static_cast<unsigned>(talkSlowestMs), static_cast<unsigned>(talkSkipped));
     brainLink.sendJson(done);
     Serial.printf("speech: %u underruns, prebuffered %u bytes in %u ms, slowest loop %u ms, longest face gap %u ms, "
                   "wifi %d dBm\n", speaker.lastUnderruns(), speaker.lastPrebuffered(), speaker.lastPrebufferMs(),
                   static_cast<unsigned>(slowestLoopMs), static_cast<unsigned>(faceGapSpeechMs), WiFi.RSSI());
   }
   {
-    // The microphone. Not while he talks: the brain doesn't listen then (he'd hear himself), and those 33 small
-    // messages a second would only compete with his voice for the WiFi link.
+    // The microphone. While he talks, only if the brain asked for it (`mic always`), as its own kind of message:
+    // where his voice was when it was captured, then the sound, three frames at a time, because 33 small messages a
+    // second would compete with his voice for the WiFi link. His voice comes first: a slow send holds up this whole
+    // loop, the incoming voice included, so it's one message a pass, nothing old (a freeze leaves up to 2 s waiting
+    // here), and nothing while little of his voice is in stock.
+    static const uint32_t TALK_STOCK_MS = 250, TALK_LATE = 8000;   // (samples: 0.5 s)
+    static const size_t TALK_FRAMES = 3;
     static uint8_t frame[Mic::FRAME_BYTES];
+    static uint8_t talk[4 + TALK_FRAMES * Mic::FRAME_BYTES];
+    uint32_t played;
     t0 = micros();
     bool talking = speaker.speaking();
-    while (mic.nextFrame(frame)) {
-      if (brainLink.connected() && !talking) brainLink.sendBinary(0x01, frame, sizeof(frame));
+    while (mic.nextFrame(frame, &played)) {
+      if (played == Mic::NOT_TALKING) {
+        talkFrames = 0;
+        if (brainLink.connected() && !talking) brainLink.sendBinary(0x01, frame, sizeof(frame));
+      } else if (micWhileTalking && talking && brainLink.connected()) {
+        // (a frame from the line before is "ahead" of this one: the subtraction wraps, and it goes too)
+        // Never fewer than four: the brain takes a gap that short for jitter in the positions, and doesn't line up again.
+        static uint8_t skip = 0;
+        if (speaker.played() - played > TALK_LATE || speaker.bufferedMs() < TALK_STOCK_MS) skip = 4;
+        if (skip > 0) {
+          --skip;
+          ++talkSkipped;
+          talkFrames = 0;
+          continue;
+        }
+        if (talkFrames == 0) memcpy(talk, &played, 4);   // little-endian, as the ESP32 is
+        memcpy(talk + 4 + talkFrames * Mic::FRAME_BYTES, frame, sizeof(frame));
+        if (++talkFrames == TALK_FRAMES) {
+          uint32_t sendMs = millis();
+          brainLink.sendBinary(0x04, talk, sizeof(talk));
+          sendMs = millis() - sendMs;
+          if (sendMs > talkSlowestMs) talkSlowestMs = sendMs;
+          talkFrames = 0;
+          break;
+        }
+      }
     }
     loopTime(LP_MIC, t0);
   }
@@ -914,9 +957,17 @@ void loop() {
   uint32_t frameGap = speaker.speaking() ? TALKING_FRAME_MS : face.asleep() ? ASLEEP_FRAME_MS : 0;
   if (brainLink.connected() && camera.streaming() && now - lastJpgMs >= frameGap) {
     static uint8_t* jpg = static_cast<uint8_t*>(ps_malloc(64 * 1024));
-    size_t n = jpg ? camera.takeFrame(jpg, 64 * 1024) : 0;
+    uint32_t takenMs;
+    size_t n = jpg ? camera.takeFrame(jpg + 2, 64 * 1024 - 2, &takenMs) : 0;
     if (n > 0) {
-      brainLink.sendBinary(0x02, jpg, n);
+      if (pictureAges) {     // how old it is as it leaves, in ms, little-endian; then the picture
+        uint32_t age = min<uint32_t>(millis() - takenMs, 65535);
+        jpg[0] = age & 0xFF;
+        jpg[1] = age >> 8;
+        brainLink.sendBinary(0x05, jpg, n + 2);
+      } else {
+        brainLink.sendBinary(0x02, jpg + 2, n);
+      }
       lastJpgMs = now;
     }
   }
