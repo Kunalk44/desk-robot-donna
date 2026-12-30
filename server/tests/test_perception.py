@@ -76,10 +76,13 @@ class StopSignTests(unittest.TestCase):
     def test_only_a_hand_near_a_face(self):
         p, face = P.Perception(eyes=None), (300, 100, 50, 60)
         self.assertFalse(p._by_a_face((380, 120, 40, 60), 100.0))          # nobody seen
-        p._heads = (99.0, [face])
+        p.heads = lambda: (99.0, [face])
         self.assertTrue(p._by_a_face((380, 120, 40, 60), 100.0))
         self.assertTrue(p._by_a_face((290, 60, 120, 170), 100.0))          # held out, in front of it
         self.assertFalse(p._by_a_face((10, 400, 40, 60), 100.0))           # across the room
+        p.heads = lambda: (99.0, [(200, 100, 18, 24)])                    # someone three meters away
+        self.assertTrue(p._by_a_face((225, 110, 16, 22), 100.0))
+        p.heads = lambda: (99.0, [face])
         self.assertFalse(p._by_a_face((380, 120, 10, 12), 100.0))          # far too small
         self.assertFalse(p._by_a_face((380, 120, 40, 60), 105.0))          # they've been gone a while
 

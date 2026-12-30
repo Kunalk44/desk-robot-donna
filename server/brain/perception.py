@@ -96,7 +96,9 @@ class Perception:
         self._palm: deque = deque(maxlen=20)    # (time, wrist x 0..1) while an open hand is up
         self._event_at: dict[str, float] = {}
         self.talking: Callable[[], bool] = lambda: False   # main.py: he's talking, and may be stopped
-        self._heads: tuple[float, list] = (0.0, [])    # when, and the boxes of, the faces last seen
+        # main.py: when faces were last seen, and their boxes. From the tracker, whose detector finds them across the
+        # room; the face model here loses them at half a meter or so.
+        self.heads: Callable[[], tuple[float, list]] = lambda: (0.0, [])
         self._held = 0                          # looks in a row with an open hand up while he talks
         self._frame_at = 0.0
         self._looks = 0
@@ -192,8 +194,6 @@ class Perception:
                     face_boxes.append(("face", int(min(xs) * w), int(min(ys) * h),
                                        int((max(xs) - min(xs)) * w), int((max(ys) - min(ys)) * h)))
                 self.boxes = face_boxes + hand_boxes
-                if face_boxes:
-                    self._heads = (now, [b[1:] for b in face_boxes])
             elif not awake:
                 self.boxes = hand_boxes
         if stop and self.on_gesture is not None:
@@ -204,7 +204,7 @@ class Perception:
 
     def _by_a_face(self, hand, now: float) -> bool:
         """Whether that hand can belong to a face he saw a moment ago (the hand may be covering it now)."""
-        when, heads = self._heads
+        when, heads = self.heads()
         x, y, w, h = hand
         return now - when < STOP_FACE_S and any(
             0.4 < h / max(1, fh) < 5 and abs(x + w / 2 - fx - fw / 2) < 4 * fh and abs(y + h / 2 - fy - fh / 2) < 4 * fh

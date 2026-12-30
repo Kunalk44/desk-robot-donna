@@ -8,6 +8,7 @@ import unittest
 from types import SimpleNamespace as NS
 from unittest import mock
 
+from brain import thinking
 from brain.thinking import RobotBrain, _thinking_aloud, _without_thinking
 
 LEAKED = [
@@ -29,6 +30,49 @@ ROCKY = [
     "Answer: is five oh seven PM, Wednesday.", "Okay. I remember: you like coffee black.", "I count days for you.",
     "Rename it to pin_mode, then good.",
 ]
+
+
+class LongAnswerTests(unittest.TestCase):
+    def test_what_asks_for_one(self):
+        for text, long in (("Tell me a long story about a robot on a ship", True), ("explain rainbows in detail", True),
+                           ("Give me a longer answer", True), ("tell me everything about seasons", True),
+                           ("How long is the story?", False), ("what's a long way away?", False),
+                           ("a story, not too long", False), ("long story short, what happened?", False),
+                           ("tell me a story", False), ("what time is it", False)):
+            self.assertEqual(thinking.wants_long(text), long, text)
+
+    def brain(self, count):
+        self.asked = []
+
+        def create(**kw):
+            self.asked.append(kw)
+            s = mock.MagicMock()
+            s.__iter__.return_value = iter([NS(choices=[NS(delta=NS(content=f"Line {i}. ", tool_calls=None))])
+                                            for i in range(count)])
+            return s
+        b = RobotBrain.__new__(RobotBrain)
+        with contextlib.suppress(Exception):
+            b.__init__()
+        b.client = NS(chat=NS(completions=NS(create=create)))
+        return b
+
+    def test_more_sentences_only_then(self):
+        with mock.patch("builtins.print"):
+            self.assertEqual(len(list(self.brain(30).reply("tell me about ships"))), thinking.config.REPLY_MAX_SENTENCES)
+            self.assertNotIn("long answer", self.asked[0]["messages"][0]["content"])
+            self.assertEqual(len(list(self.brain(30).reply("tell me a long story"))),
+                             thinking.config.REPLY_LONG_SENTENCES)
+            self.assertIn("long answer", self.asked[0]["messages"][0]["content"])
+
+    def test_stopped_midway_he_remembers_what_he_said(self):
+        for stopped in (True, False):
+            b = self.brain(30)
+            gen = b.reply("tell me a long story")
+            next(gen), next(gen)
+            if stopped:
+                b.stop_here()
+            gen.close()
+            self.assertEqual([m["role"] for m in b.history], ["user", "assistant"] if stopped else [])
 
 
 class ThinkingAloudTests(unittest.TestCase):
