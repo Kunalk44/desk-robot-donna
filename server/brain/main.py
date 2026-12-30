@@ -1600,7 +1600,11 @@ async def memory_loop() -> None:
     while True:
         await asyncio.sleep(20)
         if memory.notebook.due() and not thinking:
-            kept = await loop.run_in_executor(None, memory.notebook.summarize, _ask_for_summary)
+            try:
+                kept = await loop.run_in_executor(None, memory.notebook.summarize, _ask_for_summary)
+            except Exception as e:   # that conversation's summary is lost; the loop goes on. No one's words in the log.
+                print(f"(memory: summary failed: {type(e).__name__}; carrying on)")
+                continue
             if kept["summary"] or kept["notes"]:
                 print(f"(memory: kept a summary{' and ' + str(len(kept['notes'])) + ' notes' if kept['notes'] else ''})")
 
