@@ -72,6 +72,24 @@ def _without_thinking(text: str, abilities: Iterable[str] = ()) -> str:
     return " ".join(p for p in parts if p.strip() and not _is_reasoning(p, abilities)).strip()
 
 
+_LONG = re.compile(r"\b(?:(?:long|longer|detailed|in[- ]depth) (?:\w+ )?(?:story|tale|answer|version|explanation|one|reply|poem|speech)|"
+                   r"(?:in|more|full|with) details?|at length|the (?:whole|full) story|(?:talk|answer|speak) (?:for )?longer|"
+                   r"(?:tell|say) me everything|make it long|long and detailed)\b", re.IGNORECASE)
+_SHORT = re.compile(r"\b(?:not|no|without|don't|less|isn't|skip)\b[^.!?]{0,20}\b(?:long|longer|detail|details|detailed)\b|"
+                    r"long story short|\b(?:short|brief|quick)\b", re.IGNORECASE)
+
+
+def wants_long(question: str) -> bool:
+    """They clearly ask for a long answer."""
+    return bool(_LONG.search(question)) and not _SHORT.search(question)
+
+
+def long_rule() -> str:
+    return (f"\n\nThis time your human asks for a long answer, so the rule about one to {config.REPLY_MAX_SENTENCES} "
+            f"sentences does not apply: give {config.REPLY_LONG_SENTENCES - 3} to {config.REPLY_LONG_SENTENCES} short "
+            "sentences, and finish the thought. Say nothing about the length.")
+
+
 # An action returns (text for the model, optional fresh camera JPEG), or (text, JPEG, done): done = nothing more to
 # say about it (a head turn with no picture), so the reply ends there once he has said his line, like a quick action.
 Action = Callable[[dict], tuple]
@@ -264,6 +282,7 @@ class RobotBrain:
         self.extra_prompt = extra_prompt or (lambda: "")
         self.emotion = "neutral"        # emotion of the reply in progress
         self._inflight: tuple[int, dict] | None = None  # (index, user message) being answered
+        self._stopped = False    # he was stopped while saying this answer
 
     def reply(
         self,
@@ -301,6 +320,7 @@ class RobotBrain:
         self.history.append(user_msg)
         mark = len(self.history) - 1
         self._inflight = (mark, user_msg)
+        self._stopped = False
         self.emotion = "neutral"
         spoken: list[str] = []
         error: tuple[str, str] | None = None
@@ -312,7 +332,14 @@ class RobotBrain:
                 yield sentence
         except (Interrupted, GeneratorExit):
             gen.close()
-            self._forget(mark, user_msg)
+            if self._stopped and spoken and self.history[mark:mark + 1] == [user_msg]:
+                del self.history[mark + 1:]
+                self.history.append({"role": "assistant", "content": f"[{self.emotion}] {' '.join(spoken)}"})
+                self._inflight = None
+                self._strip_images()
+                self._trim_history()
+            else:
+                self._forget(mark, user_msg)
             raise
         except openai.APIConnectionError:
             error = ("Brain cannot reach internet. Bad bad bad.", "sad")
@@ -339,6 +366,10 @@ class RobotBrain:
         self._strip_images()
         self._trim_history()
 
+    def stop_here(self) -> None:
+        """Someone stopped him while he was saying the answer: what he had so far stays in his memory."""
+        self._stopped = True
+
     def abandon(self) -> None:
         """Forget the question being answered right now (the human kept talking)."""
         if self._inflight is not None:
@@ -359,15 +390,17 @@ class RobotBrain:
         # up, and never in the system prompt, whose start has to stay the same for a provider to cache it.
         timed = {**asked, "content": [{"type": "text", "text": time_note()}, *asked["content"]]}
         nudged = False
-        limit = config.REPLY_MAX_SENTENCES
+        long = wants_long(asked["content"][0]["text"])
+        limit = config.REPLY_LONG_SENTENCES if long else config.REPLY_MAX_SENTENCES
         said = 0                 # sentences spoken so far in this reply, across rounds
         for _ in range(5):
             if cancelled.is_set():
                 raise Interrupted()
             stream = self.client.chat.completions.create(
                 model=config.MODEL,
-                max_tokens=500,  # backstop; the sentence limit does the real work (abilities' arguments need room)
-                messages=[{"role": "system", "content": personality.SYSTEM_PROMPT + self.extra_prompt()},
+                max_tokens=900 if long else 500,  # backstop; the sentence limit does the real work (abilities' arguments need room)
+                messages=[{"role": "system", "content": personality.SYSTEM_PROMPT + self.extra_prompt()
+                           + (long_rule() if long else "")},
                           *(timed if m is asked else m for m in self.history)],
                 tools=[*TOOLS, *self.extra_tools()] if self.actions else openai.NOT_GIVEN,
                 stream=True,

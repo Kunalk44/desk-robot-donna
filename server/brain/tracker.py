@@ -235,6 +235,7 @@ class Tracker:
         self._glued = 0          # turns in a row that left a face at the same spot in the picture
         self._spot: tuple[float, float, float] | None = None    # ... so it's no face: where, and ignored until when
         self.same = neck.same
+        self.seen_faces: tuple[float, list] = (0.0, [])    # when he last saw any faces, and their boxes in the picture
         self._walk = Walk()      # where the person he follows was in the last few pictures
         self._chase: Chase | None = None
         self._walked_at = 0.0    # when that last ended
@@ -427,6 +428,8 @@ class Tracker:
         else:
             still = self._settled(gray, seen_at, rested, now)
             head = {axis: m.head for axis, m in self.motion.items()}
+        if boxes:
+            self.seen_faces = (now, [box for box, _ in boxes])
         faces = []
         for box, name in boxes:
             x, y, fw, fh = box

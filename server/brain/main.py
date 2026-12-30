@@ -1344,6 +1344,7 @@ class SpokenReply:
         if self.stopped:
             return
         self.stopped = True
+        brain.stop_here()
         self.cancel.set()
         # A new line drops what the robot still had to say of this one; an empty one ends right away.
         await send_to_robot({"type": "speak_begin", "bytes": 0})
@@ -2909,6 +2910,7 @@ async def main() -> None:
     eyes.has_annotator = True
     perception = Perception(eyes, lambda name: asyncio.run_coroutine_threadsafe(gesture_seen(name), loop))
     perception.awake = lambda: time.time() < awake_until
+    perception.heads = lambda: tracker.seen_faces
     perception.talking = lambda: talking_reply is not None and talking_reply.interruptible
     perception.paused = lambda: ((ears is not None and ears.transcribing)
                                  or (body.moving() and not perception.talking())   # (moving: blur, fake waves)
