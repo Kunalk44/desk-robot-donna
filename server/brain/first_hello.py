@@ -64,12 +64,12 @@ SCRIPTS: dict[str, list[tuple[str, str]]] = {
 
 
 def _same_name(heard: str, name: str) -> bool:
-    """Speech-to-text spells names its own way ("Sonya" for "Sonia")."""
+    """Speech-to-text spells names its own way ("Saundra" for "Sandra")."""
     return heard == name or (heard[:1] == name[:1] and difflib.SequenceMatcher(None, heard, name).ratio() >= 0.75)
 
 
 def _heard_name(heard: str, name: str) -> bool:
-    """The name, whole or heard as two words ("so nia"), or followed by a word that belongs to the sentence."""
+    """The name, whole or heard as two words ("san dra"), or followed by a word that belongs to the sentence."""
     return _same_name(heard.replace(" ", ""), name) or (
         " " in heard and heard.split()[1] in ("please", "now", "rocky") and _same_name(heard.split()[0], name))
 
@@ -77,7 +77,7 @@ def _heard_name(heard: str, name: str) -> bool:
 _LEAD = r"(?:(?:please|okay|ok|now|so|and|um|uh|rocky|let's|lets|can you|could you) )*"
 _TAIL = r"(?: (?:please|now|rocky))*"
 _ASKS = {   # the whole of what was said, so talking ABOUT meeting them doesn't set it off. One or two words for the
-    # name ("so nia"), except for "meet", which can't be taken back and stays strict.
+    # name ("san dra"), except for "meet", which can't be taken back and stays strict.
     "arm": re.compile(_LEAD + r"(?:get|be|getting) ready (?:for|to meet|to see|four) (?:my wife |my husband )?"
                       r"(\w+(?: \w+)?)" + _TAIL),
     "meet": re.compile(r"(?:please |okay |ok )?(?:meet|meat|this is|here is|here's|here s|say hi to|say hello to) "

@@ -3,22 +3,22 @@
 By name: HUMAN_NAME is your human, HOUSEHOLD the people who live with them, FAMILY the rest of the family. Each entry
 can carry a relationship in brackets, e.g.
 
-    HOUSEHOLD=Sonia (wife)
-    FAMILY=Ashwani (dad), Anjana (mom), Rahul (big brother), Harsh (little brother)
+    HOUSEHOLD=Sandra (wife)
+    FAMILY=Walter (dad), Nora (mom), Leo (uncle), Felix (cousin)
 
 The character prompt is built from these, so Rocky knows who everyone is even before he has seen them.
 
 By face: a folder of photos per person in server/people/ (git-ignored, never uploaded):
 
-    server/people/Kunal/      a few photos of Kunal
-    server/people/Sonia/      a few of Sonia ...
+    server/people/Alex/       a few photos of Alex
+    server/people/Sandra/     a few of Sandra ...
 
 The folder's name is the person's name. Three to ten photos each, face clearly visible, different days and light, is
-plenty. Fill them by dropping photos in, by asking Rocky ("Rocky, this is Harsh, remember his face"), or from the Mac's
+plenty. Fill them by dropping photos in, by asking Rocky ("Rocky, this is Felix, remember his face"), or from the Mac's
 webcam:
 
-    python -m brain.people capture Harsh      # five shots from the webcam, a second apart
-    python -m brain.people add Harsh a.jpg b.jpg
+    python -m brain.people capture Felix      # five shots from the webcam, a second apart
+    python -m brain.people add Felix a.jpg b.jpg
     python -m brain.people list               # who has how many usable photos
     python -m brain.people test               # webcam: prints who it recognizes (no robot needed)
     python -m brain.people test photo.jpg     # or in photos
@@ -29,7 +29,7 @@ come out alike for the same person. A face in the camera is whoever's photos it 
 He keeps learning on his own: now and then, when he's sure who is in front of him (and they're alone in the picture),
 he saves that picture as server/people/<name>/auto-*.jpg, keeping the newest 20, so he keeps up with how people look
 now (LEARN_FACES=off in server/.env turns this off).
-Photos and those numbers stay in server/people/. Only names ever go to the language model ("Sonia is in view"), never
+Photos and those numbers stay in server/people/. Only names ever go to the language model ("Sandra is in view"), never
 a face. (The camera pictures that go with questions about seeing are a separate, existing feature.)
 """
 
@@ -82,7 +82,7 @@ LEARN_KEEP = 20      # auto photos kept per person; the oldest go, so he follows
 # ── Names and relationships ─────────────────────────────────────────────────
 
 def parse(entries: str) -> list[tuple[str, str]]:
-    """'Ashwani (dad), Anjana (mom), Rahul' -> [("Ashwani", "dad"), ("Anjana", "mom"), ("Rahul", "")]."""
+    """'Walter (dad), Nora (mom), Leo' -> [("Walter", "dad"), ("Nora", "mom"), ("Leo", "")]."""
     out = []
     for part in re.split(r",(?![^()]*\))", entries or ""):
         m = re.fullmatch(r"\s*([^()]+?)\s*(?:\(([^()]*)\))?\s*", part)
@@ -101,7 +101,7 @@ def roster() -> dict[str, dict]:
 
 
 def describe(name: str, people: dict[str, dict] | None = None) -> str:
-    """'Sonia, your human's wife' / 'Kunal, your human' / 'Priya' (someone whose face you learned, no more)."""
+    """'Sandra, your human's wife' / 'Alex, your human' / 'Priya' (someone whose face you learned, no more)."""
     p = (people if people is not None else roster()).get(name.lower())
     if p is None:
         rel = _relation_file(name)
@@ -145,7 +145,7 @@ def persona() -> str:
 
 def _folder(name: str) -> Path:
     clean = re.sub(r"[^\w .'-]", "", name).strip().strip(".") or "someone"
-    for d in PEOPLE_DIR.glob("*"):   # keep an existing folder's spelling ("sonia" -> Sonia/)
+    for d in PEOPLE_DIR.glob("*"):   # keep an existing folder's spelling ("sandra" -> Sandra/)
         if d.is_dir() and d.name.lower() == clean.lower():
             return d
     return PEOPLE_DIR / clean
@@ -590,7 +590,7 @@ TOOL = {
         "name": "remember_face",
         "description": (
             "Learn the face of the person in front of your camera, so you know them next time. Use it when someone "
-            "introduces themselves or is introduced to you (\"this is Harsh\", \"Rocky, meet my mom\"), or asks you "
+            "introduces themselves or is introduced to you (\"this is <name>\", \"Rocky, meet my mom\"), or asks you "
             "to remember their face. Only for a person who is in view now. Say one short line first (\"Hold still, "
             "I look.\"): it takes about two seconds."
         ),

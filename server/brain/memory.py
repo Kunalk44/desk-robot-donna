@@ -7,7 +7,7 @@ What he keeps, in server/memory/memory.json on this computer (never committed, l
   memory (RAM) until it's summarized, and are gone after that or when the brain stops.
 
 Profiles: one per person he knows, by name: how they're connected to the household, when he met them, when he
-last talked with them, and (from their notes) what they like and what to follow up on. Kunal, the household and
+last talked with them, and (from their notes) what they like and what to follow up on. You, the household and
 FAMILY get one from the settings at start (`seed`); the family's stay empty until he meets them. Someone new gets one
 only after telling him their name and clearly agreeing when he asks to remember them (`meet`): until then nothing
 about them is kept. He never asks a child, or a voice from a TV. Face photos and voice numbers stay in server/people/;
@@ -471,7 +471,7 @@ def kept_line() -> str:
 
 
 def _label(p: dict) -> str:
-    """'Kunal (your human)', 'Sonia (Kunal's wife)', 'Priya (a guest: Sonia's coworker)'."""
+    """'Alex (your human)', 'Sandra (Alex's wife)', 'Priya (a guest: Sandra's coworker)'."""
     if p.get("kind") == "owner":
         return f"{p['name']} (your human)"
     if p.get("kind") == "guest":
@@ -501,7 +501,7 @@ TOOL = {
         "description": (
             "Your long memory. remember: when someone asks you to remember something (\"remember that my mom's "
             "birthday is May 5\", \"remember I like my coffee black\"): the fact in a few plain words, written so it "
-            "makes sense later (\"Kunal's mom Anjana's birthday is May 5\"). private: true only if they say it's a "
+            f"makes sense later (\"{config.HUMAN_NAME}'s mom's birthday is May 5\"). private: true only if they say it's a "
             "secret or just for them. forget: \"forget that\" (what: \"that\": the last thing you kept), \"forget what "
             "I said about X\" (what: X), \"forget everything about me\" (everything: true). list: \"what do you know "
             "about me?\", \"what do you remember?\". meet: someone new told you their name and you asked whether you may "
@@ -518,7 +518,7 @@ TOOL = {
                          "description": "With remember: like = something they like; follow_up = something to ask "
                                         "them about later (a trip, an exam); fact = anything else."},
                 "name": {"type": "string", "description": "With meet: their name."},
-                "relation": {"type": "string", "description": "With meet: e.g. \"Sonia's coworker\"."},
+                "relation": {"type": "string", "description": f"With meet: e.g. \"{config.HUMAN_NAME}'s coworker\"."},
                 "agreed": {"type": "boolean", "description": "With meet: they clearly said yes."},
                 "private": {"type": "boolean", "description": "With remember: only for the person telling you."},
                 "what": {"type": "string", "description": "With forget: what to forget, or \"that\"."},
@@ -653,7 +653,7 @@ class Notebook:
 
     def heard(self, speaker: str | None, question: str, reply: str, now: float | None = None) -> None:
         if not SUMMARIES or not question.strip() or question.lstrip().startswith("("):
-            return   # (a note from the brain itself, such as "Kunal just came into view": not a conversation)
+            return   # (a note from the brain itself, such as "Alex just came into view": not a conversation)
         with self.lock:
             self.turns.append((speaker, question.strip(), reply.strip()))
             self.last_at = now or time.time()

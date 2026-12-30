@@ -1,15 +1,15 @@
 """Voices: who is talking, by the sound of their voice. All on this computer, like the faces (people.py).
 
-Each person records their own, once, by asking: "Hey Rocky, learn my voice, I'm Sonia." He then listens for about
+Each person records their own, once, by asking: "Hey Rocky, learn my voice, I'm Sandra." He then listens for about
 twenty seconds of them talking about anything. "Hey Rocky, forget my voice" deletes it. Also, from the server folder:
 
     python -m brain.voices list
-    python -m brain.voices forget Sonia
+    python -m brain.voices forget Sandra
 
 How it works: a speaker model (WeSpeaker's ResNet34-LM, trained on VoxCeleb, CC BY 4.0; downloaded once, pinned and
 checksummed) turns a stretch of speech into 256 numbers that come out alike for the same person. What is kept is only
 those numbers, in server/people/<name>/voice.npz (git-ignored): never the sound, and never the words. Of all this only
-a name goes to the language model ("the voice asking sounds like Sonia").
+a name goes to the language model ("the voice asking sounds like Sandra").
 
 A voice counts as someone's only if it is clearly alike (SURE) and clearly more alike than anyone else's (MARGIN).
 In between (MAYBE), it takes more than the voice: who.py puts it together with the faces in view. Anything else is
@@ -69,7 +69,7 @@ LEARN_EVERY = 10 * 60   # s between examples of the same person: other moments, 
 LEARN_KEEP = 12         # examples per person
 LEARN_SAME = 0.85       # more alike than this to one he has: it teaches nothing
 LEARN_FROM = 3          # this many before they count
-VOUCH_TIMES = 3         # "I'm Sonia" said on this many occasions, in the same voice, counts as examples
+VOUCH_TIMES = 3         # "I'm Sandra" said on this many occasions, in the same voice, counts as examples
 DOUBT = 0.70            # an example this alike to a voice that says it isn't theirs goes
 RECENT = 15.0           # s after someone stops talking that speaking() still means them
 

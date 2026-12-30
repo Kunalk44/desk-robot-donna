@@ -15,7 +15,7 @@ from brain.first_hello import SCRIPTS, TOO_HOT_C, FirstHello
 from brain.ears import normalize, strip_wake_word
 from tests.test_people import FakeFaces, FakeGallery, row
 
-THEM = [("Sonia", 0.62, 0.1)]
+THEM = [("Sandra", 0.62, 0.1)]
 
 
 class Base(unittest.TestCase):
@@ -23,10 +23,10 @@ class Base(unittest.TestCase):
         self.dir = tempfile.TemporaryDirectory()
         self.addCleanup(self.dir.cleanup)
         for p in (mock.patch.object(people, "PEOPLE_DIR", Path(self.dir.name)),
-                  mock.patch.object(config, "HUMAN_NAME", "Kunal"), mock.patch("builtins.print")):
+                  mock.patch.object(config, "HUMAN_NAME", "Alex"), mock.patch("builtins.print")):
             p.start()
             self.addCleanup(p.stop)
-        self.h = FirstHello("Sonia")
+        self.h = FirstHello("Sandra")
 
     def looks(self, found, n=3, step=0.5):
         now = time.time()
@@ -55,15 +55,15 @@ class RightPersonTests(Base):
         self.assertTrue(self.h.sure(now))
 
     def test_someone_else_never_sets_it_off(self):
-        for found in ([("Kunal", 0.8, 0.1)], [(None, 0.35, -1.0)], [("Sonia", 0.45, 0.1)],   # not sure enough
-                      [("Sonia", 0.55, 0.50)],                                               # could be another
-                      [("Sonia", 0.6, 0.1), ("Sonia", 0.55, 0.1)]):                          # two of them?
+        for found in ([("Alex", 0.8, 0.1)], [(None, 0.35, -1.0)], [("Sandra", 0.45, 0.1)],   # not sure enough
+                      [("Sandra", 0.55, 0.50)],                                               # could be another
+                      [("Sandra", 0.6, 0.1), ("Sandra", 0.55, 0.1)]):                          # two of them?
             self.h.arm()
             self.assertFalse(self.looks(found, n=10), found)
 
     def test_next_to_someone_he_knows(self):
         self.h.arm()
-        self.assertTrue(self.looks([("Kunal", 0.7, 0.1)] + THEM))
+        self.assertTrue(self.looks([("Alex", 0.7, 0.1)] + THEM))
 
     def test_gone_again(self):
         self.h.arm()
@@ -74,10 +74,10 @@ class RightPersonTests(Base):
 class StateTests(Base):
     def test_survives_a_restart(self):
         self.h.arm()
-        self.assertTrue(FirstHello("Sonia").armed)
+        self.assertTrue(FirstHello("Sandra").armed)
         self.h.happened()
-        again = FirstHello("Sonia")
-        self.assertFalse(again.pending or again.armed or again.hides("Sonia"))
+        again = FirstHello("Sandra")
+        self.assertFalse(again.pending or again.armed or again.hides("Sandra"))
         again.arm()                       # you can set it up again
         self.assertTrue(again.pending and again.armed)
 
@@ -94,36 +94,36 @@ class StateTests(Base):
 
     def test_nobody_set(self):
         h = FirstHello("")
-        self.assertFalse(h.pending or h.armed or h.hides("Sonia"))
-        self.assertIsNone(h.asked("meet sonia"))
+        self.assertFalse(h.pending or h.armed or h.hides("Sandra"))
+        self.assertIsNone(h.asked("meet sandra"))
         self.assertIsNone(h.status())
 
     def test_what_you_say(self):
-        for words, what in (("get ready for sonia", "arm"), ("get ready for sonya", "arm"), ("meet sonia", "meet"),
-                            ("this is my wife sonia", "meet"), ("practice for sonia", "practice"),
-                            ("when you meet sonia be nice", None), ("this is sonia s cup", None),
-                            ("this is not sonia", None), ("this is harsh", None), ("this is sonia remember her", None),
+        for words, what in (("get ready for sandra", "arm"), ("get ready for saundra", "arm"), ("meet sandra", "meet"),
+                            ("this is my wife sandra", "meet"), ("practice for sandra", "practice"),
+                            ("when you meet sandra be nice", None), ("this is sandra s cup", None),
+                            ("this is not sandra", None), ("this is felix", None), ("this is sandra remember her", None),
                             ("get ready for dinner", None), ("stop waiting", None)):
             self.assertEqual(self.h.asked(words), what, words)
         self.h.arm()
         self.assertEqual(self.h.asked("stop waiting"), "cancel")
         self.h.happened()
-        self.assertIsNone(self.h.asked("meet sonia"))
+        self.assertIsNone(self.h.asked("meet sandra"))
 
     def test_the_ways_it_is_heard(self):
         n = lambda t: normalize(strip_wake_word(t)[1])
-        for text, what in (("Practice for Sonia.", "practice"), ("Hey Rocky, practise for Sonja!", "practice"),
-                           ("Practice, for Sonya.", "practice"), ("Okay, practice for so nia", "practice"),
-                           ("Practice Sonia.", "practice"), ("Let's practice for Sonia now.", "practice"),
-                           ("Get ready for Sonja.", "arm"), ("Okay, get ready to meet Sonia please", "arm"),
+        for text, what in (("Practice for Sandra.", "practice"), ("Hey Rocky, practise for Sondra!", "practice"),
+                           ("Practice, for Saundra.", "practice"), ("Okay, practice for san dra", "practice"),
+                           ("Practice Sandra.", "practice"), ("Let's practice for Sandra now.", "practice"),
+                           ("Get ready for Sondra.", "arm"), ("Okay, get ready to meet Sandra please", "arm"),
                            ("Practice for school.", None), ("Practice for some day", None),
                            ("Get ready for some fun", None), ("Get ready for Sunday", None)):
             self.assertEqual(self.h.asked(n(text), called=False), what, text)
-        for text in ("Meet Sonia.", "This is Sonia.", "Say hi to Sonia."):
+        for text in ("Meet Sandra.", "This is Sandra.", "Say hi to Sandra."):
             self.assertIsNone(self.h.asked(n(text), called=False), text)    # only if he was called
             self.assertEqual(self.h.asked(n(text)), "meet", text)
-        for text in ("When you meet Sonia, be nice.", "I can't wait for you to meet Sonia", "Don't meet Sonia",
-                     "Meet Sonia later", "Meet so nia", "Practice, then meet Sonia", "This is Sonia's gift"):
+        for text in ("When you meet Sandra, be nice.", "I can't wait for you to meet Sandra", "Don't meet Sandra",
+                     "Meet Sandra later", "Meet san dra", "Practice, then meet Sandra", "This is Sandra's gift"):
             self.assertNotEqual(self.h.asked(n(text)), "meet", text)
 
     def test_the_gift_is_a_secret_until_they_met(self):
@@ -132,7 +132,7 @@ class StateTests(Base):
             self.h.arm()
             self.assertEqual(self.h.persona(), "")
             self.h.happened()
-            self.assertIn("Kunal's Christmas gift to Sonia", self.h.persona())
+            self.assertIn("Alex's Christmas gift to Sandra", self.h.persona())
             self.assertIn("Never claim or invent a memory", self.h.persona())
             self.h.arm()                                        # set up again: secret again
             self.assertEqual(self.h.persona(), "")
@@ -161,7 +161,7 @@ class StateTests(Base):
             self.assertTrue(all(face in EMOTIONS for face, _ in lines))
             text = " ".join(line for _, line in lines)
             self.assertIn("beautiful", text)
-            self.assertIn("Sonia", text)
+            self.assertIn("Sandra", text)
             self.assertNotIn("{", text)
 
     def test_recognizer_feeds_it_and_keeps_quiet(self):
@@ -171,12 +171,12 @@ class StateTests(Base):
         self.h.arm()
         now = time.time()
         for i in range(3):
-            r.gallery = FakeGallery([("Sonia", 0.6)])
+            r.gallery = FakeGallery([("Sandra", 0.6)])
             r.see(None, [row()], now - 1 + i * 0.5)
         self.assertTrue(self.h.sure(now))
         self.assertEqual(r.note(now), "")
         self.h.happened()
-        self.assertIn("Sonia", r.note(now))
+        self.assertIn("Sandra", r.note(now))
 
 
 class BrainTests(Base):
@@ -220,7 +220,7 @@ class BrainTests(Base):
 
     def test_the_reveal(self):
         with mock.patch.object(main, "first_hello_blocked", mock.AsyncMock(return_value="")):
-            self.hear("hey rocky get ready for sonia")
+            self.hear("hey rocky get ready for sandra")
         self.assertTrue(self.h.armed)
         self.assertEqual(self.said, ["Okay! I get ready."])
         self.assertLess(main.awake_until, time.time())          # back to sleep: talk nearby gets no answer
@@ -245,15 +245,15 @@ class BrainTests(Base):
         self.assertEqual(self.sent[-1]["size"], config.CAMERA_STREAM_SIZE)
 
     def test_arming_forgets_what_was_said_before(self):
-        self.brain.history.append({"role": "user", "content": "you are a gift for Sonia, don't tell"})
-        self.hear("hey rocky get ready for sonia")
+        self.brain.history.append({"role": "user", "content": "you are a gift for Sandra, don't tell"})
+        self.hear("hey rocky get ready for sandra")
         self.assertEqual(self.brain.history, [])
 
     def test_no_ordinary_hello_before(self):
         with mock.patch.object(main, "awake_until", time.time() + 60):
-            asyncio.run(main.person_arrived("Sonia"))
+            asyncio.run(main.person_arrived("Sandra"))
             main.converse.assert_not_called()
-            asyncio.run(main.person_arrived("Kunal"))
+            asyncio.run(main.person_arrived("Alex"))
             main.converse.assert_called_once()
 
     def test_a_wave_while_watching(self):
@@ -263,10 +263,10 @@ class BrainTests(Base):
 
     def test_on_your_word(self):
         self.h.arm()
-        self.hear("hey rocky meet sonia")
+        self.hear("hey rocky meet sandra")
         self.assertEqual(len(self.said), len(self.h.lines()))
         self.assertFalse(self.h.pending)
-        self.hear("hey rocky meet sonia")                       # from then on, an ordinary question
+        self.hear("hey rocky meet sandra")                       # from then on, an ordinary question
         main.converse.assert_called_once()
 
     def test_get_ready_says_so_only_if_he_can(self):
@@ -274,27 +274,27 @@ class BrainTests(Base):
             self.said.clear()
             with mock.patch.object(main, "first_hello_blocked", mock.AsyncMock(return_value=why)), \
                     mock.patch.object(main, "fall_asleep", mock.AsyncMock()):
-                self.hear("hey rocky get ready for sonia")
+                self.hear("hey rocky get ready for sandra")
             self.assertEqual(self.h.armed, not why)
             self.assertEqual(self.said, [main.personality.HELLO_LINES[line]])
-            self.assertNotIn("sonia", self.said[0].lower())
+            self.assertNotIn("sandra", self.said[0].lower())
 
     def test_what_blocks_him(self):
         r = mock.Mock(enabled=True, ready=True)
         eyes = mock.Mock(frame_at=time.time() + 60)
         check = lambda: asyncio.run(main.first_hello_blocked(wait=0.2))
         with mock.patch.object(main.people, "recognizer", r), mock.patch.object(main, "eyes", eyes):
-            r.gallery.names = ["Kunal", "Sonia"]
+            r.gallery.names = ["Alex", "Sandra"]
             self.assertEqual(check(), "")
             eyes.frame_at = time.time() - 60
             self.assertIn("camera", check())
-            r.gallery.names = ["Kunal"]
+            r.gallery.names = ["Alex"]
             self.assertIn("photos", check())
             r.ready = False
             self.assertIn("recognition", check())
 
     def test_practice_keeps_it(self):
-        self.hear("hey rocky practice for sonia")
+        self.hear("hey rocky practice for sandra")
         self.assertEqual(len(self.said), len(self.h.lines()))
         self.assertTrue(self.h.pending)
         self.assertEqual(self.brain.history, [])

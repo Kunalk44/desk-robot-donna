@@ -18,8 +18,8 @@ class Base(unittest.TestCase):
         self.addCleanup(self.dir.cleanup)
         # (the launcher's tests load the brain's modules afresh: patch the config the code imports now, too)
         for p in (mock.patch.object(memory, "ENABLED", True), mock.patch.object(memory, "SUMMARIES", True),
-                  mock.patch.object(config, "HUMAN_NAME", "Kunal"),
-                  mock.patch.object(importlib.import_module("brain.config"), "HUMAN_NAME", "Kunal"),
+                  mock.patch.object(config, "HUMAN_NAME", "Alex"),
+                  mock.patch.object(importlib.import_module("brain.config"), "HUMAN_NAME", "Alex"),
                   mock.patch("builtins.print")):
             p.start()
             self.addCleanup(p.stop)
@@ -36,11 +36,11 @@ class Base(unittest.TestCase):
 
 class Keeping(Base):
     def test_kept_under_a_sure_speaker_and_survives_a_restart(self):
-        out = self.say("Kunal", action="remember", fact="Kunal likes his coffee black")
-        self.assertIn("under Kunal", out)
+        out = self.say("Alex", action="remember", fact="Alex likes his coffee black")
+        self.assertIn("under Alex", out)
         again = Memory(self.folder)
         again.load()
-        self.assertEqual([(n["about"], n["text"]) for n in again.notes], [("Kunal", "Kunal likes his coffee black")])
+        self.assertEqual([(n["about"], n["text"]) for n in again.notes], [("Alex", "Alex likes his coffee black")])
 
     def test_not_sure_who_spoke_is_the_households(self):
         out = self.say(None, action="remember", fact="The Wi-Fi router lives in the hall closet")
@@ -56,18 +56,18 @@ class Keeping(Base):
         for fact in ("my doctor's appointment is Tuesday", "the bank account number is 1234",
                      "the Wi-Fi password is hunter2", "I paid $300 for it", "my salary went up",
                      "the garage code is 4455"):
-            out = self.say("Kunal", action="remember", fact=fact)
+            out = self.say("Alex", action="remember", fact=fact)
             self.assertIn("never keep", out, fact)
         self.assertEqual(self.m.notes, [])
 
     def test_ordinary_things_are_not_mistaken_for_sensitive(self):
-        for fact in ("Sonia loves jazz", "Rahul's birthday is May 5", "we watch movies on Fridays",
-                     "Kunal prints Rocky parts on the AnkerMake"):
+        for fact in ("Sandra loves jazz", "Leo's birthday is May 5", "we watch movies on Fridays",
+                     "Alex prints Rocky parts on the AnkerMake"):
             self.assertFalse(memory.sensitive(fact), fact)
 
     def test_the_same_thing_twice_is_one_note(self):
-        self.say("Kunal", action="remember", fact="Kunal likes jazz")
-        out = self.say("Kunal", action="remember", fact="Kunal likes jazz.")
+        self.say("Alex", action="remember", fact="Alex likes jazz")
+        out = self.say("Alex", action="remember", fact="Alex likes jazz.")
         self.assertIn("knew that already", out)
         self.assertEqual(len(self.m.notes), 1)
 
@@ -75,50 +75,50 @@ class Keeping(Base):
         (self.folder / memory.FILE).write_text("{not json")
         m = Memory(self.folder)
         m.load()
-        m.add("Sonia loves jazz", "Sonia")
+        m.add("Sandra loves jazz", "Sandra")
         self.assertTrue((self.folder / (memory.FILE + ".broken")).exists())
-        self.assertEqual(json.loads((self.folder / memory.FILE).read_text())["notes"][0]["text"], "Sonia loves jazz")
+        self.assertEqual(json.loads((self.folder / memory.FILE).read_text())["notes"][0]["text"], "Sandra loves jazz")
 
 
 class Forgetting(Base):
     def test_forget_that_is_the_last_one_kept(self):
-        self.say("Kunal", action="remember", fact="Kunal likes jazz")
-        self.say("Kunal", action="remember", fact="Kunal starts work at 9")
-        out = self.say("Kunal", action="forget", what="that")
+        self.say("Alex", action="remember", fact="Alex likes jazz")
+        self.say("Alex", action="remember", fact="Alex starts work at 9")
+        out = self.say("Alex", action="forget", what="that")
         self.assertIn("starts work at 9", out)
-        self.assertEqual([n["text"] for n in self.m.notes], ["Kunal likes jazz"])
+        self.assertEqual([n["text"] for n in self.m.notes], ["Alex likes jazz"])
 
     def test_forget_by_words(self):
-        self.say("Sonia", action="remember", fact="Sonia's favorite tea is masala chai")
-        self.say("Sonia", action="remember", fact="Sonia runs on Saturday mornings")
-        self.say("Sonia", action="forget", what="my tea")
-        self.assertEqual([n["text"] for n in self.m.notes], ["Sonia runs on Saturday mornings"])
+        self.say("Sandra", action="remember", fact="Sandra's favorite tea is masala chai")
+        self.say("Sandra", action="remember", fact="Sandra runs on Saturday mornings")
+        self.say("Sandra", action="forget", what="my tea")
+        self.assertEqual([n["text"] for n in self.m.notes], ["Sandra runs on Saturday mornings"])
 
     def test_cannot_forget_someone_elses(self):
-        self.say("Sonia", action="remember", fact="Sonia's favorite tea is masala chai")
-        out = self.say("Kunal", action="forget", what="masala chai")
+        self.say("Sandra", action="remember", fact="Sandra's favorite tea is masala chai")
+        out = self.say("Alex", action="forget", what="masala chai")
         self.assertIn("Found nothing", out)
         self.assertEqual(len(self.m.notes), 1)
 
     def test_forget_everything_about_me(self):
-        self.say("Kunal", action="remember", fact="Kunal likes jazz")
-        self.say("Kunal", action="remember", fact="a gift for Sonia is hidden in the closet", private=True)
-        self.say("Sonia", action="remember", fact="Sonia likes chai")
+        self.say("Alex", action="remember", fact="Alex likes jazz")
+        self.say("Alex", action="remember", fact="a gift for Sandra is hidden in the closet", private=True)
+        self.say("Sandra", action="remember", fact="Sandra likes chai")
         self.say(None, action="remember", fact="trash day is Tuesday")
-        self.say("Kunal", action="forget", everything=True)
-        self.assertEqual(sorted(n["text"] for n in self.m.notes), ["Sonia likes chai", "trash day is Tuesday"])
+        self.say("Alex", action="forget", everything=True)
+        self.assertEqual(sorted(n["text"] for n in self.m.notes), ["Sandra likes chai", "trash day is Tuesday"])
 
     def test_forget_everything_takes_shared_summaries_that_name_them(self):
-        self.m.add("Sonia loves the Jazz Vibes playlist", HOUSEHOLD)      # kept when he wasn't sure who said it
+        self.m.add("Sandra loves the Jazz Vibes playlist", HOUSEHOLD)      # kept when he wasn't sure who said it
         self.m.add("trash day is Tuesday", HOUSEHOLD)
-        self.m.add_summary("Kunal and Sonia planned dinner.", ["Kunal", "Sonia"])
-        self.m.add_summary("Kunal asked about the weather; Sonia's tea came up.", ["Kunal"])
-        self.m.add_summary("Kunal fixed the printer.", ["Kunal"])
-        out = self.say("Sonia", action="forget", everything=True)
+        self.m.add_summary("Alex and Sandra planned dinner.", ["Alex", "Sandra"])
+        self.m.add_summary("Alex asked about the weather; Sandra's tea came up.", ["Alex"])
+        self.m.add_summary("Alex fixed the printer.", ["Alex"])
+        out = self.say("Sandra", action="forget", everything=True)
         self.assertIn("1 notes and 2 summaries", out)
         self.assertEqual([n["text"] for n in self.m.notes], ["trash day is Tuesday"])
-        self.assertEqual([x["text"] for x in self.m.summaries], ["Kunal fixed the printer."])
-        self.assertIn("nothing kept", self.say("Sonia", action="forget", everything=True))
+        self.assertEqual([x["text"] for x in self.m.summaries], ["Alex fixed the printer."])
+        self.assertIn("nothing kept", self.say("Sandra", action="forget", everything=True))
 
     def test_forget_with_everything_does_not_hang(self):
         import threading
@@ -132,13 +132,13 @@ class Forgetting(Base):
         self.assertEqual(self.m.forget("", None, True, None), [])
 
     def test_forget_everything_needs_a_sure_speaker(self):
-        self.say("Kunal", action="remember", fact="Kunal likes jazz")
+        self.say("Alex", action="remember", fact="Alex likes jazz")
         out = self.say(None, action="forget", everything=True)
         self.assertIn("aren't sure who", out)
         self.assertEqual(len(self.m.notes), 1)
 
     def test_the_dashboard_deletes_by_id(self):
-        _, note = self.m.add("Sonia likes chai", "Sonia")
+        _, note = self.m.add("Sandra likes chai", "Sandra")
         self.assertTrue(self.m.delete(note["id"]))
         self.assertFalse(self.m.delete(note["id"]))
         self.assertEqual(self.m.notes, [])
@@ -147,59 +147,59 @@ class Forgetting(Base):
 class WhoHearsWhat(Base):
     def setUp(self):
         super().setUp()
-        self.m.add("Kunal likes jazz", "Kunal")
-        self.m.add("the gift for Sonia is in the closet", "Kunal", private=True)
-        self.m.add("Sonia likes chai", "Sonia")
+        self.m.add("Alex likes jazz", "Alex")
+        self.m.add("the gift for Sandra is in the closet", "Alex", private=True)
+        self.m.add("Sandra likes chai", "Sandra")
         self.m.add("trash day is Tuesday", HOUSEHOLD)
 
     def test_private_only_to_its_person_alone(self):
-        alone = self.m.prompt(Context("Kunal", ["Kunal"]))
-        self.assertIn("gift for Sonia", alone)
-        self.assertNotIn("gift for Sonia", self.m.prompt(Context("Kunal", ["Kunal", "Sonia"])))   # she's there too
-        self.assertNotIn("gift for Sonia", self.m.prompt(Context("Sonia", ["Sonia"])))
-        self.assertNotIn("gift for Sonia", self.m.prompt(Context(None, ["Kunal"])))               # not sure it's him
+        alone = self.m.prompt(Context("Alex", ["Alex"]))
+        self.assertIn("gift for Sandra", alone)
+        self.assertNotIn("gift for Sandra", self.m.prompt(Context("Alex", ["Alex", "Sandra"])))   # she's there too
+        self.assertNotIn("gift for Sandra", self.m.prompt(Context("Sandra", ["Sandra"])))
+        self.assertNotIn("gift for Sandra", self.m.prompt(Context(None, ["Alex"])))               # not sure it's him
 
     def test_shared_things_reach_everyone(self):
         p = self.m.prompt(Context(None, []))
-        for text in ("Kunal likes jazz", "Sonia likes chai", "trash day is Tuesday"):
+        for text in ("Alex likes jazz", "Sandra likes chai", "trash day is Tuesday"):
             self.assertIn(text, p)
         self.assertIn("not sure who is talking", p)
 
     def test_what_do_you_know_about_me(self):
-        out = self.say("Sonia", action="list")
-        self.assertIn("Sonia likes chai", out)
+        out = self.say("Sandra", action="list")
+        self.assertIn("Sandra likes chai", out)
         self.assertIn("trash day", out)
         self.assertNotIn("jazz", out)
         self.assertNotIn("gift", out)
-        self.assertIn("gift for Sonia", self.say("Kunal", action="list"))
-        self.assertNotIn("gift for Sonia", self.say("Kunal", ["Kunal", "Sonia"], action="list"))
-        self.assertNotIn("Sonia likes chai", self.say(None, action="list"))
+        self.assertIn("gift for Sandra", self.say("Alex", action="list"))
+        self.assertNotIn("gift for Sandra", self.say("Alex", ["Alex", "Sandra"], action="list"))
+        self.assertNotIn("Sandra likes chai", self.say(None, action="list"))
 
     def test_the_dashboard_hides_private_words(self):
         st = self.m.status()
         private = [n for n in st["notes"] if n["private"]]
-        self.assertEqual([(n["about"], n["text"]) for n in private], [("Kunal", "(private)")])
+        self.assertEqual([(n["about"], n["text"]) for n in private], [("Alex", "(private)")])
         self.assertNotIn("closet", json.dumps(st))
-        self.assertIn("Sonia likes chai", json.dumps(st))
+        self.assertIn("Sandra likes chai", json.dumps(st))
         self.assertTrue(self.m.delete(private[0]["id"]))
 
     def test_he_says_plainly_that_he_remembers(self):
-        p = self.m.prompt(Context("Sonia", ["Sonia"]))
+        p = self.m.prompt(Context("Sandra", ["Sandra"]))
         self.assertIn("You remember things from one day to the next", p)
         self.assertIn("never recordings", p)
         self.assertIn("Never invent a memory", p)
 
     def test_the_prompt_stays_short(self):
         for i in range(300):
-            self.m.add(f"Kunal fact number {i} about printing parts on the printer", "Kunal")
-        p = self.m.prompt(Context("Kunal", ["Kunal"]))
+            self.m.add(f"Alex fact number {i} about printing parts on the printer", "Alex")
+        p = self.m.prompt(Context("Alex", ["Alex"]))
         self.assertLess(len(p), memory.PROMPT_CHARS + 1200)
         self.assertIn("fact number 299", p)   # the newest first
 
     def test_off_means_nothing(self):
         with mock.patch.object(memory, "ENABLED", False):
-            self.assertEqual(self.m.prompt(Context("Kunal", ["Kunal"])), "")
-            self.assertIn("switched off", self.say("Kunal", action="remember", fact="Kunal likes jazz"))
+            self.assertEqual(self.m.prompt(Context("Alex", ["Alex"])), "")
+            self.assertIn("switched off", self.say("Alex", action="remember", fact="Alex likes jazz"))
 
 
 class Summaries(Base):
@@ -216,55 +216,55 @@ class Summaries(Base):
         return ask
 
     def test_quiet_then_summarized_and_no_transcript_on_disk(self):
-        self.nb.heard("Kunal", "I'm printing the new feet on Friday", "Amaze! Friday print.", now=1000)
-        self.nb.heard("Kunal", "(Kunal just came into view)", "Hello!", now=1001)   # the brain's own note: not kept
+        self.nb.heard("Alex", "I'm printing the new feet on Friday", "Amaze! Friday print.", now=1000)
+        self.nb.heard("Alex", "(Alex just came into view)", "Hello!", now=1001)   # the brain's own note: not kept
         self.assertFalse(self.nb.due(now=1010))
         self.assertTrue(self.nb.due(now=1000 + memory.QUIET_S))
         kept = self.nb.summarize(self.reply({
-            "summary": "Kunal is printing new feet for Rocky on Friday.", "private": False,
-            "notes": [{"about": "Kunal", "text": "Kunal prints Rocky parts on Fridays", "private": False}]}),
+            "summary": "Alex is printing new feet for Rocky on Friday.", "private": False,
+            "notes": [{"about": "Alex", "text": "Alex prints Rocky parts on Fridays", "private": False}]}),
             now=1200)
-        self.assertEqual(kept["summary"]["people"], ["Kunal"])
-        self.assertEqual([n["text"] for n in kept["notes"]], ["Kunal prints Rocky parts on Fridays"])
+        self.assertEqual(kept["summary"]["people"], ["Alex"])
+        self.assertEqual([n["text"] for n in kept["notes"]], ["Alex prints Rocky parts on Fridays"])
         self.assertNotIn("came into view", self.prompts[0])
         on_disk = (self.folder / memory.FILE).read_text()
         self.assertNotIn("I'm printing the new feet", on_disk)   # his words aren't kept, only the summary
         self.assertEqual(self.nb.turns, [])
-        self.assertIn("printing new feet", self.m.prompt(Context("Kunal", ["Kunal"])))
+        self.assertIn("printing new feet", self.m.prompt(Context("Alex", ["Alex"])))
 
     def test_notes_go_under_a_person_only_if_sure(self):
-        self.nb.heard(None, "Sonia loves the Jazz Vibes playlist", "Noted!")
+        self.nb.heard(None, "Sandra loves the Jazz Vibes playlist", "Noted!")
         kept = self.nb.summarize(self.reply({"summary": "", "notes": [
-            {"about": "Sonia", "text": "Sonia loves the Jazz Vibes playlist"},
-            {"about": "Sonia", "text": "Sonia's surprise is in the drawer", "private": True}]}))
+            {"about": "Sandra", "text": "Sandra loves the Jazz Vibes playlist"},
+            {"about": "Sandra", "text": "Sandra's surprise is in the drawer", "private": True}]}))
         self.assertEqual([(n["about"], n["text"]) for n in kept["notes"]],
-                         [(HOUSEHOLD, "Sonia loves the Jazz Vibes playlist")])   # shared, and the private one dropped
-        self.assertNotIn("Sonia,", self.prompts[0].split("Rules:")[0])           # only household offered
+                         [(HOUSEHOLD, "Sandra loves the Jazz Vibes playlist")])   # shared, and the private one dropped
+        self.assertNotIn("Sandra,", self.prompts[0].split("Rules:")[0])           # only household offered
 
     def test_summaries_drop_sensitive_things(self):
-        self.nb.heard("Kunal", "my doctor said to rest", "Rest is good.")
-        kept = self.nb.summarize(self.reply({"summary": "Kunal talked about what his doctor said.",
-                                             "notes": [{"about": "Kunal", "text": "Kunal's doctor visit was Monday"}]}))
+        self.nb.heard("Alex", "my doctor said to rest", "Rest is good.")
+        kept = self.nb.summarize(self.reply({"summary": "Alex talked about what his doctor said.",
+                                             "notes": [{"about": "Alex", "text": "Alex's doctor visit was Monday"}]}))
         self.assertIsNone(kept["summary"])
         self.assertEqual(kept["notes"], [])
 
     def test_a_private_summary_is_only_for_its_one_person(self):
-        self.nb.heard("Kunal", "just between us, I'm planning a trip for Sonia's birthday", "Secret safe.")
-        self.nb.summarize(self.reply({"summary": "Kunal is planning a birthday trip for Sonia.", "private": True,
+        self.nb.heard("Alex", "just between us, I'm planning a trip for Sandra's birthday", "Secret safe.")
+        self.nb.summarize(self.reply({"summary": "Alex is planning a birthday trip for Sandra.", "private": True,
                                       "notes": []}))
-        self.assertIn("birthday trip", self.m.prompt(Context("Kunal", ["Kunal"])))
-        self.assertNotIn("birthday trip", self.m.prompt(Context("Sonia", ["Sonia"])))
+        self.assertIn("birthday trip", self.m.prompt(Context("Alex", ["Alex"])))
+        self.assertNotIn("birthday trip", self.m.prompt(Context("Sandra", ["Sandra"])))
         self.assertNotIn("birthday trip", self.m.prompt(Context(None, [])))
 
     def test_asked_only_keeps_no_conversation(self):
         with mock.patch.object(memory, "SUMMARIES", False):
-            self.nb.heard("Kunal", "I'm printing on Friday", "Amaze!")
+            self.nb.heard("Alex", "I'm printing on Friday", "Amaze!")
             self.assertFalse(self.nb.due(now=10 ** 10))
-            self.assertIn("only what someone asks you to remember", self.m.prompt(Context("Kunal", ["Kunal"])))
-        self.assertIn("summaries of your talks", self.m.prompt(Context("Kunal", ["Kunal"])))
+            self.assertIn("only what someone asks you to remember", self.m.prompt(Context("Alex", ["Alex"])))
+        self.assertIn("summaries of your talks", self.m.prompt(Context("Alex", ["Alex"])))
 
     def test_no_internet_loses_only_that_summary(self):
-        self.nb.heard("Kunal", "hello", "Hello!")
+        self.nb.heard("Alex", "hello", "Hello!")
 
         def broken(prompt):
             raise ConnectionError("offline")
@@ -272,7 +272,7 @@ class Summaries(Base):
         self.assertEqual(self.nb.turns, [])
 
     def test_nothing_worth_keeping(self):
-        self.nb.heard("Kunal", "what's 2 plus 2", "Four.")
+        self.nb.heard("Alex", "what's 2 plus 2", "Four.")
         kept = self.nb.summarize(lambda p: '{"summary": "", "private": false, "notes": []}')
         self.assertEqual(kept, {"summary": None, "notes": []})
         self.assertEqual(self.m.summaries, [])
@@ -289,113 +289,113 @@ class Wiring(unittest.TestCase):
             asker.last = who.Speaker(name, confidence, None, "", now, now)
             with mock.patch.object(who, "asker", asker):
                 return main.sure_speaker(asked)
-        self.assertEqual(sure("Sonia", 0.9), "Sonia")
-        self.assertIsNone(sure("Sonia", 0.75))               # they only said so, or a likely voice
-        self.assertIsNone(sure("Sonia", 0.9, now - 5))       # that was another question
-        self.assertIsNone(sure("Sonia", 0.9, None))          # typed
-        with mock.patch.object(main.people.recognizer, "hides", lambda n: n == "Sonia"):
-            self.assertIsNone(sure("Sonia", 0.9))            # before the first hello: nobody
+        self.assertEqual(sure("Sandra", 0.9), "Sandra")
+        self.assertIsNone(sure("Sandra", 0.75))               # they only said so, or a likely voice
+        self.assertIsNone(sure("Sandra", 0.9, now - 5))       # that was another question
+        self.assertIsNone(sure("Sandra", 0.9, None))          # typed
+        with mock.patch.object(main.people.recognizer, "hides", lambda n: n == "Sandra"):
+            self.assertIsNone(sure("Sandra", 0.9))            # before the first hello: nobody
 
 
-ROSTER = {"kunal": {"name": "Kunal", "relation": "", "home": True, "human": True},
-          "sonia": {"name": "Sonia", "relation": "wife", "home": True, "human": False},
-          "rahul": {"name": "Rahul", "relation": "big brother", "home": False, "human": False}}
+ROSTER = {"alex": {"name": "Alex", "relation": "", "home": True, "human": True},
+          "sandra": {"name": "Sandra", "relation": "wife", "home": True, "human": False},
+          "leo": {"name": "Leo", "relation": "uncle", "home": False, "human": False}}
 REVEAL = 1798656780.0   # 2026-12-30 14:53 ET
 
 
 class Profiles(Base):
     def setUp(self):
         super().setUp()
-        self.m.seed(ROSTER, {"Sonia": (REVEAL, "at your first hello")})
+        self.m.seed(ROSTER, {"Sandra": (REVEAL, "at your first hello")})
 
-    def test_everyone_in_the_settings_has_one_and_sonia_is_met(self):
+    def test_everyone_in_the_settings_has_one_and_sandra_is_met(self):
         self.assertEqual({k: p["kind"] for k, p in self.m.profiles.items()},
-                         {"kunal": "owner", "sonia": "household", "rahul": "family"})
-        self.assertEqual(self.m.profile("Sonia")["first_met"], REVEAL)
-        self.assertIsNone(self.m.profile("Rahul")["first_met"])
-        p = self.m.prompt(Context("Sonia", ["Sonia"]))
-        self.assertIn("Sonia (Kunal's wife): met you Wed Dec 30 2026 (at your first hello)", p)
-        self.assertIn("Kunal (your human)", p)
-        self.assertIn("Rahul (Kunal's big brother), not met yet", p)
+                         {"alex": "owner", "sandra": "household", "leo": "family"})
+        self.assertEqual(self.m.profile("Sandra")["first_met"], REVEAL)
+        self.assertIsNone(self.m.profile("Leo")["first_met"])
+        p = self.m.prompt(Context("Sandra", ["Sandra"]))
+        self.assertIn("Sandra (Alex's wife): met you Wed Dec 30 2026 (at your first hello)", p)
+        self.assertIn("Alex (your human)", p)
+        self.assertIn("Leo (Alex's uncle), not met yet", p)
         self.assertIn("never treat someone here as new", p)
 
     def test_seeding_again_keeps_what_he_knows(self):
-        self.m.talked("Rahul", now=REVEAL + 100)
-        self.m.seed(ROSTER, {"Sonia": (REVEAL + 999, "again")})
+        self.m.talked("Leo", now=REVEAL + 100)
+        self.m.seed(ROSTER, {"Sandra": (REVEAL + 999, "again")})
         again = Memory(self.folder)
         again.load()
-        self.assertEqual(again.profile("Sonia")["first_met"], REVEAL)
-        self.assertEqual(again.profile("Rahul")["first_met"], REVEAL + 100)   # met the first time they talked
-        self.assertEqual(again.profile("Rahul")["last_talked"], REVEAL + 100)
+        self.assertEqual(again.profile("Sandra")["first_met"], REVEAL)
+        self.assertEqual(again.profile("Leo")["first_met"], REVEAL + 100)   # met the first time they talked
+        self.assertEqual(again.profile("Leo")["last_talked"], REVEAL + 100)
 
     def test_likes_and_follow_ups_are_in_the_profile(self):
-        self.say("Sonia", action="remember", fact="Sonia loves masala chai", kind="like")
-        self.say("Sonia", action="remember", fact="Sonia's trip to Goa in January", kind="follow_up")
-        p = self.m.prompt(Context("Sonia", ["Sonia"]))
-        self.assertIn("likes: Sonia loves masala chai", p)
-        self.assertIn("to ask about some time: Sonia's trip to Goa in January", p)
+        self.say("Sandra", action="remember", fact="Sandra loves masala chai", kind="like")
+        self.say("Sandra", action="remember", fact="Sandra's trip to Goa in January", kind="follow_up")
+        p = self.m.prompt(Context("Sandra", ["Sandra"]))
+        self.assertIn("likes: Sandra loves masala chai", p)
+        self.assertIn("to ask about some time: Sandra's trip to Goa in January", p)
         self.assertEqual(p.count("masala chai"), 1)
-        later = self.m.prompt(Context("Sonia", ["Sonia"]), now=self.m.notes[-1]["created"] + 15 * 86400)
+        later = self.m.prompt(Context("Sandra", ["Sandra"]), now=self.m.notes[-1]["created"] + 15 * 86400)
         self.assertNotIn("Goa", later)   # old follow-ups drop out
 
     def test_a_guest_only_with_their_name_and_a_yes(self):
         self.assertIn("Nothing kept", self.say(None, [], action="meet", name="Priya", agreed=False))
         self.assertFalse(self.m.known("Priya"))
         self.assertIn("need their name", self.say(None, [], action="meet", name="", agreed=True))
-        out = self.say(None, [], action="meet", name="priya", relation="Sonia's coworker", agreed=True)
+        out = self.say(None, [], action="meet", name="priya", relation="Sandra's coworker", agreed=True)
         self.assertIn("remember Priya", out)
         self.assertEqual(self.m.profile("Priya")["kind"], "guest")
-        self.assertIn("know Sonia already", self.say(None, [], action="meet", name="Sonia", agreed=True))
+        self.assertIn("know Sandra already", self.say(None, [], action="meet", name="Sandra", agreed=True))
         p = self.m.prompt(Context(None, []))
-        self.assertIn("Priya (a guest: Sonia's coworker)", p)
+        self.assertIn("Priya (a guest: Sandra's coworker)", p)
         self.assertIn("Never ask a child", p)
 
     def test_the_summary_is_told_who_has_a_profile(self):
         nb = Notebook(self.m)
-        nb.heard("Kunal", "my friend Joe came over", "Nice!")
+        nb.heard("Alex", "my friend Joe came over", "Nice!")
         prompts = []
         nb.summarize(lambda pr: prompts.append(pr) or '{"summary": "", "notes": []}')
-        self.assertIn("Nothing about visitors who aren't one of: Kunal, Sonia, Rahul", prompts[0])
+        self.assertIn("Nothing about visitors who aren't one of: Alex, Sandra, Leo", prompts[0])
 
     def test_a_like_from_a_summary(self):
         nb = Notebook(self.m)
-        nb.heard("Kunal", "I love jazz", "Amaze!")
+        nb.heard("Alex", "I love jazz", "Amaze!")
         kept = nb.summarize(lambda pr: json.dumps({"summary": "", "notes": [
-            {"about": "Kunal", "text": "Kunal loves jazz", "kind": "like"},
-            {"about": "Kunal", "text": "Kunal has a desk robot", "kind": "fact, like or follow_up"}]}))
+            {"about": "Alex", "text": "Alex loves jazz", "kind": "like"},
+            {"about": "Alex", "text": "Alex has a desk robot", "kind": "fact, like or follow_up"}]}))
         self.assertEqual([n["kind"] for n in kept["notes"]], ["like", "fact"])
 
     def test_deleting_a_person(self):
-        self.say("Sonia", action="remember", fact="Sonia loves masala chai", kind="like")
-        self.m.add_summary("Sonia and Kunal talked about tea.", ["Sonia", "Kunal"])
-        p, notes, summaries = self.m.delete_person("Sonia")
-        self.assertEqual((p["name"], len(notes), len(summaries)), ("Sonia", 1, 1))
-        self.assertFalse(self.m.known("Sonia"))
+        self.say("Sandra", action="remember", fact="Sandra loves masala chai", kind="like")
+        self.m.add_summary("Sandra and Alex talked about tea.", ["Sandra", "Alex"])
+        p, notes, summaries = self.m.delete_person("Sandra")
+        self.assertEqual((p["name"], len(notes), len(summaries)), ("Sandra", 1, 1))
+        self.assertFalse(self.m.known("Sandra"))
         self.m.seed(ROSTER)   # in the settings: an empty profile again at the next start
-        self.assertTrue(self.m.known("Sonia"))
-        self.assertIsNone(self.m.profile("Sonia")["first_met"])
+        self.assertTrue(self.m.known("Sandra"))
+        self.assertIsNone(self.m.profile("Sandra")["first_met"])
 
     def test_the_dashboard_lists_people_with_their_face_and_voice(self):
         people = memory.people   # (the one memory.py uses, even after the launcher's tests load the brain afresh)
         with mock.patch.object(people, "PEOPLE_DIR", self.folder / "people"):
-            folder = people._folder("Sonia")
+            folder = people._folder("Sandra")
             folder.mkdir(parents=True)
             (folder / "1.jpg").write_bytes(b"x")
             (folder / "voice.npz").write_bytes(b"x")
             st = {p["name"]: p for p in self.m.status()["people"]}
-        self.assertEqual((st["Sonia"]["face_photos"], st["Sonia"]["voice"]), (1, True))
-        self.assertEqual((st["Rahul"]["face_photos"], st["Rahul"]["voice"]), (0, False))
+        self.assertEqual((st["Sandra"]["face_photos"], st["Sandra"]["voice"]), (1, True))
+        self.assertEqual((st["Leo"]["face_photos"], st["Leo"]["voice"]), (0, False))
 
 
 class MainProfiles(Base):
     def test_first_hello_counts_as_meeting_her(self):
         from brain import main
-        with mock.patch.object(main.first_hello, "name", "Sonia"), mock.patch.object(main.first_hello, "done_at", REVEAL), \
+        with mock.patch.object(main.first_hello, "name", "Sandra"), mock.patch.object(main.first_hello, "done_at", REVEAL), \
                 mock.patch.object(main.config, "FIRST_HELLO_GIFT", "Christmas"), \
-                mock.patch.object(main.config, "HUMAN_NAME", "Kunal"):
+                mock.patch.object(main.config, "HUMAN_NAME", "Alex"):
             met = main.first_meetings()
-        self.assertEqual(met["Sonia"][0], REVEAL)
-        self.assertIn("Kunal's Christmas gift", met["Sonia"][1])
+        self.assertEqual(met["Sandra"][0], REVEAL)
+        self.assertIn("Alex's Christmas gift", met["Sandra"][1])
         with mock.patch.object(main.first_hello, "done_at", 0.0):
             self.assertEqual(main.first_meetings(), {})
 
@@ -416,7 +416,7 @@ class MainProfiles(Base):
             self.assertEqual((out["voice"], out["face_learned"]), (True, True))
             self.assertEqual([f.name for f in folder.iterdir()], ["photo.jpg"])   # photos put there by hand stay
             forget_voice.assert_called_once_with("Priya")
-            main.delete_person("Sonia")                                # someone in the settings: memories only
+            main.delete_person("Sandra")                                # someone in the settings: memories only
             forget_voice.assert_called_once()
             with self.assertRaises(ValueError):
                 main.delete_person("Nobody")
@@ -424,21 +424,21 @@ class MainProfiles(Base):
 
 class CarryingOver(Base):
     def test_old_notes_carry_over_with_a_backup_first(self):
-        old = {"notes": [{"id": "a1", "text": "Kunal likes jazz", "about": "Kunal", "private": False,
-                          "source": "told", "said_by": "Kunal", "created": 1.0, "confirmed": 1.0}],
-               "summaries": [{"id": "s1", "text": "Kunal set up Rocky.", "people": ["Kunal"], "about": None,
+        old = {"notes": [{"id": "a1", "text": "Alex likes jazz", "about": "Alex", "private": False,
+                          "source": "told", "said_by": "Alex", "created": 1.0, "confirmed": 1.0}],
+               "summaries": [{"id": "s1", "text": "Alex set up Rocky.", "people": ["Alex"], "about": None,
                               "private": False, "at": 2.0}]}
         (self.folder / memory.FILE).write_text(json.dumps(old))
         m = Memory(self.folder)
         m.load()
-        m.seed(ROSTER, {"Sonia": (REVEAL, "at your first hello")})
+        m.seed(ROSTER, {"Sandra": (REVEAL, "at your first hello")})
         first = self.folder / "memory.before-profiles.json"
         self.assertEqual(json.loads(first.read_text()), old)                      # untouched copy, made first
         now = json.loads((self.folder / memory.FILE).read_text())
         self.assertEqual(now["notes"], old["notes"])                              # nothing lost or changed
         self.assertEqual(now["summaries"], old["summaries"])
-        self.assertIn("kunal", now["profiles"])
-        self.assertIn("Kunal likes jazz", m.prompt(Context("Kunal", ["Kunal"])))  # an old note has no kind: a fact
+        self.assertIn("alex", now["profiles"])
+        self.assertIn("Alex likes jazz", m.prompt(Context("Alex", ["Alex"])))  # an old note has no kind: a fact
         m2 = Memory(self.folder)
         m2.load()                                                                 # next start: only the .bak changes
         self.assertEqual(json.loads(first.read_text()), old)
@@ -490,7 +490,7 @@ class Loop(unittest.TestCase):
 
         def boom(ask):
             calls["n"] += 1
-            raise RuntimeError("Sonia said something private")
+            raise RuntimeError("Sandra said something private")
         real_sleep = asyncio.sleep
         sleeps = {"n": 0}
 
@@ -505,7 +505,7 @@ class Loop(unittest.TestCase):
             with self.assertRaises(asyncio.CancelledError):
                 asyncio.run(main.memory_loop())
         self.assertEqual(calls["n"], 2)                       # it carried on after the first failure
-        self.assertNotIn("Sonia", str(said.call_args_list))   # and no one's words in the log
+        self.assertNotIn("Sandra", str(said.call_args_list))   # and no one's words in the log
 
 
 if __name__ == "__main__":
