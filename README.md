@@ -430,9 +430,9 @@ also watch the stream a few times a second:
   minutes, less often when nobody answers, and not while people talk or music plays, at
   night, or for an hour after "be quiet". "Hey Rocky, stop starting
   conversations" turns it off, "you can start conversations" back on. While
-  he sleeps his camera comes on for a few seconds about 5 times a minute to
-  check, which warms him; Settings > Vision > Also while he sleeps turns
-  that off, and then he only notices while awake.
+  he sleeps he only notices if you turn on Settings > Vision > Also while he
+  sleeps: his camera then comes on for a few seconds about 5 times a minute,
+  which warms him.
 
 The dashboard's Live tab shows what they notice (with boxes on the camera
 view), and Settings > Vision turns them on or off. The models (about 12 MB)
@@ -801,11 +801,20 @@ meanwhile, theirs stays, and a restart in the middle still brings it back.
 While music plays at its normal volume he answers only talk with his name in
 it, or he'd be answering the song. A TV's own sound he can't turn down.
 
+### Louder or softer by distance
+
+The speaker volume you set is for someone 2.5 m away or farther. Closer by he
+gets softer, 3 dB each time the distance halves and 6 dB at most, a little at
+a time from answer to answer. With a TV or music on he stays at the set volume. He
+judges the distance by how big your face is in his picture. `/status` shows
+it (`loudness`), and `LOUDNESS_BY_DISTANCE = False` in `server/brain/config.py`
+turns it off.
+
 ### Talking over him
 
 Hold up an open hand, palm towards him, and he stops talking and listens. It
-works however loud he is, as long as his camera sees your hand and hand
-reactions are on.
+works however loud he is, as long as his camera sees your hand and your face,
+and hand reactions are on.
 
 By voice it's harder. He normally finishes what he's saying, because his own
 voice drowns you out at his microphone. With firmware 0.4.7 he can listen while he talks: the
@@ -1088,7 +1097,7 @@ Nothing is unlocked by voice; who may install an update still goes by face.
 - **Camera and microphone:** while the brain is connected the robot streams
   both to it, also while he sleeps on the clock (the camera at 5 frames a
   second, so a wave can wake him, unless `CAMERA_FPS_ASLEEP` is 0: then it
-  is off, apart from short peeks for someone looking at him; the mic, so his name can). They stop when
+  is off, apart from short peeks if you turned those on; the mic, so his name can). They stop when
   the brain disconnects. There is no light that shows it.
 - **What is stored:** the in-memory conversation and your dashboard
   settings (`server/settings.json`, and the clock part in the robot's

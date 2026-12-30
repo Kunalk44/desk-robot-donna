@@ -73,6 +73,16 @@ class StopSignTests(unittest.TestCase):
         self.assertEqual(stops([(True, False)] * 8), [])                  # he isn't talking
         self.assertEqual(stops([(True, True), (True, True), (False, True)] * 3), [])    # just passing by
 
+    def test_only_a_hand_near_a_face(self):
+        p, face = P.Perception(eyes=None), (300, 100, 50, 60)
+        self.assertFalse(p._by_a_face((380, 120, 40, 60), 100.0))          # nobody seen
+        p._heads = (99.0, [face])
+        self.assertTrue(p._by_a_face((380, 120, 40, 60), 100.0))
+        self.assertTrue(p._by_a_face((290, 60, 120, 170), 100.0))          # held out, in front of it
+        self.assertFalse(p._by_a_face((10, 400, 40, 60), 100.0))           # across the room
+        self.assertFalse(p._by_a_face((380, 120, 10, 12), 100.0))          # far too small
+        self.assertFalse(p._by_a_face((380, 120, 40, 60), 105.0))          # they've been gone a while
+
 
 class WaveTests(unittest.TestCase):
     def run_looks(self, hands, awake=False):

@@ -263,6 +263,26 @@ class MainTests(unittest.TestCase):
         self.assertIn({"type": "asleep", "on": False}, self.sent)
         self.assertLess(main.awake_until, time.time() + opener.LISTEN_S + 1)   # and soon back to sleep
 
+    def test_up_past_his_time_because_he_faces_someone(self):
+        """He stays up while facing someone he knows (facing_someone), though he'd need his name to answer: a look
+        works then too, also with the peeks off, and he listens as long as ever."""
+        main.awake_until = time.time() - 5
+        main.tracker = mock.Mock(attending=True, tracking=True, walking=False, judging=True, known_at=time.time())
+        self.run_loop()
+        self.assertEqual(len(self.asked), 1)
+        self.assertGreater(main.awake_until, time.time() + opener.LISTEN_S + 5)
+
+    def test_he_waits_while_following_a_walk(self):
+        main.tracker = mock.Mock(attending=True, tracking=True, walking=True, judging=True, known_at=time.time())
+        self.run_loop()
+        self.assertEqual(self.asked, [])
+        main.tracker.walking = False
+        self.run_loop()
+        self.assertEqual(len(self.asked), 1)
+
+    def test_peeking_is_off_until_switched_on(self):
+        self.assertFalse(settings.defaults()["rocky"]["openers_asleep"])
+
     def test_asleep_the_camera_only_peeks(self):
         main.awake_until = 0.0
         for allowed, wanted in ((False, 0), (True, opener.PEEK_FPS)):
@@ -404,7 +424,17 @@ class OneVoiceTests(unittest.TestCase):
                 reply.audio.put(None)
             asyncio.ensure_future(later())
 
+        async def hand():
+            opening = asyncio.create_task(main.open_conversation())
+            while main.talking_reply is None or len(robot.got) < 1:
+                await asyncio.sleep(0.001)
+            await main.gesture_seen("stop")
+            await opening
+            self.assertTrue(o._waiting)              # nobody answered: a longer wait before the next
+
         async def run():
+            if when == "hand":
+                return await hand()
             main.heard = asyncio.Queue()
             loop = asyncio.create_task(main.voice_loop())
             opening = asyncio.create_task(main.open_conversation())
@@ -428,11 +458,15 @@ class OneVoiceTests(unittest.TestCase):
                 mock.patch.object(main.SpokenReply, "think_and_speak", think_and_speak), \
                 mock.patch.object(main.memory.notebook, "heard"), mock.patch("builtins.print"):
             asyncio.run(asyncio.wait_for(run(), 15))
-            self.assertGreater(main.awake_until, time.time() + 30)   # the question keeps him up, not LISTEN_S
+            if when != "hand":
+                self.assertGreater(main.awake_until, time.time() + 30)   # the question keeps him up, not LISTEN_S
         return b"".join(robot.got)
 
     def test_a_question_drops_an_opener_not_yet_heard(self):
         self.assertEqual(self.run_it("before"), b"BBBBB")
+
+    def test_a_raised_hand_stops_an_opener(self):
+        self.assertLess(len(self.run_it("hand")), 5)
 
     def test_an_opener_being_said_is_finished_first(self):
         self.assertEqual(self.run_it("during"), b"AAAAABBBBB")
