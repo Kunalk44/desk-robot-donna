@@ -930,10 +930,32 @@ person does their own, near him, in a quiet room (TV and music off):
 The name has to be one he knows (`HUMAN_NAME`, `HOUSEHOLD`, `FAMILY`, or a
 folder in `server/people/`). `python -m brain.voices list` shows whose he has.
 
-From then on, questions go to the model with a note like "The voice asking
-sounds like Sonia". A clear match counts on its own, a likely one only if the
-camera sees that person too, and anything else counts as unknown. Under about
-a second of speech ("yes") he doesn't try. In a test with 84 recorded
+### Voice and face together
+
+Each question goes to the model with who is asking, worked out from the voice,
+the faces in view and who spoke a moment ago (`brain/who.py`). A clear voice
+decides, also when two of you are in front of him. A likely one needs that
+person's face, or that they spoke just before. Anything else counts as unknown.
+Under about a second of speech ("yes") he doesn't try. The log shows it per
+question: `(who: Sonia, 95%; voice, face)`.
+
+Wrong? Say **"No, I'm Sonia"** or "I'm not Kunal". He goes by that for that voice
+for a quarter of an hour. One correction doesn't change what he knows about
+anyone's voice, except that he drops examples that sounded like the person who
+corrected him. Said on three separate occasions, he learns from it.
+
+**He gets better by himself.** When a voice is surely someone's and their face is
+the only one in view, he keeps that moment as an example of both: at most one in
+ten minutes, twelve per person, as numbers in `server/people/`. What you
+recorded and your photos stay the only measure for what he learns, and always make
+up at least half of how he knows your voice.
+"Forget my voice" deletes the voice examples too; the face ones are in
+`face-learned.npz` in that person's folder. `LEARN_VOICES=off` and
+`LEARN_FACES=off` in `server/.env` turn it off. In a simulated far corner with the
+TV on, learning took "named right" from 40% to 55%, and strangers taken for one of
+two people from 0.2% to 0.9%.
+
+How good the voice is on its own: in a test with 84 recorded
 speakers, a simulated room and two people enrolled, he named the right one in
 99% of sentences, 82% with TV talk not far below their own loudness (the rest
 were "not sure"), and took a stranger for one of them in under 1%. That is not

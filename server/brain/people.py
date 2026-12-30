@@ -42,8 +42,10 @@ import sys
 import threading
 import time
 import urllib.request
+from collections import deque
 from collections.abc import Callable
 from pathlib import Path
+from typing import NamedTuple
 
 import numpy as np
 
@@ -58,6 +60,7 @@ SFACE = ("face_recognition_sface_2021dec.onnx",
          "face_recognition_sface_2021dec.onnx",
          "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79")
 PHOTO_TYPES = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
+LEARNED = "face-learned.npz"   # in a person's folder: face numbers from when their voice said it was them (who.py)
 CACHE = ".faces.npz"   # in PEOPLE_DIR: each photo's face numbers, so photos aren't re-read every start
 
 MATCH = 0.40         # cosine similarity that counts as "same person" (SFace's own suggestion is 0.363; a bit stricter)
@@ -71,6 +74,8 @@ LEARN_MARGIN = 0.15  # ... and clearly not anyone else he knows
 LEARN_SAME = 0.85    # more alike than this, the photo teaches him nothing new
 LEARN_MIN_PX = 60    # a face big enough to be a good photo (the robot streams 320x240)
 LEARN_EVERY = 6 * 3600   # at most one new photo per person this often
+EXAMPLES_KEEP = 12       # learned with the voice (learn_face): numbers, no photos
+EXAMPLES_EVERY = 10 * 60
 LEARN_KEEP = 20      # auto photos kept per person; the oldest go, so he follows how they look now
 
 
@@ -233,6 +238,7 @@ class Gallery:
     def __init__(self, faces: Faces) -> None:
         self.faces = faces
         self.names: list[str] = []            # one per row of self.features
+        self.kinds: list[str] = []            # and what it came from: "given" (a photo), "auto", "learned"
         self.features = np.zeros((0, 128), np.float32)
         self.skipped: list[Path] = []         # photos with no usable face
         self.lock = threading.Lock()
@@ -245,7 +251,7 @@ class Gallery:
                 cache = {k: z[k] for k in z.files}
         except (OSError, ValueError):
             pass
-        names, feats, keep, skipped = [], [], {}, []
+        names, feats, kinds, keep, skipped = [], [], [], {}, []
         for d in sorted(p for p in PEOPLE_DIR.iterdir() if p.is_dir() and not p.name.startswith(".")):
             for photo in sorted(d.iterdir()):
                 if photo.suffix.lower() not in PHOTO_TYPES:
@@ -261,21 +267,63 @@ class Gallery:
                 if f.size:
                     names.append(d.name)
                     feats.append(f)
+                    kinds.append("auto" if photo.name.startswith("auto-") else "given")
                 else:
                     skipped.append(photo)
+            if d.name in names:      # (without any photo there is nothing to measure examples by)
+                learned = self._read_learned(d)
+                names += [d.name] * len(learned)
+                feats += list(learned)
+                kinds += ["learned"] * len(learned)
         try:
             np.savez(PEOPLE_DIR / CACHE, **keep)
         except OSError:
             pass
         with self.lock:
-            self.names = names
+            self.names, self.kinds = names, kinds
             self.features = np.array(feats, np.float32).reshape(-1, 128)
             self.skipped = skipped
 
-    def add(self, name: str, feature: np.ndarray) -> None:
+    @staticmethod
+    def _read_learned(folder: Path) -> np.ndarray:
+        try:
+            with np.load(folder / LEARNED) as z:
+                if str(z["model"]) == SFACE[2] and z["faces"].ndim == 2 and z["faces"].shape[1] == 128:
+                    return z["faces"].astype(np.float32)[-EXAMPLES_KEEP:]
+        except FileNotFoundError:
+            pass
+        except Exception as e:       # damaged: the photos still count
+            print(f"face recognition: couldn't read {folder.name}'s {LEARNED} ({e})")
+        return np.zeros((0, 128), np.float32)
+
+    def add(self, name: str, feature: np.ndarray, kind: str = "given") -> None:
         with self.lock:
             self.names.append(name)
+            self.kinds.append(kind)
             self.features = np.vstack([self.features, feature[None, :]])
+
+    def like(self, name: str, feature: np.ndarray, *kinds: str) -> float:
+        """How alike this face is to the closest of `name`'s of these kinds (-1: there are none)."""
+        with self.lock:
+            sims = self.features @ feature
+            return max((float(s) for n, k, s in zip(self.names, self.kinds, sims) if n == name and k in kinds),
+                       default=-1.0)
+
+    def learn(self, name: str, feature: np.ndarray) -> None:
+        """Keep a face as one more example of `name`; the oldest goes when there are too many."""
+        with self.lock:
+            mine = [i for i, (n, k) in enumerate(zip(self.names, self.kinds)) if n == name and k == "learned"]
+            for i in reversed(mine[:max(0, len(mine) + 1 - EXAMPLES_KEEP)]):
+                del self.names[i], self.kinds[i]
+                self.features = np.delete(self.features, i, 0)
+        self.add(name, feature, "learned")
+        with self.lock:
+            faces = self.features[[i for i, (n, k) in enumerate(zip(self.names, self.kinds))
+                                   if n == name and k == "learned"]]
+        path = _folder(name) / LEARNED
+        tmp = path.with_suffix(".part.npz")
+        np.savez(tmp, faces=faces, model=SFACE[2])
+        tmp.replace(path)
 
     def second_best(self, feature: np.ndarray, name: str) -> float:
         """How alike this face is to the closest person who isn't `name` (-1 if there's no one else)."""
@@ -285,8 +333,9 @@ class Gallery:
 
     def counts(self) -> dict[str, int]:
         out: dict[str, int] = {}
-        for n in self.names:
-            out[n] = out.get(n, 0) + 1
+        for n, kind in zip(self.names, self.kinds):
+            if kind != "learned":
+                out[n] = out.get(n, 0) + 1
         return out
 
     def match(self, feature: np.ndarray) -> tuple[str | None, float]:
@@ -300,6 +349,13 @@ class Gallery:
                 best[n] = max(best.get(n, -1.0), float(s))
         name, score = max(best.items(), key=lambda kv: kv[1])
         return (name if score >= MATCH else None), score
+
+
+class Look(NamedTuple):
+    """One look at the camera: the faces big enough to tell, and how many there were in all."""
+    at: float
+    faces: list[tuple[str | None, float, float, int, np.ndarray]]   # name, how alike, to the next person, size, numbers
+    total: int
 
 
 class Recognizer:
@@ -319,6 +375,8 @@ class Recognizer:
         # (name, how alike, how alike to the next person he knows) per face (first_hello.py)
         self.hides: Callable[[str], bool] = lambda name: False   # who note() keeps quiet about (first_hello.py)
         self._last_look = 0.0
+        self.looks: deque[Look] = deque(maxlen=60)   # the last half minute or so
+        self._examples_at: dict[str, float] = {}
         self._away_since: dict[str, float] = {}
         self._learned: dict[str, float] = {}    # name -> when he last saved a photo of them by himself
 
@@ -348,13 +406,16 @@ class Recognizer:
         """One frame and its YuNet face rows (from the tracker's detector): note who's there."""
         now = now or time.time()
         self._last_look = now
-        labels, strangers, found = [], 0, []
+        labels, strangers, found, faces = [], 0, [], []
+        total = len(rows) if rows is not None else 0
         rows = [r for r in (rows if rows is not None else []) if min(r[2], r[3]) >= MIN_FACE_PX]
         for row in rows:
             feature = self.faces.feature(img, row)
             name, score = self.gallery.match(feature)
+            second = self.gallery.second_best(feature, name) if name else -1.0
+            faces.append((name, score, second, int(min(row[2], row[3])), feature))
             if self.on_look is not None:
-                found.append((name, score, self.gallery.second_best(feature, name) if name else -1.0))
+                found.append((name, score, second))
             box = tuple(int(v) for v in row[:4])
             if name is None:
                 strangers += 1
@@ -365,6 +426,7 @@ class Recognizer:
             self.seen[name] = now
             if len(rows) == 1:       # only learn from a frame with one face in it: no chance of saving the wrong one
                 self._learn(img, row, name, score, feature, now)
+        self.looks.append(Look(now, faces, total))
         self.labels = labels
         if self.on_look is not None and found:
             self.on_look(found, now)
@@ -398,7 +460,7 @@ class Recognizer:
         except OSError as e:
             print(f"face recognition: couldn't save a photo of {name}: {e}")
             return False
-        self.gallery.add(folder.name, feature)
+        self.gallery.add(folder.name, feature, "auto")
         print(f"face recognition: saved a fresh photo of {name} (sure: {score:.2f})")
         return True
 
@@ -410,6 +472,36 @@ class Recognizer:
     def here(self, now: float | None = None) -> list[str]:
         now = now or time.time()
         return sorted((n for n, t in self.seen.items() if now - t <= RECENT), key=lambda n: -self.seen[n])
+
+    def during(self, start: float, end: float) -> tuple[list[str], bool]:
+        """Whom he recognized while someone was talking, and whether a face he doesn't know was next to a known one."""
+        looks = [k for k in list(self.looks) if start - 1.0 <= k.at <= end + 0.5]
+        names = {f[0] for k in looks for f in k.faces if f[0]}
+        return sorted(names), any(k.total > 1 and any(not f[0] for f in k.faces) for k in looks)
+
+    def alone(self, name: str, start: float, end: float) -> np.ndarray | None:
+        """If `name` was the only one in view all that time, by at least two sure looks: the look at them that would
+        teach him most, as face numbers (to learn from). None otherwise."""
+        looks = [k for k in list(self.looks) if start - 0.5 <= k.at <= end + 0.5 and k.total]
+        if any(k.total != 1 or (k.faces and k.faces[0][0] not in (name, None)) for k in looks):
+            return None
+        sure = [k.faces[0] for k in looks if k.faces and k.faces[0][0] == name and k.faces[0][1] - k.faces[0][2]
+                >= LEARN_MARGIN and self.gallery.like(name, k.faces[0][4], "given") >= MATCH]
+        if len(sure) < 2:
+            return None
+        return min((f for f in sure if f[3] >= LEARN_MIN_PX), key=lambda f: f[1], default=sure[0])[4]
+
+    def learn_face(self, name: str, feature: np.ndarray, now: float) -> bool:
+        """One more example of their face, from a moment when their voice said it was them (who.py)."""
+        if now - self._examples_at.get(name, 0.0) < EXAMPLES_EVERY or \
+                self.gallery.like(name, feature, "given", "auto", "learned") >= LEARN_SAME:
+            return False
+        self._examples_at[name] = now
+        try:
+            self.gallery.learn(name, feature)
+        except OSError as e:
+            print(f"face recognition: couldn't save what he learned of {name}'s face: {e}")
+        return True
 
     def note(self, now: float | None = None) -> str:
         """For the model, with each question: whose faces the camera recognizes right now."""

@@ -48,7 +48,7 @@ import websockets
 from . import bodies, computer, config, decisions, drawing, faces, mouth, music, neck, people, personality, pictionary, \
     settings, updates, weather
 from . import focus as focus_mode
-from . import voices
+from . import voices, who
 from . import watch as watch_mode
 from .body import Body
 from .dance import Dancer, length as dance_length
@@ -1610,10 +1610,11 @@ async def voice_talk(norm: str, called: bool, started_at: float) -> bool:
     if what[0] == "forget":
         name = voices.name_in(norm)
         if name is None and what[1]:
-            name = r.who(await voice_turn(started_at), people.recognizer.here())
+            name = who.asker.hear(await voice_turn(started_at), started_at=started_at).name
         if name is None:
             await voice_say("whose", face="curious")
         else:
+            who.asker.forget(name)
             await voice_say("forgot" if r.voices.forget(name) else "none", name, "neutral")
         return True
     if not what[1]:
@@ -1768,9 +1769,16 @@ async def converse(question: str, ended_at: float | None = None, heard_at: float
     # other questions it only invited him to talk about how you look in answers that had nothing to do with it.
     notes = perception.describe() \
         if perception is not None and config.PERCEPTION and (camera_wanted or jpeg is not None) else ""
-    who = people.recognizer.note()   # names only (never a face), with every question: who he's talking to
-    voice = voices.recognizer.note(await voice_turn(spoken_at), people.recognizer.here()) if spoken_at else ""
-    notes = " ".join(n for n in (who, voice, personality.language_note(question), notes) if n)
+    faces_note = people.recognizer.note()   # names only (never a face), with every question: who he's talking to
+    voice_note = ""
+    if spoken_at is not None:
+        turn = await voice_turn(spoken_at)
+        speaker = who.asker.hear(turn, normalize(question), spoken_at)
+        voice_note = who.asker.note(speaker)
+        print(f"  (who: {speaker.name or 'not sure'}, {speaker.confidence:.0%}"
+              f"{f', maybe {speaker.maybe}' if speaker.maybe else ''}; {speaker.how or 'nothing to go by'})")
+        who.asker.learn(turn, speaker)
+    notes = " ".join(n for n in (faces_note, voice_note, personality.language_note(question), notes) if n)
     if notes:
         print("  " + notes)
     reply = SpokenReply(loop, tl)
@@ -1885,6 +1893,7 @@ def console_state() -> dict:
         "focus": focus.status(),
         "first_hello": first_hello.status(),
         "voices": voices.recognizer.status(),
+        "who": who.asker.status(),
         "robot_mic_ago": round(time.time() - robot_mic_at, 1) if robot_mic_at else None,
     }
 
@@ -2419,7 +2428,7 @@ async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
         item = await _next_heard()
         if item is None:
             print("  (didn't catch the rest — answering what I heard)")
-            finished = await converse(question)
+            finished = await converse(question, spoken_at=started_at)
             continue
         text, started_at, ended_at, heard_at, level = item
         again, more = strip_wake_word(text)

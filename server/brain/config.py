@@ -65,6 +65,10 @@ LEARN_FACES = os.environ.get("LEARN_FACES", "on").strip().lower() not in ("off",
 # All on this computer. VOICE_RECOGNITION=off in server/.env turns it off.
 VOICE_RECOGNITION = os.environ.get("VOICE_RECOGNITION", "on").strip().lower() not in ("off", "0", "false", "no")
 
+# He gets better at voices by himself: moments when the voice and the face are both surely the same person become
+# examples (numbers only, 12 a person; brain/who.py). LEARN_VOICES=off in server/.env turns it off.
+LEARN_VOICES = os.environ.get("LEARN_VOICES", "on").strip().lower() not in ("off", "0", "false", "no")
+
 # Language model. The brain speaks the OpenAI-style chat API, which
 # OpenRouter, Anthropic and OpenAI all serve, so pick a provider and put its
 # key in server/.env as LLM_API_KEY. OpenRouter is the default because one key
