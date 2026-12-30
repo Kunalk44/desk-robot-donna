@@ -147,8 +147,20 @@ class MusicTests(unittest.TestCase):
     def test_pick(self):
         names = ["Jazz Vibes", "Jazz Vibes in NYC", "Dinner"]
         for asked, want in (("jazz vibes", "Jazz Vibes"), ("jazz vibes in nyc", "Jazz Vibes in NYC"), ("some jazz", "Jazz Vibes"),
-                            ("the diner playlist", None), ("diner", "Dinner"), ("some music", None), ("", None)):
+                            ("the diner playlist", "Dinner"), ("diner", "Dinner"), ("some music", None), ("", None)):
             self.assertEqual(music.pick(asked, names), want, asked)
+
+    def test_a_playlist_named_after_the_two_of_them(self):
+        names = ["Jazz Vibes", "Ana + Ben", "Ben's Gym"]
+        for asked in ("Ana + Ben", "ana and ben", "Ana plus Ben", "ben and ana", "Ben & Ana", "the Ana and Ben playlist",
+                      "Anna and Ben", "Ben and Anna", "our playlist", "our music", "our blend"):
+            self.assertEqual(music.pick(asked, names, ["ana", "ben"]), "Ana + Ben", asked)
+        self.assertEqual(music.pick("our jazz playlist", names, ["ana", "ben"]), "Jazz Vibes")
+        self.assertIsNone(music.pick("our playlist", ["Jazz Vibes", "Ben's Gym"], ["ana", "ben"]))
+        self.assertIsNone(music.pick("our playlist", names, ["ana"]))
+        with patch.multiple("brain.config", HUMAN_NAME="Ben", HOUSEHOLD=["Ana Maria"]):
+            self.speaker.saved = [station("Ana + Ben")]
+            self.assertIn("Ana + Ben", self.c.music({"action": "play", "name": "our playlist"}))
 
     def test_tools_and_the_computer_ones_beside_them(self):
         self.c._read_favorites(self.speaker)

@@ -37,25 +37,39 @@ class NotDone(Exception):
 
 
 def _words(name: str) -> str:
-    return " ".join(re.findall(r"\w+", name.casefold()))
+    """How names are compared: "Ana + Ben", "Ana & Ben" and a spoken "Ana and Ben" or "Ana plus Ben" are the same."""
+    words = re.findall(r"\w+", name.casefold())
+    return " ".join([w for w in words if w not in ("and", "plus", "n")] or words)
 
 
-def pick(asked: str, names: list[str]) -> str | None:
-    """The favorite they mean: the same name, else one with all their words, else the nearest spelling."""
+def _people() -> list[str]:
+    """The first names of who lives here, for "our playlist"."""
+    from . import config
+    return [w[0] for w in (_words(n).split() for n in (config.HUMAN_NAME, *config.HOUSEHOLD)) if w]
+
+
+def pick(asked: str, names: list[str], people: list[str] | None = None) -> str | None:
+    """The favorite they mean: the same name, else one with all their words in any order, else the one named after
+    `people` for "our playlist", else the nearest spelling."""
     want = _words(asked)
     if not want:
         return None
     by = {_words(n): n for n in reversed(names)}
     if want in by:
         return by[want]
-    small = {"some", "the", "a", "my", "music", "playlist", "please"}
+    ours = [n for k, n in by.items() if len(set(people or []) & set(k.split())) >= 2]
+    if ours and re.search(r"\b(our|ours)\b", want) and not set(want.split()) - {
+            "our", "ours", "the", "music", "playlist", "mix", "blend", "songs", "one", "please"}:
+        return ours[-1]
+    small = {"some", "the", "a", "my", "music", "our", "playlist", "please"}
     said = [w for w in want.split() if w not in small]
     if said:
         for key, name in reversed(by.items()):
             if set(said) <= set(key.split()):
                 return name
-    near = difflib.get_close_matches(want, list(by), n=1, cutoff=0.75)
-    return by[near[0]] if near else None
+    in_order = {" ".join(sorted(k.split())): n for k, n in by.items()}
+    near = difflib.get_close_matches(" ".join(sorted(said)), list(in_order), n=1, cutoff=0.75)
+    return in_order[near[0]] if near else None
 
 
 class Sonos:
@@ -177,10 +191,10 @@ class Sonos:
         return f"The music is at {level}% now."
 
     def _play(self, s, asked: str) -> str:
-        name = pick(asked, self.names())
+        name = pick(asked, self.names(), _people())
         if name is None or time.monotonic() - self._read_at > KEEP_S:   # maybe they just saved it
             self._read_favorites(s)
-            name = pick(asked, self.names())
+            name = pick(asked, self.names(), _people())
         if name is None:
             have = ", ".join(self.names()[:8])
             raise NotDone(f"\"{asked}\" isn't one of their Sonos Favorites, and those are all you can play. "
@@ -230,7 +244,8 @@ def tools(c: Sonos = controller) -> list[dict]:
             "description": "Play and control music on the Sonos speaker in the room. Use it whenever someone asks for "
                            "music, to pause, skip, or make the music louder or quieter. You can do this yourself: it "
                            "needs no computer and no switch. You can only play their saved favorites: pick the one that "
-                           "fits what they ask (\"some jazz\"). If none fits, don't pretend: say so and offer one. "
+                           "fits what they ask (\"some jazz\"; \"our playlist\" is the one with their own names in it, if there is "
+                           "one). If none fits, don't pretend: say so and offer one. "
                            + have + " \"Louder\" while music plays means the music, not your voice. Say one short line "
                            "as you call it.",
             "parameters": {"type": "object", "properties": {
