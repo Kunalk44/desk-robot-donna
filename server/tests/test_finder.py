@@ -439,11 +439,73 @@ class FollowTests(unittest.TestCase):
             sim = Sim([])
             t = sim.tracker
             t.tilt = 45.0 + want
+            t.motion["tilt"].set_target(t.tilt, sim.now)
             mv = Move(None, True, 0.0, 0.0, 0.0, False, tilted=(45.0, 45.0 + want), at=sim.now)
             t._check_tilt(mv, seen, sim.now)
             self.assertEqual(t._tilt_fails, fails, (want, seen))
-            self.assertEqual(sim.sent, [(sim.now, "tilt", 0.0)] if fails else [])     # one move to level, then rest
+            self.assertEqual(sim.sent, [(sim.now, "tilt", 0.0)] if fails and want != -45 else [])
             self.assertEqual(t.may_tilt(), not fails)
+
+    def tilted_at(self, deg, **kw):
+        sim = Sim([Person("Alex", 0, tilt=deg)], **kw)
+        self.told(sim, deg)
+        sim.run(6)
+        self.assertEqual(sim.tracker._tilt_fails, 0)
+        sim.sent.clear()
+        return sim
+
+    def told(self, sim, deg, **kw):
+        """A tilt sent by something else than the tracker."""
+        if sim.tracker.may_tilt(deg):
+            sim.turn("tilt", deg)
+        sim.tracker.note_pose(tilt=deg, **kw)
+
+    def test_the_false_alarms_of_18_38(self):
+        """2026-12-30: 30, then 20 and 0 within two seconds, then to sleep with the camera stopping. The pictures still
+        showed him up at 30 and he was sent back there, twice."""
+        for wait in (0.3, 1.0, 2.0):
+            for fps in (2, 5, 9):
+                for lag in (0.3, 1.0):
+                    sim = self.tilted_at(30, fps=fps, lag=lag)
+                    t = sim.tracker
+                    self.told(sim, 20)
+                    sim.tilt_stays = 29                        # what the pictures show from here on
+                    sim.run(wait)
+                    self.told(sim, 0)
+                    sim.run(1.6)
+                    self.told(sim, 0)                          # to sleep: centered again, fewer pictures, a late burst
+                    t.asleep, sim.fps, sim.stall_until = True, 2, sim.now + 2.5
+                    sim.run(12)
+                    self.assertEqual((t._tilt_fails, t.tilt_locked), (0, False), (wait, fps, lag))
+                    self.assertEqual({d for _, _, d in sim.sent}, {20, 0}, (wait, fps, lag))    # never up again
+                    self.assertEqual(t.motion["tilt"].target, 0)
+
+    def test_no_failure_without_good_pictures(self):
+        for how in ("asleep", "held up", "by hand", "hardly any"):
+            sim = self.tilted_at(0)
+            sim.tilt_stays = 0
+            self.told(sim, 25, judge=how != "by hand")
+            sim.tracker.asleep = how == "asleep"
+            if how == "held up":
+                sim.stall_until = sim.now + 1.5
+            sim.run(2.5 if how == "hardly any" else 10)
+            self.assertEqual(sim.tracker._tilt_fails, 0, how)
+        sim = self.tilted_at(0)                                # and with good ones it is one, and he goes level
+        sim.tilt_stays = 0
+        self.told(sim, 25)
+        sim.run(10)
+        self.assertEqual((sim.tracker._tilt_fails, sim.sent[-1][1:]), (1, ("tilt", 0.0)))
+
+    def test_level_goes_through_while_it_rests(self):
+        sim = self.tilted_at(0)
+        t = sim.tracker
+        t._tilt_rest = sim.now + 5
+        t.tilt = 20.0
+        t.motion["tilt"].set_target(20.0, sim.now)
+        t.note_pose(tilt=10.0)
+        self.assertEqual(t.tilt, 20.0)
+        t.note_pose(tilt=0.0)
+        self.assertEqual((t.tilt, t.motion["tilt"].target), (0.0, 0.0))
 
     def test_never_past_the_two_tilt_settings(self):
         for tilt in (70, -70):

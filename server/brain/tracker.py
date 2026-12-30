@@ -42,6 +42,7 @@ from .eyes import Eyes
 from .walk import GONE_S, START_DEG, START_SPEED, STEP_S, STOP_SPEED, Walk
 
 MODEL = Path(__file__).resolve().parent.parent / "models" / "face_detection_yunet_2023mar.onnx"
+TILT_PICTURES = 3    # this many pictures in a row, taken with the head at rest, have to show that it didn't tilt
 LATE_GAP_S = 0.7     # no picture for this long: the next ones were probably stuck on the WiFi ...
 LATE_SKIP_S = 0.3    # ... so don't trust what arrives in the first moment after it
 SAME_DEG = 12.0      # a face this close to where one was a moment ago is the same one
@@ -185,6 +186,9 @@ class Move:
     changed: float = 0.0     # when the picture had changed
     last: object = None      # the picture before this one
     tilted: tuple[float, float] = (0.0, 0.0)     # the same for tilting: from, to
+    gap: bool = False        # pictures were held up since: they don't prove that it failed to tilt
+    seen: int = 0            # pictures since it came to rest
+    low: int = 0             # ... in a row that show too little tilt
     walked: bool = False     # not one turn, but all of them while following someone walking
 
 
@@ -248,7 +252,7 @@ class Tracker:
         self._tilt_rest = 0.0    # the head didn't tilt when told to: don't try again until then
         self._tilt_run = (0.0, 0.0, 0.0)   # tilts the same way since the last check: from, how far told, how far seen
         self._tilt_fails = 0     # times in a row
-        self._tilt_back: float | None = None    # ... and back here after the rest
+        self.asleep = False      # main.py: his camera slows down or stops, and the robot centers its head by itself
         self.tilt_locked = False    # twice in a row: the head is left alone (pan too: the firmware powers the tilt
         #                             servo whenever the head pans) until a tilt check passes
         self.on_tilt_lock: Callable[[], None] = lambda: None     # (called from the tracker thread)
@@ -287,12 +291,13 @@ class Tracker:
         now = now or time.time()
         return max(m.arrival_in(now) for m in self.motion.values())
 
-    def may_tilt(self) -> bool:
-        return self.checking or (not self.tilt_locked and self.clock() >= self._tilt_rest)
+    def may_tilt(self, to: float | None = None) -> bool:
+        """May a tilt be sent now? Level (to = 0) also while it rests."""
+        return self.checking or (not self.tilt_locked and (to == 0.0 or self.clock() >= self._tilt_rest))
 
     def lock_tilt(self) -> None:
         """The head doesn't tilt: leave it alone. Whoever listens (on_tilt_lock) sends it level once."""
-        self.tilt_locked, self._tilt_back = True, None
+        self.tilt_locked = True
         self._chase, self._walk, self._move = None, Walk(), None
         self.offset = (0.0, 0.0)
         self.tilt = 0.0
@@ -303,14 +308,18 @@ class Tracker:
         self.tilt_locked, self._tilt_fails, self._tilt_rest, self._tilt_run = False, 0, 0.0, (0.0, 0.0, 0.0)
 
     # Called from main.py when it moves the head itself, so we stay in sync.
-    def note_pose(self, pan: float | None = None, tilt: float | None = None, sure: bool = False) -> None:
-        """sure: it really went there, even if the neck is being left alone (asleep, the robot centers its head)."""
+    def note_pose(self, pan: float | None = None, tilt: float | None = None, sure: bool = False,
+                  judge: bool = True) -> None:
+        """sure: it really went there, even if the neck is being left alone (asleep, the robot centers its head).
+        judge: False for moves by hand and tests from outside: whether the head followed is theirs to say."""
         if self.tilt_locked and not self.checking and not sure:
             return                               # (it wasn't sent)
-        if not (sure or self.may_tilt()):
+        if not (sure or self.may_tilt(tilt)):
             tilt = None
         self.offset = (self.offset[0] if pan is None else 0.0, self.offset[1] if tilt is None else 0.0)
         self._turn(pan, tilt, sure)
+        if not judge and self._move is not None:
+            self._move.sure = False
 
     def lean(self, dpan: float, dtilt: float, home: bool = False) -> tuple[float, float] | None:
         """Body language: the head goes this far off where it's aimed. The pose to send, or None: not now (he's after
@@ -344,7 +353,7 @@ class Tracker:
     def _turn(self, pan: float | None = None, tilt: float | None = None, sure: bool = False) -> None:
         """Aim there (body language's offset comes on top)."""
         now = self.clock()
-        if not (sure or self.may_tilt()):
+        if not (sure or self.may_tilt(tilt)):
             tilt = None
         real_pan, real_tilt = self._offset(pan, tilt)
         self._chase = None
@@ -357,13 +366,18 @@ class Tracker:
             self.pan = pan
             p.set_target(real_pan, now)
         if tilt is not None:
-            self.tilt, self._tilt_back = tilt, None
+            self.tilt = tilt
             t.set_target(real_tilt, now)
         size = max(abs(p.target_head() - was), abs(t.target - tilted))
+        pending = self._move
         if size >= 4.0:
             fresh = now - self.view.at < 2.0
-            self._move = Move(self.view.gray if fresh else None, fresh and self.view.still and self._seen_it,
+            # (sent while the turn before was still on its way: no picture shows where this one began, so it's not judged)
+            self._move = Move(self.view.gray if fresh else None, fresh and self.view.still and self._seen_it and
+                              not self.asleep and (pending is None or pending.changed > 0),
                               was, p.target_head(), before, abs(t.target - tilted) < 4.0, at=now, tilted=(tilted, t.target))
+        elif pending is not None and size > 0:
+            pending.sure = False             # it goes somewhere else now
 
     def _settled(self, gray, seen_at: float, rested: bool, now: float, dated: bool = False) -> bool:
         """Has the head come to rest in the picture too, after its last turn? dated: the robot says when it took it."""
@@ -373,6 +387,9 @@ class Tracker:
         if rested and not mv.rested:
             mv.rested = seen_at
         waited = seen_at - mv.rested if mv.rested else 0.0
+        mv.seen += bool(rested)
+        if self.asleep:
+            mv.sure = False
         lag_max = DATED_LAG_S if dated else LAG_MAX_S
         if not mv.changed:
             alike = self.same(mv.before, gray)
@@ -382,6 +399,8 @@ class Tracker:
                 # second in a row gets the full wait.
                 small = not self._unmoved and mv.level and abs(mv.want - mv.was) < 16
                 if not mv.rested or waited < (min(LAG_MAX_S, max(0.3, 2 * max(self._lags))) if small else lag_max):
+                    return False
+                if mv.sure and not mv.level and mv.seen < TILT_PICTURES:
                     return False
                 self._move, self._seen_it = None, True
                 self._check_tilt(mv, 0.0, now)
@@ -417,8 +436,12 @@ class Tracker:
         tilt = mv.tilted[1] - mv.tilted[0]
         up = self.tilted(mv.before, gray) if mv.sure and abs(tilt) >= 4.0 else None
         due = self._tilt_due(mv.tilted[0], tilt)
-        if up is not None and due >= TILT_CHECK_DEG and up * math.copysign(1, tilt) < 0.4 * due and waited < lag_max:
-            return False         # (the same for a tilt: it isn't called a failure before the pictures must be up to date)
+        if up is not None and due >= TILT_CHECK_DEG and up * math.copysign(1, tilt) < 0.4 * due:
+            mv.low += 1          # (the same for a tilt: it isn't called a failure before the pictures must be up to date)
+            if waited < lag_max or mv.low < TILT_PICTURES:
+                return False
+        else:
+            mv.low = 0
         self._move, self._unmoved, self._seen_it = None, 0, mv.before is not None
         self._good_pan = self.pan
         if up is not None:
@@ -433,13 +456,16 @@ class Tracker:
     @staticmethod
     def _tilt_due(start: float, want: float) -> float:
         """How far a tilt of `want` from there should at least go (deg): high up, the way down begins with play."""
-        return max(0.0, abs(want) - (config.TILT_HIGH_PLAY if start > config.TILT_HIGH and want < 0 else 0.0))
+        return max(0.0, abs(want) - (config.TILT_HIGH_PLAY if start >= config.TILT_HIGH and want < 0 else 0.0))
 
     def _check_tilt(self, mv: Move, real: float | None, now: float) -> None:
         """Did it tilt too? It may slip, or fall back (firmware config.h, TILT_RELAX): then a face stays just as far
         below or above him whatever he does, and he'd end up at the end of his range."""
         want = mv.tilted[1] - mv.tilted[0]
         if real is None or not self.judging or not mv.sure or abs(want) < 4.0 or not self.may_tilt():
+            return
+        if self.asleep or mv.gap:
+            self._tilt_run = (0.0, 0.0, 0.0)
             return
         start, before_that, came = self._tilt_run
         if before_that * want <= 0:
@@ -456,20 +482,16 @@ class Tracker:
         self._tilt_fails += 1
         what = f"tilt: sent from {start:.0f} to {mv.tilted[1]:.0f}, but the camera saw it tilt {real:+.0f}. "
         if self._tilt_fails < 2:
-            if max(start, mv.tilted[1]) > config.TILT_HIGH:
-                # High up, one big move to level got it loose (small ones didn't): that once, and then the rest.
-                say(what + f"Failure 1: level in one move, then no tilting for {config.TILT_REST_S:.0f} s")
-                self.offset = (self.offset[0], 0.0)
-                self.tilt = 0.0
-                self.motion["tilt"].set_target(0.0, now)
+            # Never back to where it came from: that may be up, and he may be down already. Level, in one move (high
+            # up, small ones get lost), then the rest.
+            say(what + f"Failure 1: level, then no tilting for {config.TILT_REST_S:.0f} s")
+            there = self.motion["tilt"].target == 0.0
+            self.offset = (self.offset[0], 0.0)
+            self.tilt = 0.0
+            self.motion["tilt"].set_target(0.0, now)
+            if not there:
                 self._send(None, 0.0, None)
-                self._tilt_rest = now + config.TILT_REST_S
-                return
             self._tilt_rest = now + config.TILT_REST_S
-            say(what + f"Failure 1: no tilting for {config.TILT_REST_S:.0f} s")
-            # That's where it still is. The motor is told so once the rest is over (observe): nothing is sent till then.
-            self._tilt_back = self.tilt = round(start - self.offset[1], 1)
-            self.motion["tilt"].set_target(self._offset(None, self.tilt)[1], now)
             return
         say(what + "Failure 2: his head goes level once and is left alone until a tilt check passes")
         self.lock_tilt()
@@ -565,6 +587,8 @@ class Tracker:
             late = max(0.25, seen_at - taken_at + WIFI_S)
         if seen_at - self._prev_at > LATE_GAP_S:
             self._late_until = seen_at + LATE_SKIP_S
+            if self._move is not None:
+                self._move.gap = True
         self._prev_at = seen_at
         for m in self.motion.values():
             m.advance(now)
@@ -584,9 +608,6 @@ class Tracker:
             off_pan = float(neck.bearing(x + fw / 2, w, neck.pan_fov())) * config.TRACK_PAN_SIGN
             off_tilt = -float(neck.bearing(y + fh / 2, h, neck.tilt_fov())) * config.TRACK_TILT_SIGN
             faces.append(Face(box, head["pan"] + off_pan, head["tilt"] + off_tilt, off_pan, off_tilt, name))
-        if self._tilt_back is not None and self.may_tilt():
-            back, self._tilt_back = self._tilt_back, None
-            self._send(None, back, None)
         before, earlier = self.view.gray, self.view.faces
         if len(faces) > 1:
             self._crowd_at = now

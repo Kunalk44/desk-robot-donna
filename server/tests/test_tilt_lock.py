@@ -12,6 +12,10 @@ from brain.body import Body
 from brain.tracker import Tracker
 
 
+async def no_rest(_):
+    pass
+
+
 class Socket:
     def __init__(self):
         self.got = []
@@ -69,12 +73,16 @@ class TiltLockTests(unittest.TestCase):
         for action in ("head", "center"):
             with self.assertRaises(ValueError):
                 asyncio.run(main._console_command(action, {"pan": 5, "tilt": 5}))
-        self.assertEqual(self.socket.moves(), [("tilt", 0.0)])
+        self.assertEqual(self.socket.moves(), [("tilt", 0.0)] * 2)      # (the Center button: level, and only that)
 
     def test_resting_only_the_tilt_waits(self):
         self.tracker._tilt_rest = self.tracker.clock() + 5
-        self.assertFalse(self.send("tilt", 0))
+        self.assertFalse(self.send("tilt", 8))
+        with self.assertRaises(ValueError):
+            asyncio.run(main._console_command("head", {"pan": 5, "tilt": 8}))
+        self.assertTrue(self.send("tilt", 0))                  # level always
         self.assertTrue(self.send("pan", 10))
+        self.assertEqual(main.eyes.tracking_info, {"tilt": 0, "pan": 10})      # what was really sent
 
     def gesture(self, tilt=0.0, phrase=("amaze", 2)):
         """He says a catchphrase with his head there: what the robot is sent, and the log."""
@@ -124,7 +132,8 @@ class TiltLockTests(unittest.TestCase):
                 return at[0]
             return to
         self.tracker.checking = True
-        with mock.patch.object(main, "_neck_go", go), mock.patch.object(neck, "moved", lambda a, b: (0.0, b - a)):
+        with mock.patch.object(main, "_neck_go", go), mock.patch.object(neck, "moved", lambda a, b: (0.0, b - a)), \
+                mock.patch.object(neck, "LOOK_AGAIN_S", 0.0):
             asyncio.run(main._neck_task(main.neck_check(30.0, "tilt")))
 
     def test_a_passed_check_ends_it(self):
@@ -141,8 +150,8 @@ class TiltLockTests(unittest.TestCase):
             self.check(False)
             self.assertTrue(self.tracker.tilt_locked)
             self.assertFalse(self.tracker.checking)
-            self.assertEqual([d for _, d in self.socket.moves()][:3], [0.0, -15.0, 0.0])
-            self.assertLessEqual(len(self.socket.moves()), 4)
+            self.assertEqual([d for _, d in self.socket.moves()][:4], [0.0, -15.0, -15.0, 0.0])   # (it looks twice)
+            self.assertLessEqual(len(self.socket.moves()), 5)
 
     def test_measures_how_far_he_can_go_and_come_back(self):
         """The head gets stuck when it's sent past 50 up."""
@@ -155,13 +164,32 @@ class TiltLockTests(unittest.TestCase):
                 at[0] = deg
             return at[0]
         with mock.patch.object(neck, "moved", lambda a, b: (0.0, b - a)):
-            result = asyncio.run(neck.measure_tilt(go, 85.0, 85.0))
+            result = asyncio.run(neck.measure_tilt(go, 85.0, 85.0, no_rest))
         self.assertFalse(result["ok"])
         self.assertEqual(result["down"], 85.0)
         self.assertLess(result["up"], 50)
         self.assertGreater(result["up"], 40)
         self.assertLess(max(sent), 60)                      # it went no further once he didn't come back
         self.assertEqual(sent[-1], 0.0)                     # and level is the last thing it was told
+
+    def test_someone_moving_close_does_not_lock_him(self):
+        """An odd reading once: looked at again. Odd all the time, at level: no lock, but no pass either."""
+        for odd, ok in ((1, True), (99, False)):
+            at, left = [0.0], [odd]
+
+            async def go(deg):
+                at[0] = deg
+                return deg
+
+            def moved(a, b):
+                if a == b == 0.0 and left[0]:
+                    left[0] -= 1
+                    return (0.0, 9.0)
+                return (0.0, b - a)
+            with mock.patch.object(neck, "moved", moved):
+                result = asyncio.run(neck.measure_tilt(go, 30.0, 30.0, no_rest))
+            self.assertEqual(result["ok"], ok)
+            self.assertIsNot(result.get("moved"), False)
 
     def test_recovery_is_slow_small_and_leaves_it_locked(self):
         self.tracker.tilt_locked = self.tracker.checking = True

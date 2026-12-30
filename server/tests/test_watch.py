@@ -221,7 +221,7 @@ class FakeTracker:
         self.pan, self.tilt, self.enabled, self.tracking = pan, tilt, False, False
         self.tilt_locked = self.checking = False
 
-    def may_tilt(self):
+    def may_tilt(self, to=None):
         return True
 
     def note_pose(self, pan=None, tilt=None):

@@ -18,7 +18,7 @@ class FakeTracker:
         self.enabled = self.attending = self.tilt_locked = False
         self._move, self.offset = None, (0.0, 0.0)
 
-    def may_tilt(self):
+    def may_tilt(self, to=None):
         return True
 
     lean, _offset, clock = Tracker.lean, Tracker._offset, staticmethod(time.time)

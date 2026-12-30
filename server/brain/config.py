@@ -444,8 +444,8 @@ TRACK_PAN_LIMIT = 95.0     # must match PAN_MIN/MAX_DEG in firmware config.h
 TRACK_TILT_MIN = -57.0
 TRACK_TILT_MAX = 40.0
 TRACK_LOST_SECONDS = 4.0   # no face this long → he stops following and the head stays where it is
-TILT_HIGH = 30.0           # tipped back further than this, its weight leans on the neck: on the way down the first
-TILT_HIGH_PLAY = 10.0      # ... this many deg are lost (measured 2026-12-30: at 50 up, 9 of the first 10)
+TILT_HIGH = 20.0           # tipped back this far or more, its weight leans on the neck: on the way down up to the first
+TILT_HIGH_PLAY = 10.0      # ... this many deg are lost (measured 2026-12-30: 3 of 10 at 20 up, 6 at 30, 9 at 50)
 TILT_REST_S = 5.0          # the head didn't tilt when told to: no tilt is sent for this long. The second time in a row
                            # the head is left alone until a tilt check passes (tracker.tilt_locked)
 # A frame shows where the head was a moment ago (exposure, JPEG, WiFi). The tracker keeps a copy of the firmware's

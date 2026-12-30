@@ -142,7 +142,7 @@ def _safe_move(payload: dict) -> dict | None:
     is to be left alone."""
     axis, deg = payload["type"], float(payload["deg"])
     if tracker is not None and not tracker.checking and (
-            tracker.tilt_locked or (axis == "tilt" and not tracker.may_tilt())):
+            tracker.tilt_locked or (axis == "tilt" and not tracker.may_tilt(deg))):
         return None
     lo, hi = (config.TRACK_TILT_MIN, config.TRACK_TILT_MAX) if axis == "tilt" else (
         -config.TRACK_PAN_LIMIT, config.TRACK_PAN_LIMIT)
@@ -161,16 +161,18 @@ async def send_to_robot(payload: dict, sure: bool = False) -> bool:
         current_emotion = payload.get("name", current_emotion)
         if body is not None:
             body.feel(current_emotion)
-    # Where the head was last sent, whoever sent it (the dashboard's sliders, `look`, tracking, a dance, body
+    if kind == "asleep" and tracker is not None:
+        tracker.asleep = bool(payload.get("on"))
+    if robot_socket is None:
+        print("(no robot connected — command not sent)")
+        return False
+    await robot_socket.send(json.dumps(payload))
+    # Where the head was last really sent, whoever sent it (the dashboard's sliders, `look`, tracking, a dance, body
     # language), for the dashboard: its sliders show this. Asleep, the robot centers the head itself.
     if kind in ("pan", "tilt") and isinstance(payload.get("deg"), (int, float)):
         eyes.tracking_info[kind] = payload["deg"]
     elif kind == "asleep" and payload.get("on"):
         eyes.tracking_info.update(pan=0.0, tilt=0.0)
-    if robot_socket is None:
-        print("(no robot connected — command not sent)")
-        return False
-    await robot_socket.send(json.dumps(payload))
     return True
 
 
@@ -466,7 +468,7 @@ async def look(args: dict) -> tuple:
         pan, tilt, move_pan, move_tilt = 0.0, 0.0, True, True
     if not (move_pan or move_tilt):
         return ("Say where to look: left, right, up, down, level, or center.", None)
-    if head_off() or (move_tilt and tracker is not None and not tracker.may_tilt()):
+    if head_off() or (move_tilt and tracker is not None and not tracker.may_tilt(tilt)):
         return (f"The head did not move: {head_off() or 'it is resting for a few seconds'}. Say so.", None)
     pan = max(-config.TRACK_PAN_LIMIT, min(config.TRACK_PAN_LIMIT, pan))
     tilt = max(config.TRACK_TILT_MIN, min(config.TRACK_TILT_MAX, tilt))
@@ -547,7 +549,6 @@ async def tilt_lock(on: bool) -> None:
     # Level: that's where the servo goes quiet (firmware, TILT_RELAX), stuck or not.
     await send_to_robot({"type": "tilt", "deg": 0.0}, sure=True)
     await send_to_robot(robot_settings())
-    eyes.tracking_info["tilt"] = 0.0
 
 
 async def tilt_free() -> None:
@@ -2564,6 +2565,8 @@ async def _console_command(action: str, payload: dict) -> dict:
         tilt = _number(payload, "tilt", config.TRACK_TILT_MIN, config.TRACK_TILT_MAX)
         if head_off():
             raise ValueError(head_off())
+        if tracker is not None and tilt != tracker.tilt and not tracker.may_tilt(tilt):
+            raise ValueError("his neck is resting: try again in a few seconds")
         let_go()
         if body is not None:
             body.stop()
@@ -2573,12 +2576,14 @@ async def _console_command(action: str, payload: dict) -> dict:
         await send_to_robot({"type": "pan", "deg": pan})
         await send_to_robot({"type": "tilt", "deg": tilt})
         if tracker is not None:
-            tracker.note_pose(pan=pan, tilt=tilt)
+            tracker.note_pose(pan=pan, tilt=tilt, judge=False)
         if watcher.active:
             watch_here(pan, tilt)
     elif action == "center":
         if head_off():
-            raise ValueError(head_off())
+            if not tracker.checking:        # (level is always allowed: it's where the motor lets go)
+                await send_to_robot({"type": "tilt", "deg": 0.0}, sure=True)
+            raise ValueError(f"only told him to look level: {head_off()}" if not tracker.checking else head_off())
         let_go()
         if body is not None:
             body.stop()
@@ -2588,7 +2593,7 @@ async def _console_command(action: str, payload: dict) -> dict:
         await send_to_robot({"type": "pan", "deg": 0})
         await send_to_robot({"type": "tilt", "deg": 0})
         if tracker is not None:
-            tracker.note_pose(pan=0, tilt=0)
+            tracker.note_pose(pan=0, tilt=0, judge=False)
     elif action == "gesture":
         # Try one emotion's body language: his face shows it and the head plays its gesture and a few seconds of
         # sway (wakes him if he's asleep; nothing moves while tracking is on).
