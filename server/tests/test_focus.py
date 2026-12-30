@@ -122,7 +122,7 @@ def run_session(answers, minutes=1.0, busy=lambda: False, frame=b"jpeg"):
             for _ in range(500):
                 if not f.active and reacted[-1:] == ["done"] or f.error.startswith("OpenAI"):
                     break
-                await asyncio.sleep(0)
+                await asyncio.sleep(0.001)  # the look runs in a worker thread: give it real time
     asyncio.run(go())
     return f, reacted
 
