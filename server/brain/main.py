@@ -3280,6 +3280,7 @@ async def main() -> None:
                             and current_emotion != "sleepy" and not dancer.dancing
                             and not watcher.active)   # watching: his eyes stay on it
     body.why = lambda: ("the robot isn't connected" if robot_socket is None else "asleep" if time.time() >= awake_until
+                        else why if (why := head_off())
                         else "following a face (track me)" if tracker.enabled else "sleepy face"
                         if current_emotion == "sleepy" else "dancing" if dancer.dancing else "watching something"
                         if watcher.active else "")

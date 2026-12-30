@@ -474,7 +474,8 @@ If his head doesn't tilt when told to, twice in a row, it goes level and stays
 still, and the dashboard's Head card says so. **Check the tilt** there ends
 that if he passes; **Try to free it slowly** makes a few small slow tilts. How
 far he looks up and down is in Settings > Vision. To measure it, with someone
-watching: `POST /api/neck_check {"axis": "tilt", "reach": 85}`.
+watching: raise both sliders first (they stop the check too), then
+`POST /api/neck_check {"axis": "tilt", "reach": 85}`.
 
 ### Music on your Sonos
 

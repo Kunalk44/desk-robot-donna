@@ -176,6 +176,7 @@ class FindTests(unittest.TestCase):
             self.assertEqual(sim.find()[0], who)
             self.assertLess(abs(sim.head() - where), 17)
 
+    @mock.patch.object(config, "TRACK_TILT_MAX", 85.0)       # (further up than he may by default)
     def test_a_waist_leads_up_to_the_face(self):
         """Someone standing close: their head is far above the picture."""
         for where, up in ((0, 72), (20, 65), (-60, 70), (80, 60)):
@@ -372,6 +373,7 @@ class FollowTests(unittest.TestCase):
         sim.run(5)
         self.assertLess(sim.head(), 0)
 
+    @mock.patch.object(config, "TRACK_TILT_MAX", 85.0)
     def test_they_stand_up(self):
         sim = self.follow(Sim([Person("Alex", 10)], see_bodies=True))
         sim.run(3)

@@ -115,6 +115,7 @@ class Body:
         self._sent: tuple[float, float] | None = None   # the last pose we sent (None: the head is at rest)
         self._moved_at = 0.0
         self._made = 0                       # moves sent of the gesture he's making
+        self._unsent = ""                    # why the last move wasn't sent, for the log
         self._looked = False                 # a look turned the head this turn: keep still until he's done talking
 
     # ── what main.py calls ──────────────────────────────────────────────────
@@ -225,8 +226,9 @@ class Body:
         now = time.time()
         if t is not None:
             pose = t.lean(dpan, dtilt, home)
-            if pose is None:
-                return True              # skipped: he's turning after the person he's talking to
+            if pose is None:             # skipped
+                self._unsent = "his neck is left alone" if t.tilt_locked else "the head was turning after someone"
+                return True
             pan, tilt = pose
         else:
             pan = round(max(-config.TRACK_PAN_LIMIT, min(config.TRACK_PAN_LIMIT, rp + dpan)), 1)
@@ -236,8 +238,11 @@ class Body:
         if tilt != last[1]:
             await self.send({"type": "tilt", "deg": tilt})
         self._sent = (pan, tilt) if (dpan or dtilt) else None
-        if (pan, tilt) != last:          # (at the end of its range, or resting: nothing was sent)
+        if (pan, tilt) != last:
             self._moved_at = now
+        else:
+            self._unsent = ("his neck is resting" if t is not None and not t.may_tilt() else
+                            "the head was there already, or at the end of its range")
         return True
 
     async def _rest(self) -> None:
@@ -305,7 +310,7 @@ class Body:
             if not await self._go(dpan, dtilt):
                 return self._made, self._why_still()
             if self._moved_at == before:
-                why = "the head was turning after someone"      # (tracker.lean)
+                why = self._unsent
             else:
                 self._made += 1
             await asyncio.sleep(wait)

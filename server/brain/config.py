@@ -439,9 +439,10 @@ TRACK_TILT_SIGN = 1        # flip to -1 if it nods the wrong way
 TRACK_PAN_LIMIT = 95.0     # must match PAN_MIN/MAX_DEG in firmware config.h
 # Tilt: the lowest and highest he looks, whoever moves the head. Set in Settings > Vision (vision.tilt_down, tilt_up);
 # the firmware's own limit is 85 each way (TILT_MIN/MAX_DEG), and by design the head clears 94 down and 99 up.
-# neck.measure_tilt() finds how far it really goes and still comes back.
-TRACK_TILT_MIN = -85.0
-TRACK_TILT_MAX = 85.0
+# neck.measure_tilt() finds how far it really goes and still comes back. These are the settings' defaults: as far as
+# the real head has passed so far (2026-12-30). (settings.py has them too)
+TRACK_TILT_MIN = -57.0
+TRACK_TILT_MAX = 40.0
 TRACK_LOST_SECONDS = 4.0   # no face this long → he stops following and the head stays where it is
 TILT_HIGH = 30.0           # tipped back further than this, its weight leans on the neck: on the way down the first
 TILT_HIGH_PLAY = 10.0      # ... this many deg are lost (measured 2026-12-30: at 50 up, 9 of the first 10)

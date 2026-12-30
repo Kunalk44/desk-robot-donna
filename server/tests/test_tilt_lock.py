@@ -1,11 +1,14 @@
 """Leaving his head alone when it doesn't tilt (main.py, neck.py): what still reaches the robot, and how it ends."""
 
 import asyncio
+import contextlib
+import io
 import json
 import unittest
 from unittest import mock
 
 from brain import config, main, neck
+from brain.body import Body
 from brain.tracker import Tracker
 
 
@@ -34,9 +37,11 @@ class TiltLockTests(unittest.TestCase):
         return asyncio.run(main.send_to_robot({"type": axis, "deg": deg}))
 
     def test_nothing_goes_past_the_limits(self):
+        self.assertEqual((main.settings.defaults()["vision"]["tilt_up"], main.settings.defaults()["vision"]["tilt_down"]),
+                         (config.TRACK_TILT_MAX, -config.TRACK_TILT_MIN))
         for axis, deg in (("tilt", 57), ("tilt", -85), ("pan", 200)):
             self.send(axis, deg)
-        self.assertEqual(self.socket.moves(), [("tilt", 57.0), ("tilt", -85.0), ("pan", 95.0)])
+        self.assertEqual(self.socket.moves(), [("tilt", 40.0), ("tilt", -57.0), ("pan", 95.0)])
         self.socket.got.clear()
         s = main.settings.defaults()
         s["vision"].update(tilt_up=40.0, tilt_down=50.0)
@@ -45,6 +50,12 @@ class TiltLockTests(unittest.TestCase):
         for deg in (57, -85, 20):
             self.send("tilt", deg)
         self.assertEqual(self.socket.moves(), [("tilt", 40.0), ("tilt", -50.0), ("tilt", 20)])
+        self.socket.got.clear()
+        s["vision"].update(tilt_up=70.0, tilt_down=85.0)       # more is one setting away
+        main.apply_settings(s)
+        for deg in (85, -85):
+            self.send("tilt", deg)
+        self.assertEqual(self.socket.moves(), [("tilt", 70.0), ("tilt", -85.0)])
 
     def test_locked_level_once_and_then_nothing(self):
         self.tracker.tilt_locked = True
@@ -64,6 +75,43 @@ class TiltLockTests(unittest.TestCase):
         self.tracker._tilt_rest = self.tracker.clock() + 5
         self.assertFalse(self.send("tilt", 0))
         self.assertTrue(self.send("pan", 10))
+
+    def gesture(self, tilt=0.0):
+        """He says "Amaze amaze" with his head there: what the robot is sent, and the log."""
+        self.tracker.tilt = tilt
+        self.tracker.motion["tilt"].set_target(tilt, self.tracker.clock())
+        self.socket.got.clear()
+        out = io.StringIO()
+
+        async def go():
+            b = Body(main.send_to_robot, self.tracker)
+            b.allowed, b.why = lambda: not main.head_off(), lambda: main.head_off() or ""
+            b.speaking("neutral", mock.Mock(phrases=[1], sounding_for=lambda s: True,
+                                            next_phrase=lambda n: (0.0, "amaze", 2) if n == 0 else None))
+            await asyncio.sleep(1.3)
+            b.quiet()
+            await asyncio.sleep(0.1)
+        with contextlib.redirect_stdout(out):
+            asyncio.run(go())
+        return self.socket.moves(), out.getvalue()
+
+    def test_gestures_keep_to_the_limits_the_rest_and_the_lock(self):
+        moves, log = self.gesture()
+        self.assertEqual(moves, [("tilt", 8.0), ("tilt", 0.0)] * 2)
+        moves, log = self.gesture(tilt=36.0)
+        self.assertEqual(moves, [("tilt", 40.0), ("tilt", 36.0)] * 2)
+        moves, log = self.gesture(tilt=40.0)
+        self.assertEqual(moves, [])
+        self.assertIn("end of its range", log)
+        self.tracker._tilt_rest = self.tracker.clock() + 60
+        moves, log = self.gesture()
+        self.assertEqual(moves, [])
+        self.assertIn("0 of 4 moves (his neck is resting)", log)
+        self.tracker._tilt_rest = 0.0
+        self.tracker.tilt_locked = True
+        moves, log = self.gesture()
+        self.assertEqual(moves, [])
+        self.assertIn("keeping still while he talks: his head didn't tilt", log)
 
     def check(self, follows):
         """A tilt check on a head that follows (or doesn't); the pictures are just its angle."""
@@ -146,9 +194,11 @@ class TiltLockTests(unittest.TestCase):
         s = main.settings.defaults()
         s["screen"]["idle_screen"] = "roam"
         with mock.patch.object(main, "current_settings", s):
+            self.assertEqual(main.robot_settings()["idle"], "clock")      # it goes 42 up, more than he may by default
+            p = mock.patch.object(config, "TRACK_TILT_MAX", 45.0)
+            p.start()
+            self.addCleanup(p.stop)
             self.assertEqual(main.robot_settings()["idle"], "roam")
-            with mock.patch.object(config, "TRACK_TILT_MAX", 40.0):
-                self.assertEqual(main.robot_settings()["idle"], "clock")
             self.tracker.tilt_locked = True
             self.assertEqual(main.robot_settings()["idle"], "clock")
 
