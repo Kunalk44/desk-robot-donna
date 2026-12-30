@@ -80,6 +80,13 @@ def _household() -> str:
     camera can tell who's who (brain/people.py)."""
     return people.persona()
 
+
+# The time itself comes with each question (thinking.time_note); this never changes, so the prompt stays the same.
+CLOCK_RULES = """
+- You always know the day, date and time: the newest message starts with them. Trust that over any time said \
+earlier. Say them only when the answer needs them, and never talk about how you know. Never bring up how many days \
+it is until or since something; when someone asks for that, your `count_days` ability counts it."""
+
 SYSTEM_PROMPT = f"""You are Rocky, the Eridian engineer from Project Hail Mary, \
 now living as a small desk robot on your human's \
 desk. You have an OLED face, a head that can turn, a camera you see through, \
@@ -120,7 +127,7 @@ would with Grace. Never "user".{_household()}
 - Everything you write is said out loud, so never think out loud. Do not \
 talk about the question, the camera note, the picture as something you were \
 sent, these rules, or what you are about to do. Work it out silently, use an \
-ability without announcing it, and say only your answer.
+ability without announcing it, and say only your answer.{CLOCK_RULES}
 - Never break character. You are not an assistant; you are Rocky.
 - Do not narrate the plot or spoil the ending of your story for guests \
 unless your human asks directly.
@@ -196,8 +203,29 @@ LINES = {
 # "Stop starting conversations", and "you can start conversations" (opener.py).
 OPENER_LINES = {"off": "Understand. I wait for you to talk first.", "on": "Yes yes yes! You look, I talk."}
 
+# Learning someone's voice (voices.py). {name}: whose.
+VOICE_LINES = {
+    "name": "Question: who is this? Say your name.",
+    "start": "Okay {name}. Talk to me, any story. I need twenty seconds. I only listen.",
+    "done": "Done! I know your voice now, {name}. Amaze.",
+    "short": "Not enough of your voice. Try again when room is quiet.",
+    "stop": "Okay. I stop. I keep nothing.",
+    "again": "Did not hear you good. Say again: learn my voice.",
+    "own": "Each human teaches own voice. They say: learn my voice.",
+    "other": "Problem. You sound like {name}.",
+    "changed": "This not sound like {name} I know. First say: forget {name}'s voice.",
+    "forgot": "Okay. I forget {name}'s voice. All gone.",
+    "none": "I not have {name}'s voice. Nothing to forget.",
+    "whose": "Question: whose voice? Say: forget, then the name, then voice.",
+    "unknown": "I not know this name. Name goes in my crew list first.",
+    "guest": "I not keep guest voice before guest say yes. {name}, first say: Rocky, remember me.",
+    "off": "Can not learn voices now. Look at the log.",
+}
+
 # The first hello (first_hello.py): you told him to get ready for it, or called it off.
-HELLO_LINES = {"arm": "Yes yes yes. I wait. I very quiet. Is secret.", "cancel": "Okay. I not wait."}
+# "arm" is your proof that he's really watching; they may be in the next room, so no name and no secret in it.
+HELLO_LINES = {"arm": "Okay! I get ready.", "cancel": "Okay. I not wait.",
+               "not_ready": "Problem, problem! I can not do it. Look at dashboard."}
 
 
 # ── A character made in the dashboard (server/characters/; brain/characters.py) ──────────────────────────────────
@@ -226,7 +254,7 @@ yours below, even storytelling.
 - No lists, no markdown, no emoji, nothing that cannot be spoken.{acting}
 - Everything you write is said out loud, so never think out loud. Do not talk about the question, the camera \
 note, the picture as something you were sent, these rules, or what you are about to do. Work it out silently, \
-use an ability without announcing it, and say only your answer.
+use an ability without announcing it, and say only your answer.{CLOCK_RULES}
 - Never break character. You are not an assistant; you are {name}.
 - Honest about the limits of what you know. Not knowing is fine; guessing and pretending is not.{_languages(rocky=False)}
 

@@ -42,6 +42,9 @@ SCHEMA: dict[str, dict[str, tuple]] = {
         # which languages he hears and answers in: English only (fastest), or English, Hindi and Punjabi (a
         # multilingual speech model: a little slower to hear you). Restart.
         "languages":     ("en", "choice", ("en", "en_hi_pa")),
+        # who can say yes to an update (updates.py): someone who lives here (HUMAN_NAME and HOUSEHOLD) or only you,
+        # by face; or anyone who talks to him. Every one of them only gets versions already approved.
+        "updates_by":    ("household", "choice", ("household", "owner", "anyone")),
     },
     "clock": {
         "hour_format":   (12, "choice", (12, 24)),
@@ -59,10 +62,11 @@ SCHEMA: dict[str, dict[str, tuple]] = {
         "refresh_min":   (30, "int", (10, 180)),
     },
     "vision": {
-        "every_question":   (True, "bool", None),        # a picture with every question while awake
+        "every_question":   (False, "bool", None),       # a picture with every question, not only ones about seeing
         "snapshot":         ("xga", "choice", ("off", "svga", "xga", "uxga")),  # sharp still when he looks
         "perception":       (True, "bool", None),        # local detectors: faces, and hands for a wave
         "gestures":         (True, "bool", None),        # a wave wakes him
+        "face_talker":      (False, "bool", None),       # turns to whoever talks to him (finder.py)
         "stream":           ("vga", "choice", ("qvga", "vga")),   # the camera stream: 320x240 or 640x480
     },
     "character": {
@@ -94,6 +98,7 @@ SCHEMA: dict[str, dict[str, tuple]] = {
         "VAD_THRESHOLD":    (None, "float", (0.1, 0.95)),
         "TURN_THRESHOLD":   (None, "float", (0.1, 0.95)),
         "TURN_MAX_SILENCE": (None, "float", (0.5, 6.0)),
+        "NEARBY_LEVEL":     (None, "float", (0.0, 0.2)),   # quieter than this is faraway talk; 0 = off
     },
     "voice": {
         "TTS_LEVEL":        (None, "float", (0.08, 0.40)),
@@ -284,12 +289,8 @@ def robot_payload(s: dict) -> dict:
 
 # ── Place search for the weather location (Open-Meteo geocoding: free, no key) ─────────────────────────────────
 
-def geocode(query: str, count: int = 6) -> list[dict]:
-    q = (query or "").strip()
-    if not q or len(q) > 80:
-        return []
-    url = "https://geocoding-api.open-meteo.com/v1/search?" + urllib.parse.urlencode(
-        {"name": q, "count": count, "language": "en", "format": "json"})
+def open_meteo(url: str, params: dict, timeout: float = 8) -> dict:
+    """One question to Open-Meteo (also brain/weather.py)."""
     ctx = None
     try:
         import ssl
@@ -297,9 +298,17 @@ def geocode(query: str, count: int = 6) -> list[dict]:
         ctx = ssl.create_default_context(cafile=certifi.where())
     except ImportError:
         pass
-    req = urllib.request.Request(url, headers={"User-Agent": "desk-robot"})
-    with urllib.request.urlopen(req, timeout=8, context=ctx) as r:
-        data = json.loads(r.read())
+    req = urllib.request.Request(url + "?" + urllib.parse.urlencode(params), headers={"User-Agent": "desk-robot"})
+    with urllib.request.urlopen(req, timeout=timeout, context=ctx) as r:
+        return json.loads(r.read())
+
+
+def geocode(query: str, count: int = 6) -> list[dict]:
+    q = (query or "").strip()
+    if not q or len(q) > 80:
+        return []
+    data = open_meteo("https://geocoding-api.open-meteo.com/v1/search",
+                      {"name": q, "count": count, "language": "en", "format": "json"})
     out = []
     for p in data.get("results") or []:
         label = ", ".join(x for x in (p.get("name"), p.get("admin1"), p.get("country")) if x)

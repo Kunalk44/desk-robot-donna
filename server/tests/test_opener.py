@@ -11,9 +11,10 @@ from unittest import mock
 
 import numpy as np
 
-from brain import config, main, opener, people, settings
+from brain import config, main, memory, opener, people, settings
 from brain.first_hello import FirstHello
-from brain.opener import Opener, at_night, gaze
+from brain.opener import Opener, at_night, gaze, idea_for, name_at
+from tests.test_one_voice import Robot
 
 T = 1_000_000.0
 
@@ -123,6 +124,7 @@ class PeekTests(unittest.TestCase):
 
     def test_never_when_warm_or_resting(self):
         o = Opener()
+        self.assertEqual(self.share(o, T, temp=None), 0)    # no thermometer, no peeking
         self.assertEqual(self.share(o, T, temp=71), 0)
         self.assertEqual(self.share(o, T, temp=68), 0)      # not until he has cooled down
         self.assertGreater(self.share(o, T, temp=66), 0)
@@ -148,7 +150,7 @@ class GazeTests(unittest.TestCase):
         self.assertAlmostEqual(gaze(self.turned(20), back, False)[0], 20)   # too far off to trust the eyes
 
     def test_nobody_there(self):
-        self.assertFalse(opener.Gaze().looking(np.zeros((640, 480, 3), np.uint8), None))
+        self.assertIsNone(opener.Gaze().looking(np.zeros((640, 480, 3), np.uint8), None))
 
 
 class MainTests(unittest.TestCase):
@@ -178,12 +180,17 @@ class MainTests(unittest.TestCase):
         for name, value in dict(opener=self.o, first_hello=FirstHello(""), robot_socket=object(), ears=None,
                                 send_to_robot=send, say=say, converse=converse, awake_until=time.time() + 60,
                                 current_settings=day, persist=self.save, thinking=False, drawing_until=0.0,
-                                camera_rate=(0.0, "")).items():
+                                camera_rate=(0.0, ""), heard=None, finder=None, tracker=None, body=None,
+                                perception=None, _hello=None, _greeted_at=0.0, _call_until=0.0, _called_at=0.0, _named_at=0.0,
+                                _answering=False, _naming=None, update_offer=main.updates.Offer()).items():
             self.patch(mock.patch.object(main, name, value))
-        for name, value in dict(OPENERS=True, OPENERS_ASLEEP=False, PERCEPTION=True, HUMAN_NAME="Kunal").items():
+        for name, value in dict(OPENERS=True, OPENERS_ASLEEP=False, PERCEPTION=True, HUMAN_NAME="Ben").items():
             self.patch(mock.patch.object(config, name, value))
         self.patch(mock.patch.object(people, "PEOPLE_DIR", Path(self.dir.name)))
         self.patch(mock.patch.object(main.eyes, "temperature", 60.0))
+        self.patch(mock.patch.object(main.music.controller, "is_playing", lambda: self.music))
+        self.patch(mock.patch.object(people.recognizer, "strangers_at", 0.0))
+        self.music = False
         self.patch(mock.patch("builtins.print"))
 
     def patch(self, p):
@@ -199,7 +206,7 @@ class MainTests(unittest.TestCase):
 
     def hear(self, text):
         now = time.time()
-        asyncio.run(main._handle_heard((text, now, now, now)))
+        asyncio.run(main._handle_heard((text, now, now, now, 1.0)))
 
     def test_he_starts(self):
         self.run_loop()
@@ -207,12 +214,13 @@ class MainTests(unittest.TestCase):
         self.assertIn("start the conversation", self.asked[0])
 
     def test_what_he_is_told_does_not_ask_for_a_sharp_picture(self):
-        for idea in opener.IDEAS:
-            self.assertFalse(main.wants_camera(opener.note(idea)), idea)
+        for idea in [*opener.IDEAS, opener.FOLLOW_UP, opener.LIKE, opener.NEW, opener.STRANGER]:
+            for names in ([], ["Ben"]):
+                self.assertFalse(main.wants_camera(opener.note(idea, names)), idea)
 
     def test_never_before_the_first_hello(self):
         for armed in (False, True):
-            main.first_hello = FirstHello("Sonia")
+            main.first_hello = FirstHello("Ann")
             if armed:
                 main.first_hello.arm()
             config.OPENERS_ASLEEP = True
@@ -233,6 +241,11 @@ class MainTests(unittest.TestCase):
                 mock.patch.object(main, "robot_socket", None), mock.patch.object(config, "OPENERS", False),
                 mock.patch.object(main.camera_pace, "hot", True), mock.patch.object(main, "speaking_now", lambda: True),
                 mock.patch.object(main, "ears", mock.Mock(hearing=True)),
+                mock.patch.object(main, "_answering", True), mock.patch.object(main, "_naming", (None, time.time() + 20)),
+                mock.patch.object(main, "_call_until", time.time() + 9), mock.patch.object(main, "_named_at", time.time()),
+                mock.patch.object(main, "finder", mock.Mock(active=True)),
+                mock.patch.object(main, "tracker", mock.Mock(walking=True, judging=True)),
+                mock.patch.object(main.eyes, "temperature", 74.0), mock.patch.object(self, "music", True),
                 mock.patch.object(main, "at_night", lambda s: True)]
         for p in busy:
             with p:
@@ -279,6 +292,150 @@ class MainTests(unittest.TestCase):
         config.OPENERS_ASLEEP = True
         self.run_loop()
         self.assertEqual(self.asked, [])
+
+    def test_an_update_he_offered_comes_first(self):
+        main.update_offer.make("abc")
+        self.run_loop()
+        self.assertEqual(self.asked, [])
+
+    def test_an_answer_keeps_him_up_without_his_name(self):
+        main.awake_until = 0.0
+        config.OPENERS_ASLEEP = True
+        self.run_loop()
+        self.hear("the printer again")
+        self.assertGreater(main.awake_until, time.time() + config.AWAKE_SECONDS - 2)
+        self.assertEqual(self.o.misses, 0)
+        main.awake_until = time.time() + 5
+        self.hear("somebody on the radio")            # the answer was given: this one needs his name
+        self.assertLess(main.awake_until, time.time() + 6)
+
+    def test_put_to_sleep_meanwhile_he_stays_asleep(self):
+        async def converse(q, *a, **k):
+            main.times_put_to_sleep += 1
+            main.awake_until = 0.0
+            return True
+        main.awake_until = 0.0
+        config.OPENERS_ASLEEP = True
+        with mock.patch.object(main, "converse", converse), mock.patch.object(main, "times_put_to_sleep", 0):
+            self.run_loop()
+            self.assertEqual(main.awake_until, 0.0)
+
+    def test_who_is_looking(self):
+        known = people.recognizer
+        now = time.time()
+        with mock.patch.object(known, "labels", [((100, 100, 60, 80), "Ann"), ((300, 100, 60, 80), "?")]), \
+                mock.patch.object(known, "_last_look", now):
+            main.on_gaze(((130.0, 140.0), 0.12), now)
+            self.assertEqual(self.o.who(), ["Ann"])
+            main.on_gaze(((330.0, 140.0), 0.12), now + 3)
+            self.assertEqual(self.o.who(), [])
+            main.on_gaze(None, now + 3.2)
+
+
+class ProfileTests(unittest.TestCase):
+    """What he opens with, by who it is."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.m = memory.Memory(Path(self.dir.name))
+        for p in (mock.patch.object(memory, "store", self.m), mock.patch.object(memory, "ENABLED", True),
+                  mock.patch.object(people, "PEOPLE_DIR", Path(self.dir.name)),
+                  mock.patch.object(people.recognizer, "strangers_at", 0.0)):
+            p.start()
+            self.addCleanup(p.stop)
+        self.m.seed({"ann": {"name": "Ann", "human": False, "home": True, "relation": "wife"},
+                     "cal": {"name": "Cal", "human": False, "home": False, "relation": "brother"}}, now=T)
+
+    def test_a_follow_up_then_a_like_each_once(self):
+        self.m.add("Ann likes tulips", "Ann", kind="like", now=T)
+        self.m.add("Ann has a recital on Friday", "Ann", kind="follow_up", now=T)
+        self.m.add("Ann plans a surprise", "Ann", private=True, kind="follow_up", now=T)
+        raised = set()
+        got = [idea_for(["Ann"], False, raised, T + 60) for _ in range(3)]
+        self.assertIn("recital", got[0])
+        self.assertIn("tulips", got[1])
+        self.assertIsNone(got[2])                     # the private one stays private
+
+    def test_nothing_personal_around_others(self):
+        self.m.add("Ann likes tulips", "Ann", kind="like", now=T)
+        self.assertIsNone(idea_for(["Ann"], True, set(), T))
+        self.assertIsNone(idea_for(["Ann", "Cal"], False, set(), T))
+
+    def test_family_he_has_not_talked_with(self):
+        self.assertEqual(idea_for(["Cal"], False, set(), T), opener.NEW)
+
+    def test_by_name(self):
+        o = Opener()
+        for i in range(12):
+            o.look(True, T + i / 5, "Ann" if i % 2 else "", 0.09)   # recognized in half the pictures
+        self.assertTrue(o.ready(T + 11 / 5))
+        self.assertIn("Ann", o.began(T + 3))
+
+    def test_a_stranger_only_up_close_and_never_asked_who_they_are(self):
+        for width, talks in ((0.07, False), (0.12, True)):
+            o = Opener()
+            for i in range(12):
+                o.look(True, T + i / 5, "", width)
+            self.assertEqual(o.ready(T + 11 / 5), talks)
+        said = o.began(T + 3)
+        self.assertIn("Someone turned to you", said)
+        self.assertIn("Don't ask for their name", said)
+
+    def test_name_at(self):
+        labels = [((100, 100, 50, 50), "Ann"), ((200, 100, 50, 50), "?")]
+        self.assertEqual([name_at(p, labels) for p in ((120, 120), (220, 120), (400, 120))], ["Ann", "", ""])
+
+
+class OneVoiceTests(unittest.TestCase):
+    """The real converse() and the real voice loop: his opener and your question never overlap."""
+
+    def run_it(self, when):
+        robot, o = Robot(), Opener()
+
+        def think_and_speak(reply, question, *a):
+            async def later():
+                await asyncio.sleep(0.2)
+                if reply.cancel.is_set():
+                    return
+                reply.spoken.append(question)
+                for _ in range(5):
+                    reply.audio.put((b"A" if question.startswith("(") else b"B") * 3200)
+                reply.audio.put(None)
+            asyncio.ensure_future(later())
+
+        async def run():
+            main.heard = asyncio.Queue()
+            loop = asyncio.create_task(main.voice_loop())
+            opening = asyncio.create_task(main.open_conversation())
+            if when == "before":
+                await asyncio.sleep(0.05)
+            else:
+                while main._hello_reply is None or not main._hello_reply.speaking:
+                    await asyncio.sleep(0.001)
+            now = time.time()
+            main.heard.put_nowait(("Hey Rocky, where is your home?", now, now, now, 1.0))
+            await opening
+            await asyncio.sleep(0.1)
+            while main._answering:
+                await asyncio.sleep(0.02)
+            loop.cancel()
+
+        with mock.patch.multiple(main, opener=o, robot_socket=robot, heard=None, ears=None, brain=mock.Mock(emotion="happy"),
+                                 awake_until=0.0, _greeted_at=0.0, _call_until=0.0, _called_at=0.0, _named_at=0.0,
+                                 finder=None, tracker=None, body=None, perception=None, thinking=False,
+                                 best_picture=mock.AsyncMock(return_value=None), speaker_out="robot"), \
+                mock.patch.object(main.SpokenReply, "think_and_speak", think_and_speak), \
+                mock.patch.object(main.memory.notebook, "heard"), mock.patch("builtins.print"):
+            asyncio.run(asyncio.wait_for(run(), 15))
+            self.assertGreater(main.awake_until, time.time() + 30)   # the question keeps him up, not LISTEN_S
+        return b"".join(robot.got)
+
+    def test_a_question_drops_an_opener_not_yet_heard(self):
+        self.assertEqual(self.run_it("before"), b"BBBBB")
+
+    def test_an_opener_being_said_is_finished_first(self):
+        self.assertEqual(self.run_it("during"), b"AAAAABBBBB")
 
 
 if __name__ == "__main__":

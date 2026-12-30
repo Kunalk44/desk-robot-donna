@@ -54,7 +54,7 @@ class ComputerTests(unittest.TestCase):
             with self.assertRaises(NotDone, msg=fn.__name__):
                 fn(args)
         self.assertEqual((f.cmds, f.urls), ([], []))
-        self.assertIn("switched off", c.switched_off({}))
+        self.assertIn("WiFi and internet are fine", c.switched_off({}))
 
     def test_search_builds_the_url(self):
         c, f = make()

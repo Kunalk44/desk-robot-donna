@@ -22,7 +22,10 @@ class FakeGallery:
     def second_best(self, feature, name):
         return -1.0
 
-    def add(self, name, feature):
+    def like(self, name, feature, *kinds):
+        return -1.0
+
+    def add(self, name, feature, kind="given"):
         self.added = getattr(self, "added", []) + [name]
 
 
@@ -100,6 +103,9 @@ class LearnTests(unittest.TestCase):
         self.dir = tempfile.TemporaryDirectory()
         self.patch = mock.patch.object(people, "PEOPLE_DIR", Path(self.dir.name))
         self.patch.start()
+        human = mock.patch.object(config, "HUMAN_NAME", "Kunal")
+        human.start()
+        self.addCleanup(human.stop)
         self.saved = config.LEARN_FACES
         config.LEARN_FACES = True
         self.r = people.Recognizer()

@@ -1,0 +1,557 @@
+"""Turning to whoever is talking, on a simulated robot: a neck with play (or a stuck one), a camera that lags and
+sometimes stalls, and people round the room. No hardware, and simulated time."""
+
+import asyncio
+import math
+import random
+import threading
+import time
+import unittest
+from unittest import mock
+
+import numpy as np
+
+from brain import config, main, neck
+from brain.finder import Finder
+from brain.tracker import Motion, Tracker
+
+W, H = 480, 640
+
+
+class Person:
+    def __init__(self, name, pan, tilt=15.0, clear=1.0, size=70):
+        self.name, self.pan, self.tilt, self.clear, self.size = name, pan, tilt, clear, size
+        # clear: how often he can recognize them
+
+
+class Sim:
+    """The robot, the room and the clock. `sleep` runs the world forward."""
+
+    def __init__(self, people=(), play=15.0, lag=0.25, fps=10.0, fov=None, stuck_at=None, seed=1,
+                 see_bodies=False, off=0.0):
+        self.now, self.people, self.lag, self.fps, self.stuck_at = 1000.0, list(people), lag, fps, stuck_at
+        self.fov = fov or neck.pan_fov()                  # the lens it really has
+        self.rng = random.Random(seed)
+        self.real = {"pan": Motion(150, 450, play), "tilt": Motion(160, 600)}
+        self.tracker = Tracker(None, self.on_pose)
+        self.tracker.clock = lambda: self.now
+        for m in (*self.real.values(), *self.tracker.motion.values()):
+            m.t = self.now
+            m.hist.clear()
+            m.hist.append((self.now, 0.0))
+        self.tracker.same = lambda a, b: None if a is None or b is None else math.dist(a, b) < 2.0
+        self.tracker.measure = lambda a, b: b[0] - a[0]         # its pictures are just the true angle here (see test_neck)
+        self.finder = Finder(self.tracker, self.send)
+        self.finder.clock, self.finder.sleep = (lambda: self.now), self.sleep
+        self.finder.started = None
+        self.sent, self.next_frame, self.stall_until, self.track = [], self.now, 0.0, []
+        self.queue, self.off, self.blur = [], off, 40.0
+        self.bodies = {}
+        if see_bodies:
+            self.tracker.bodies = lambda img: self.bodies[id(img)][1]
+
+    def turn(self, kind, deg):
+        self.sent.append((self.now, kind, deg))
+        self.real[kind].set_target(deg, self.now)
+
+    def on_pose(self, pan, tilt, tracking):
+        if pan is not None:
+            self.turn("pan", pan)
+        if tilt is not None:
+            self.turn("tilt", tilt)
+
+    async def send(self, msg):
+        self.turn(msg["type"], msg["deg"])
+
+    def head(self, axis="pan"):
+        m = self.real[axis]
+        m.advance(self.now)
+        h = m.head + (self.off if axis == "pan" else 0.0)
+        return max(-self.stuck_at, min(h, self.stuck_at)) if axis == "pan" and self.stuck_at is not None else h
+
+    def picture(self):
+        """Faces as the camera sees them now."""
+        pan, tilt, boxes, bodies = self.head(), self.head("tilt"), [], []
+        moving = max(abs(m.vel) for m in self.real.values()) > self.blur      # too blurred to make anyone out
+        for p in self.people:
+            dx, dy = p.pan - pan, tilt - p.tilt
+            if not moving and abs(dx) < 80:      # their body: from the head down, 30 degrees wide at the shoulders
+                col = lambda d: W / 2 * (1 + math.tan(math.radians(max(-85, min(85, d)))) /
+                                         math.tan(math.radians(self.fov / 2)))
+                row = H / 2 * (1 + math.tan(math.radians(max(-85, min(85, dy - 7)))) /
+                               math.tan(math.radians(neck.tilt_fov() / 2)))
+                x0, x1, y0 = max(0, col(dx - 15)), min(W, col(dx + 15)), max(0, row)
+                if x1 - x0 > 25 and y0 < H - 100:
+                    bodies.append((int(x0), int(y0), int(x1 - x0), int(H - y0)))
+            if moving or abs(dx) > 80 or abs(dy) > 80:
+                continue
+            x = W / 2 * (1 + math.tan(math.radians(dx)) / math.tan(math.radians(self.fov / 2)))
+            y = H / 2 * (1 + math.tan(math.radians(dy)) / math.tan(math.radians(neck.tilt_fov() / 2)))
+            if 20 < x < W - 20 and 20 < y < H - 20:
+                knows = p.name and self.rng.random() < p.clear
+                boxes.append(((int(x - p.size / 2), int(y - p.size / 2), p.size, p.size), p.name if knows else None))
+        return boxes, (pan, tilt), sorted(bodies, key=lambda b: -b[2] * b[3])
+
+    def step(self, dt=0.01):
+        self.now += dt
+        self.track.append((self.now, self.head()))
+        if self.now >= self.next_frame:
+            self.next_frame += 1 / self.fps
+            self.queue.append((self.now + self.lag, self.picture()))
+        while self.queue and self.now >= max(self.queue[0][0], self.stall_until):
+            _, (boxes, gray, bodies) = self.queue.pop(0)
+            img = np.broadcast_to(np.uint8(0), (H, W, 3))
+            self.bodies[id(img)] = (img, bodies)       # (kept, so ids stay unique)
+            self.tracker.observe(boxes, W, H, gray, self.now, self.now, True, img)
+
+    def run(self, seconds):
+        end = self.now + seconds
+        while self.now < end:
+            self.step()
+
+    async def sleep(self, seconds):
+        self.run(seconds)
+
+    def find(self):
+        began = self.now
+        found = asyncio.run(self.finder.find())
+        took = self.now - began
+        if self.finder.tracker.attending or found is None:
+            self.run(3)
+        return found, took
+
+    def moves(self):
+        return [s for s in self.sent if s[1] == "pan"]
+
+
+class FindTests(unittest.TestCase):
+    def test_finds_them_wherever_they_are(self):
+        for play in (0, 8, 15):
+            for where in range(-115, 116, 23):
+                sim = Sim([Person("Alex", where)], play=play)
+                sim.run(1)
+                found, took = sim.find()
+                self.assertEqual(found, "Alex", (play, where))
+                self.assertLess(took, 8.0, (play, where))
+                facing = max(-95, min(95, where))
+                self.assertLess(abs(sim.head() - facing), config.TRACK_START + 8, (play, where, sim.head()))
+
+    def test_quick_when_they_are_in_front_or_where_they_were(self):
+        sim = Sim([Person("Alex", 10)])
+        sim.run(1)
+        self.assertLess(sim.find()[1], 1.0)
+        sim = Sim([Person("Alex", -80)])
+        sim.finder.places["Alex"] = (-80, 15, sim.now - 600)
+        sim.run(1)
+        found, took = sim.find()
+        self.assertEqual(found, "Alex")
+        self.assertLess(took, 2.0)
+
+    def test_passes_a_stranger_by_but_comes_back_if_no_one_else(self):
+        sim = Sim([Person(None, 20), Person("Alex", -90)])
+        sim.run(1)
+        self.assertEqual(sim.find()[0], "Alex")
+        sim = Sim([Person(None, 20)])
+        sim.run(1)
+        found, took = sim.find()
+        self.assertEqual(found, "")
+        self.assertLess(took, config.FIND_MAX_S + 2)
+        self.assertLess(abs(sim.head() - 20), 17)
+
+    def test_recognized_in_only_some_pictures(self):
+        for seed in range(8):
+            sim = Sim([Person("Alex", 60, clear=0.4)], seed=seed)
+            sim.run(1)
+            self.assertEqual(sim.find()[0], "Alex", seed)
+
+    def test_the_voice_picks_between_two_people(self):
+        for who, where in (("Alex", -30), ("Sam", 35)):
+            sim = Sim([Person("Alex", -30, size=90), Person("Sam", 35)])
+            sim.finder.speaker = lambda: who
+            sim.run(1)
+            self.assertEqual(sim.find()[0], who)
+            self.assertLess(abs(sim.head() - where), 17)
+
+    def test_a_waist_leads_up_to_the_face(self):
+        """Someone standing close: their head is far above the picture."""
+        for where, up in ((0, 72), (20, 65), (-60, 70), (80, 60)):
+            for see in (False, True):
+                sim = Sim([Person("Alex", where, tilt=up)], see_bodies=see)
+                sim.run(1)
+                found, took = sim.find()
+                if see:
+                    self.assertEqual(found, "Alex", (where, up))
+                    self.assertLess(took, 8, (where, up))
+                    self.assertGreater(sim.head("tilt"), 40)
+                else:
+                    self.assertIsNone(found)          # by faces alone he never gets there
+
+    def test_an_arm_at_the_edge_leads_to_them_first(self):
+        for side in (-1, 1):
+            sim = Sim([Person("Alex", side * 44)], see_bodies=True)
+            sim.run(1)
+            found, took = sim.find()
+            self.assertEqual(found, "Alex")
+            self.assertTrue(all(d * side > 0 for _, _, d in sim.moves()), sim.moves())   # straight there
+            self.assertLess(took, 4)
+
+    def test_no_one_there_ends_and_goes_back(self):
+        sim = Sim([])
+        sim.run(1)
+        found, took = sim.find()
+        self.assertIsNone(found)
+        self.assertLess(took, config.FIND_MAX_S + 2)
+        self.assertLess(abs(sim.head()), 10)
+        self.assertFalse(sim.tracker.attending)
+        self.assertLessEqual(max(abs(d) for _, _, d in sim.moves()), config.TRACK_PAN_LIMIT)
+        self.assertGreater(max(d for _, _, d in sim.moves()), 90)          # he used his whole reach
+        self.assertLess(min(d for _, _, d in sim.moves()), -90)
+
+    def test_no_pictures_at_all(self):
+        sim = Sim([Person("Alex", 0)], fps=0.01)
+        sim.next_frame = 1e9
+        found, took = sim.find()
+        self.assertIsNone(found)
+        self.assertLess(took, config.FIND_MAX_S + 5)
+
+    def test_hot_looks_in_one_place_only(self):
+        sim = Sim([Person("Alex", -90)])
+        sim.finder.hot = lambda: True
+        sim.run(1)
+        self.assertIsNone(sim.find()[0])
+        self.assertLessEqual(len(sim.moves()), 1)
+
+    def test_a_stuck_neck_stops_the_search(self):
+        sim = Sim([Person("Alex", 90)], stuck_at=12.0)
+        sim.run(1)
+        self.assertIsNone(sim.find()[0])
+        self.assertGreater(sim.tracker.stuck_until, sim.now)
+        self.assertLessEqual(len(sim.moves()), 4)          # there and back, and once more
+        n = len(sim.sent)
+        sim.tracker.attending = True
+        sim.people = [Person("Alex", 40)]
+        sim.finder.stop()
+        sim.tracker.attending = True
+        sim.run(20)
+        sim.run(200)
+        self.assertLessEqual(len(sim.sent) - n, 3)  # one more try later, then it's left alone
+        self.assertGreater(sim.tracker.stuck_until, sim.now + 300)
+
+
+class FollowTests(unittest.TestCase):
+    def follow(self, sim):
+        sim.tracker.attending = True
+        return sim
+
+    def test_still_person_means_a_still_head(self):
+        """Any neck, a wrong idea of the lens, late pictures: it settles, and doesn't swing."""
+        for play in (0, 5, 10, 16):
+            for fov in (62, 80, 92):
+                for lag in (0.1, 0.35):
+                    sim = self.follow(Sim([Person("Alex", 26)], play=play, fov=fov, lag=lag))
+                    sim.run(12)
+                    self.assertLessEqual(len(sim.moves()), 5, (play, fov, lag, sim.moves()))
+                    n = len(sim.moves())
+                    sim.run(20)
+                    self.assertEqual(len(sim.moves()), n, (play, fov, lag))
+                    self.assertLess(abs(sim.head() - 26), 14, (play, fov, lag))
+
+    def test_a_neck_that_sticks_is_not_pushed_on_by_small_turns(self):
+        for off in (12, 18, 25):
+            sim = self.follow(Sim([Person("Alex", 5 + off)], stuck_at=5.0))
+            sim.run(130)
+            self.assertLess(max(abs(d) for _, _, d in sim.moves()), 60, (off, sim.moves()))
+            self.assertGreater(sim.tracker.stuck_until, sim.now)
+            self.assertLessEqual(len(sim.moves()), 12, (off, sim.moves()))
+
+    def test_late_pictures_do_not_turn_him_away(self):
+        """2026-12-30: he found someone, then turned 57 degrees away from them, and locked his neck."""
+        for lag in (0.25, 0.8, 1.5, 2.5):
+            for leans in (0, -14, 14):
+                sim = Sim([Person("Alex", 60)], play=14)
+                sim.run(1)
+                self.assertEqual(sim.find()[0], "Alex")
+                sim.lag = lag                              # he's talking now, and WiFi is busy
+                sim.people[0].pan += leans
+                sim.track.clear()
+                sim.run(20)
+                where = sim.people[0].pan
+                self.assertLess(max(abs(h - where) for _, h in sim.track), 30, (lag, leans))
+                self.assertLess(abs(sim.head() - where), 14, (lag, leans))
+                self.assertEqual(sim.tracker.fails, [], (lag, leans))
+
+    def test_something_on_his_dome_that_looks_like_a_face(self):
+        """It's at the same spot in the picture wherever he turns."""
+        for who in ("Alex", None):
+            sim = Sim([Person("Alex", 60, clear=1.0 if who else 0.0)], play=14)
+            sim.run(1)
+            sim.find()
+            real = sim.picture
+
+            def picture():
+                boxes, gray, bodies = real()
+                return [((60, 300, 90, 90), None)] + (boxes if sim.rng.random() < 0.3 else []), gray, bodies
+            sim.picture = picture
+            n = len(sim.moves())
+            sim.run(40)
+            if who:
+                self.assertLess(abs(sim.head() - 60), 15)
+            else:                                          # can't know better at first, but he sees through it
+                self.assertLessEqual(len(sim.moves()) - n, 4, sim.moves())
+
+    def test_a_neck_that_fails_once(self):
+        """One bad turn costs a few seconds, and his name always gets a try."""
+        sim = Sim([Person("Alex", 60)], stuck_at=2.0)
+        sim.run(1)
+        free, turn = sim.stuck_at, sim.turn
+
+        def unstick(kind, deg):
+            if len(sim.moves()) >= 2:
+                sim.stuck_at = None
+            turn(kind, deg)
+        sim.turn = unstick
+        found, took = sim.find()
+        self.assertEqual(found, "Alex")
+        self.assertLess(took, 13)
+
+        t = sim.tracker
+        t.fails, t.stuck_until = [sim.now], sim.now + 3
+        self.assertTrue(t.called())
+        t.fails, t.stuck_until = [sim.now - 9, sim.now - 5, sim.now], sim.now + 600
+        self.assertFalse(t.called())                       # three in a row: rest a minute at least
+        sim.now += 61
+        self.assertTrue(t.called())
+
+    def test_lands_short_from_one_side_only(self):
+        """The real neck with its dome on: right on target turning left, 12 degrees short turning right."""
+        for where in (-14, 14):
+            sim = self.follow(Sim([Person("Alex", where)], play=12, off=-6))
+            for goes in (where, -where, where):
+                sim.people[0].pan = goes * 0.9
+                sim.run(8)
+                self.assertLess(abs(sim.head() - goes * 0.9), 12, (where, goes, sim.head()))
+            self.assertEqual(sim.tracker.stuck_until, 0.0)
+            self.assertLessEqual(len(sim.moves()), 8)
+        for where in range(-115, 116, 23):
+            sim = Sim([Person("Alex", where)], play=12, off=-6)
+            sim.run(1)
+            self.assertEqual(sim.find()[0], "Alex", where)
+            self.assertEqual(sim.tracker.stuck_until, 0.0)
+
+    def test_wifi_stalls_do_not_make_it_swing(self):
+        sim = self.follow(Sim([Person("Alex", 26)]))
+        for _ in range(6):
+            sim.run(0.8)
+            sim.stall_until = sim.now + 1.5
+            sim.run(1.6)
+        sim.run(3)
+        self.assertLess(max(h for _, h in sim.track), 48)
+        self.assertGreater(min(h for _, h in sim.track), -8)
+        self.assertLess(abs(sim.head() - 26), 12)
+
+    def test_follows_someone_walking(self):
+        sim = self.follow(Sim([Person("Alex", -40)], fps=5))
+        sim.run(3)
+        behind = []
+        while sim.people[0].pan < 60:
+            sim.people[0].pan += 0.15           # 15 deg a second
+            sim.step()
+            behind.append(abs(sim.head() - sim.people[0].pan))
+        self.assertLess(max(behind), 45)        # never out of the picture
+        sim.run(3)
+        self.assertLess(abs(sim.head() - 60), 14)
+        self.assertLess(len(sim.moves()), 14)   # a few whole turns, not a jitter
+
+    def test_stays_on_who_it_turned_to(self):
+        sim = self.follow(Sim([Person("Alex", -20), Person("Sam", 25, size=120)]))
+        sim.tracker.who = "Alex"
+        sim.run(5)
+        self.assertLess(sim.head(), 0)
+
+    def test_they_stand_up(self):
+        sim = self.follow(Sim([Person("Alex", 10)], see_bodies=True))
+        sim.run(3)
+        sim.people[0].tilt = 65
+        sim.run(5)
+        self.assertGreater(sim.head("tilt"), 45)
+        n = len(sim.sent)
+        sim.run(10)
+        self.assertEqual(len(sim.sent), n)
+
+    def test_facing_away_does_not_make_it_wander(self):
+        sim = self.follow(Sim([Person("Alex", 10)], see_bodies=True))
+        sim.run(3)
+        real = sim.picture
+        sim.picture = lambda: ([], *real()[1:])          # their back: a body, no face
+        n = len(sim.sent)
+        sim.run(20)
+        self.assertLessEqual(len(sim.sent) - n, 4)
+
+    def test_not_while_something_else_moves_the_head(self):
+        sim = self.follow(Sim([Person("Alex", 35)]))
+        sim.tracker.free = lambda: False
+        sim.run(5)
+        self.assertEqual(sim.sent, [])
+
+
+class WalkTests(unittest.TestCase):
+    """Someone walks past at a normal pace: some 30 degrees a second at two metres."""
+
+    def walk(self, to, start=-50, speed=30.0, away=False, blind=0.3, **sim):
+        sim = Sim([Person("Alex", start, clear=0.4)], **{"play": 14, "fps": 5, "lag": 0.35, "see_bodies": True, **sim})
+        sim.tracker.measure = lambda a, b: None if a is None or b is None or sim.rng.random() < blind else (
+            b[0] - a[0] + sim.rng.gauss(0, 0.6))
+        sim.run(1)
+        self.assertEqual(sim.find()[0], "Alex")
+        real, person, seen = sim.picture, sim.people[0], []
+
+        def picture():
+            boxes, gray, bodies = real()
+            hidden = (away and walking) or sim.rng.random() < 0.15
+            return [] if hidden else boxes, gray, bodies
+        sim.picture = picture
+        for goal in to:
+            walking = True
+            while abs(person.pan - goal) > 0.01:
+                person.pan += max(-speed * 0.01, min(speed * 0.01, goal - person.pan))
+                sim.step()
+                if sim.tracker.walking and round(sim.now * 100) % 10 == 0:
+                    sim.tracker._aim_ahead(sim.now)
+                seen.append(abs(sim.head() - person.pan) < 33)
+            walking = False
+            sim.run(1.5)
+        sim.run(4)
+        self.assertEqual(sim.tracker.fails, [])
+        return sim, sum(seen) / len(seen)
+
+    def test_keeps_up_with_someone_walking(self):
+        for speed, share in ((12, 0.95), (30, 0.8)):
+            for play, off in ((14, 0), (12, -6)):
+                for fps in (5, 9):
+                    for seed in (1, 2):
+                        case = (speed, play, fps, seed)
+                        sim, seen = self.walk((50, -20), speed=speed, play=play, off=off, fps=fps, seed=seed)
+                        self.assertGreater(seen, share, case)
+                        self.assertLess(abs(sim.head() + 20), 16, case)
+                        self.assertFalse(sim.tracker.walking, case)
+
+    def test_by_their_body_when_they_look_away(self):
+        for seed in (1, 2, 3):
+            sim, seen = self.walk((50,), away=True, seed=seed)
+            self.assertGreater(seen, 0.8, seed)
+            self.assertLess(abs(sim.head() - 50), 16, seed)
+
+    def test_looks_on_the_side_where_they_left(self):
+        for start, to in ((0, 70), (10, -60)):
+            sim, _ = self.walk((to,), start=start, speed=110)       # they run
+            self.assertLess(abs(sim.head() - to), 16, to)
+
+    def test_no_walking_in_late_pictures_of_his_own_turn(self):
+        """The person stands still and the whole room moves: that's him."""
+        sim = Sim([Person("Alex", 20)], play=0)
+        sim.tracker.attending = True
+        sim.run(3)
+        t = sim.tracker
+        for pan in (0.0, 8.0, 16.0):
+            t.observe([((int(200 + 6 * pan), 300, 70, 70), "Alex")], W, H, (pan, 0.0), sim.now, sim.now, True, None)
+            sim.now += 0.2
+            self.assertFalse(t.walking)
+
+    def test_a_neck_that_sticks_while_they_walk(self):
+        sim = Sim([Person("Alex", 0)], stuck_at=4.0)
+        sim.tracker.attending = True
+        sim.run(2)
+        while sim.people[0].pan < 60:
+            sim.people[0].pan += 0.3
+            sim.step()
+        sim.run(12)
+        self.assertGreater(len(sim.tracker.fails), 0)
+        self.assertLess(len(sim.moves()), 40)
+
+
+class SpokenToTests(unittest.TestCase):
+    """main.py: what sets it off, and what doesn't."""
+
+    def setUp(self):
+        self.sent = []
+
+        async def send(msg):
+            self.sent.append(msg)
+
+        class Ears:
+            source, talking, hearing, muted = "robot", False, False, threading.Event()
+
+        self.tracker = Tracker(None, lambda *a: None)
+        self.finder = Finder(self.tracker, send)
+        self.calls = []
+        self.finder.spoken_to = self.calls.append
+        self.model = mock.AsyncMock(return_value=True)
+        self.saved = []
+        for target, name, value in (
+                (main.bodies.bodies, "start", lambda: None), (main, "converse", self.model), (main, "say", mock.AsyncMock()), (main, "send_to_robot", send),
+                (main, "ears", Ears()), (main, "awake_until", 0.0), (main, "tracker", self.tracker),
+                (main, "finder", self.finder), (main, "head_held", False), (main, "_called_at", 0.0),
+                (main, "persist", lambda *a: self.saved.append(a)), (config, "FACE_TALKER", True),
+                (config, "NEARBY_LEVEL", 0.0)):
+            p = mock.patch.object(target, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def hear(self, text):
+        now = time.time()
+        asyncio.run(main._handle_heard((text, now, now, now, 0.1)))
+
+    def test_his_name_and_what_follows(self):
+        self.hear("Did you buy the onions?")            # asleep, not for him
+        self.assertEqual(self.calls, [])
+        self.hear("Hey Rocky.")
+        self.hear("How are you?")
+        self.assertEqual(self.calls, [True, False])
+
+    def test_not_when_off_facing_them_told_where_to_look_or_asked_what_he_sees(self):
+        with mock.patch.object(config, "FACE_TALKER", False):
+            self.hear("Hey Rocky, how are you?")
+        with mock.patch.object(main, "head_held", True):
+            self.hear("Hey Rocky, how are you?")
+        self.hear("Hey Rocky, what am I holding?")
+        self.tracker.attending, self.tracker.last_seen = True, time.time() + 5
+        self.hear("Hey Rocky, how are you?")
+        self.assertEqual(self.calls, [])
+
+    def test_another_voice_than_the_one_he_faces(self):
+        self.tracker.attending, self.tracker.who, self.tracker.last_seen = True, "Alex", time.time() + 5
+        self.finder.speaker = lambda: "Sam"
+        self.hear("Hey Rocky, how are you?")
+        self.assertEqual(self.calls, [True])
+
+    def test_switched_by_voice(self):
+        self.hear("Hey Rocky, stop looking at me.")
+        self.assertFalse(config.FACE_TALKER)
+        self.hear("Hey Rocky, look at us when we talk.")
+        self.assertTrue(config.FACE_TALKER)
+        self.assertEqual([s[2] for s in self.saved], [False, True])
+        self.assertFalse(self.tracker.enabled)
+
+    def test_a_look_ends_it(self):
+        self.tracker.attending = True
+        asyncio.run(main.look({"direction": "left", "see": False}))
+        self.assertFalse(self.tracker.attending)
+
+    def test_a_look_in_the_middle_of_looking_round(self):
+        """Cancelled mid-search, he lets go of the head and body language can play again."""
+        async def run():
+            f = Finder(self.tracker, self.finder.send)
+            body = main.Body(self.finder.send, self.tracker)
+            f.hold = body.hold
+            f.spoken_to(True)
+            await asyncio.sleep(0.1)
+            self.assertTrue(f.active)
+            self.assertEqual(body._holds, 1)
+            f.stop()
+            await asyncio.sleep(0.05)
+            self.assertEqual((f.active, body._holds, self.tracker.eager), (False, 0, False))
+        asyncio.run(run())
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -68,11 +68,22 @@ def _same_name(heard: str, name: str) -> bool:
     return heard == name or (heard[:1] == name[:1] and difflib.SequenceMatcher(None, heard, name).ratio() >= 0.75)
 
 
-_ASKS = {   # the whole of what was said, so talking ABOUT meeting them doesn't set it off
-    "arm": re.compile(r"(?:please )?(?:get|be) ready (?:for|to meet) (?:my wife |my husband )?(\w+)(?: please)?"),
-    "meet": re.compile(r"(?:please )?(?:meet|this is|here is|here s|say hi to|say hello to) (?:my wife |my husband )?(\w+)"
-                       r"(?: my wife| my husband)?"),
-    "practice": re.compile(r"(?:please )?(?:practice|practise|rehearse) (?:for|meeting) (\w+)(?: please)?"),
+def _heard_name(heard: str, name: str) -> bool:
+    """The name, whole or heard as two words ("so nia"), or followed by a word that belongs to the sentence."""
+    return _same_name(heard.replace(" ", ""), name) or (
+        " " in heard and heard.split()[1] in ("please", "now", "rocky") and _same_name(heard.split()[0], name))
+
+
+_LEAD = r"(?:(?:please|okay|ok|now|so|and|um|uh|rocky|let's|lets|can you|could you) )*"
+_TAIL = r"(?: (?:please|now|rocky))*"
+_ASKS = {   # the whole of what was said, so talking ABOUT meeting them doesn't set it off. One or two words for the
+    # name ("so nia"), except for "meet", which can't be taken back and stays strict.
+    "arm": re.compile(_LEAD + r"(?:get|be|getting) ready (?:for|to meet|to see|four) (?:my wife |my husband )?"
+                      r"(\w+(?: \w+)?)" + _TAIL),
+    "meet": re.compile(r"(?:please |okay |ok )?(?:meet|meat|this is|here is|here's|here s|say hi to|say hello to) "
+                       r"(?:my wife |my husband )?(\w+)(?: my wife| my husband)?"),
+    "practice": re.compile(_LEAD + r"(?:practice|practise|practicing|practising|practiced|rehearse) "
+                           r"(?:(?:for|four|with|meeting|the hello for|hello for) )?(\w+(?: \w+)?)" + _TAIL),
 }
 _CANCEL = re.compile(r"(?:please )?(?:stop|cancel|quit) waiting(?: for \w+)?(?: please)?")
 
@@ -176,15 +187,16 @@ class FirstHello:
 
     # ── saying it ──
 
-    def asked(self, words: str) -> str | None:
-        """What a sentence after "hey Rocky" asks of this (words: normalized): arm, meet, practice, cancel."""
+    def asked(self, words: str, called: bool = True) -> str | None:
+        """What a sentence asks of this (words: normalized): arm, meet, practice, cancel. called: "hey Rocky" came
+        with it or just before it. Without that he's only awake and listening: then never "meet"."""
         if not self.name:
             return None
         if self.armed and _CANCEL.fullmatch(words):
             return "cancel"
         for what, pattern in _ASKS.items():
             m = pattern.fullmatch(words)
-            if m and _same_name(m.group(1), self.name.lower()):
+            if m and (called or what != "meet") and _heard_name(m.group(1), self.name.lower()):
                 return what if what != "meet" or self.pending else None   # met already: an ordinary question
         return None
 
@@ -202,11 +214,20 @@ have met now, so it is no secret any more. You are proud of it: being {name}'s g
 your human just as much as {human}; you belong with both.
 - You are not finished, and that is the good part. You and {name} grow together: you learn about Earth, and \
 {human} keeps improving you. Be curious about what {name} likes, thinks and makes, and glad to learn it.
-- Honest about memory: you know {name}'s face, and you remember the conversation you are in, but you do not keep \
-memories from one day to the next yet. Never claim or invent a memory. If asked, say so plainly and cheerfully: \
-long memory is a part {human} has not built yet.
+{self._memory_line(name, human)}
 - Do not bring the gift up in every reply. It matters when someone asks who you are, where you came from or why you \
 are here, or when the moment is warm."""
+
+    @staticmethod
+    def _memory_line(name: str, human: str) -> str:
+        from . import memory
+        if memory.ENABLED:
+            return (f"- Honest about memory: you know {name}'s face. {memory.kept_line()} If asked, say so plainly, "
+                    f"and that {name} can say \"forget that\" or ask \"what do you know about me?\" any time. Never "
+                    "claim or invent a memory you don't have.")
+        return (f"- Honest about memory: you know {name}'s face, and you remember the conversation you are in, but you "
+                "do not keep memories from one day to the next yet. Never claim or invent a memory. If asked, say so "
+                f"plainly and cheerfully: long memory is a part {human} has not built yet.")
 
     def lines(self) -> list[tuple[str, str]]:
         script = SCRIPTS.get(config.FIRST_HELLO_SCRIPT) or next(iter(SCRIPTS.values()))

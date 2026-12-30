@@ -22,7 +22,8 @@ import json
 import os
 import re
 import threading
-from collections.abc import Callable, Iterator
+import time
+from collections.abc import Callable, Iterable, Iterator
 
 import openai
 
@@ -40,22 +41,35 @@ _SENTENCE_END = re.compile(r"(?<=[!?\u0964\u0965])\s+|(?<=[^.]\.)(?<!\bMr\.)(?<!
 # this?' and the detector note says a thumbs down, but the question is about seeing. I should look to get a
 # picture."). The prompt says not to; a sentence like this is dropped before it's spoken, as a backstop.
 _REASONING = re.compile(r"\b(?:detectors?|the note|note says|the question is|question is about|is an? (?:\w+ )?question about|"
-                        r"knowledge question|the user|"
+                        r"knowledge question|the user|clock note|system context|"
+                        r"your request is (?:the (?:part|thing|one)|what)|"
                         r"my instructions|the instructions say|system prompt|"
                         r"(?:calling|using|checking|check) (?:the )?(?:tool|ability|pictionary)|guess check|"
                         r"i should (?:look|use|call|check|get|describe|answer))\b", re.IGNORECASE)
 
 
-def _thinking_aloud(sentence: str) -> bool:
-    if _REASONING.search(sentence):
+# "Your request is the part to act on: two days, human." What's after the colon is the answer: only the front goes.
+_LEAD_IN = re.compile(r"^\s*(?:so,? )?your request is (?:the (?:part|thing|one)|what)\b[^:.!?]*:\s*", re.IGNORECASE)
+
+
+def _is_reasoning(sentence: str, abilities: Iterable[str] = ()) -> bool:
+    """Also one that says an ability's name as it's written in code ("Question for count_days, ..."); a plain word
+    like "look" or "music" is just a word."""
+    return bool(_REASONING.search(sentence)) or any(
+        "_" in name and re.search(rf"\b{re.escape(name)}\b", sentence) for name in abilities)
+
+
+def _thinking_aloud(sentence: str, abilities: Iterable[str] = ()) -> bool:
+    if _is_reasoning(sentence, abilities):
         print(f"  (not said, thinking out loud: {sentence[:120]})")
         return True
     return False
 
 
-def _without_thinking(text: str) -> str:
+def _without_thinking(text: str, abilities: Iterable[str] = ()) -> str:
     """The model's text with those sentences taken out, for his memory: so he doesn't pick the habit up from it."""
-    return " ".join(p for p in _SENTENCE_END.split(text) if p.strip() and not _REASONING.search(p)).strip()
+    parts = (_LEAD_IN.sub("", p) for p in _SENTENCE_END.split(text))
+    return " ".join(p for p in parts if p.strip() and not _is_reasoning(p, abilities)).strip()
 
 
 # An action returns (text for the model, optional fresh camera JPEG), or (text, JPEG, done): done = nothing more to
@@ -202,6 +216,15 @@ def _image_part(jpeg: bytes) -> dict:
     return {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{data}"}}
 
 
+def time_note(now: float | None = None) -> str:
+    """The day, date and time on this computer, put in front of the question being asked. Without it he has no clock
+    at all (the one on his screen is run by the robot, and he can't see it). Nothing but the time: told here what to
+    do with it, he talked about "the clock note" out loud. The rules are in the prompt (personality.CLOCK_RULES)."""
+    t = time.localtime(now)
+    clock = f"{t.tm_hour % 12 or 12}:{t.tm_min:02d} {'AM' if t.tm_hour < 12 else 'PM'}"
+    return f"({time.strftime('%A, %B', t)} {t.tm_mday}, {t.tm_year}, {clock})"
+
+
 def reasoning_switch() -> dict:
     """The request's extra body that keeps the model's hidden reasoning off, unless config.LLM_REASONING. Each
     provider has its own switch for it (OpenRouter's "reasoning", Anthropic's "thinking"); other providers get
@@ -282,7 +305,7 @@ class RobotBrain:
         spoken: list[str] = []
         error: tuple[str, str] | None = None
 
-        gen = self._converse(on_emotion, cancelled or threading.Event())
+        gen = self._converse(on_emotion, cancelled or threading.Event(), user_msg)
         try:
             for sentence in gen:
                 spoken.append(sentence)
@@ -328,9 +351,13 @@ class RobotBrain:
             del self.history[mark:]
         self._inflight = None
 
-    def _converse(self, on_emotion: Callable[[str], None] | None, cancelled: threading.Event) -> Iterator[str]:
-        """One question, possibly several model calls if it uses its abilities.
-        Yields sentences as they complete."""
+    def _converse(self, on_emotion: Callable[[str], None] | None, cancelled: threading.Event,
+                  asked: dict) -> Iterator[str]:
+        """One question (`asked`, its message in the history), possibly several model calls if it uses its
+        abilities. Yields sentences as they complete."""
+        # The time goes out with this question only. It's never kept in the history, so there is no old time to mix
+        # up, and never in the system prompt, whose start has to stay the same for a provider to cache it.
+        timed = {**asked, "content": [{"type": "text", "text": time_note()}, *asked["content"]]}
         nudged = False
         limit = config.REPLY_MAX_SENTENCES
         said = 0                 # sentences spoken so far in this reply, across rounds
@@ -341,7 +368,7 @@ class RobotBrain:
                 model=config.MODEL,
                 max_tokens=500,  # backstop; the sentence limit does the real work (abilities' arguments need room)
                 messages=[{"role": "system", "content": personality.SYSTEM_PROMPT + self.extra_prompt()},
-                          *self.history],
+                          *(timed if m is asked else m for m in self.history)],
                 tools=[*TOOLS, *self.extra_tools()] if self.actions else openai.NOT_GIVEN,
                 stream=True,
                 extra_body=self._extra,
@@ -382,7 +409,7 @@ class RobotBrain:
                             on_emotion(self.emotion)
                     parts = _SENTENCE_END.split(buf)
                     while len(parts) > 1:  # everything but the last piece is a whole sentence
-                        s = parts.pop(0).strip()
+                        s = _LEAD_IN.sub("", parts.pop(0)).strip()
                         if s and not self._drop(s):
                             spoken += 1
                             said += 1
@@ -405,6 +432,7 @@ class RobotBrain:
                 if on_emotion is not None and (buf.strip() or not calls):
                     on_emotion(self.emotion)
 
+            buf = _LEAD_IN.sub("", buf)
             if calls:
                 # He decided to do something: say any lead-in, run it, tell him what happened.
                 if buf.strip() and not self._drop(buf.strip()):
@@ -429,7 +457,7 @@ class RobotBrain:
                     yield from held or []
                 self.history.append({
                     "role": "assistant",
-                    "content": _without_thinking(written) or (f"[{self.emotion}]" if written.strip() else ""),
+                    "content": _without_thinking(written, self.actions) or (f"[{self.emotion}]" if written.strip() else ""),
                     "tool_calls": [
                         {"id": c["id"], "type": "function",
                          "function": {"name": c["name"], "arguments": c["arguments"] or "{}"}}
@@ -498,7 +526,7 @@ class RobotBrain:
 
     def _drop(self, sentence: str) -> bool:
         """A sentence not to say: thinking out loud, or one `unsayable` won't have."""
-        if _thinking_aloud(sentence):
+        if _thinking_aloud(sentence, self.actions):
             return True
         if self.unsayable(sentence):
             print(f"  (not said, it gives the game away: {sentence[:120]})")

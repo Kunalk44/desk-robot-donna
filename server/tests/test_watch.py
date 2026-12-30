@@ -290,7 +290,7 @@ class HeadTests(unittest.TestCase):
                 mock.patch.object(main, "wake_up", nothing), mock.patch.object(main, "say", nothing), \
                 mock.patch.object(main, "set_tracking", nothing), mock.patch.object(main, "awake_until", 1e12):
             now = 1.0
-            asyncio.run(main._handle_heard((text, now, now, now)))
+            asyncio.run(main._handle_heard((text, now, now, now, 1.0)))
         return said
 
     def test_his_name_brings_his_eyes_up_only_when_not_posed(self):
