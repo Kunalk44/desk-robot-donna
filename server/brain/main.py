@@ -47,7 +47,7 @@ import time
 import numpy as np
 import websockets
 
-from . import bodies, computer, config, days, decisions, drawing, faces, interrupt, mouth, music, neck, people, \
+from . import bodies, catchphrases, computer, config, days, decisions, drawing, faces, interrupt, mouth, music, neck, people, \
     personality, pictionary, settings, updates, weather
 from . import focus as focus_mode
 from . import memory
@@ -1122,10 +1122,13 @@ class SpeechTrack:
         self.anchor = (0, float("inf"))        # (byte, time.time()) the audible position was last pinned at
         self.levels: list[float] = []          # loudness (RMS) of each STEP voiced, for the dashboard's hearing strip
         self._part = b""                       # voiced audio short of a whole STEP
+        self.phrases: list[tuple[int, float, str, int]] = []   # his catchphrases: line, how far into it, which, times
 
     # the voice thread
     def begin(self, text: str) -> None:
+        phrases = catchphrases.find(text)
         with self.lock:
+            self.phrases += [(len(self.lines), *p) for p in phrases]
             self.lines.append([text, self.made, None])
 
     def voiced(self, chunk: bytes) -> None:
@@ -1180,6 +1183,55 @@ class SpeechTrack:
         if not got:
             return 0.0
         return min(1.0, math.sqrt(sum(x * x for x in got) / len(got)) / (2 * config.TTS_LEVEL))
+
+    # for the head's moves while he talks (body.py)
+    QUIET = 0.005          # a STEP below this loudness is quiet ...
+    GAP_STEPS = 8          # ... and this many in a row (0.3 s) is a pause: he may be listening (INTERRUPT_PAUSE_S)
+    LETTERS_PER_S = 12.0   # about how fast he talks, for a line that isn't voiced to its end yet
+
+    def hush(self) -> None:
+        """He was stopped: nothing more of this is heard."""
+        with self.lock:
+            self.anchor = (0, float("inf"))
+
+    def sounding_for(self, seconds: float) -> bool:
+        """Will he be talking for this long from now on, without a pause? (No, if that much isn't voiced yet.)"""
+        with self.lock:
+            now = time.time()
+            if now < self.anchor[1]:
+                return False
+            a = int(self._pos(now) // self.STEP)
+            b = a + math.ceil(seconds * self.RATE / self.STEP)
+            if b >= len(self.levels):
+                return False
+            while a > 0 and self.levels[a] < self.QUIET:     # in a gap already: from where did it begin?
+                a -= 1
+            quiet = 0
+            for i in range(a, min(len(self.levels), b + self.GAP_STEPS)):
+                quiet = quiet + 1 if self.levels[i] < self.QUIET else 0
+                if quiet >= self.GAP_STEPS:
+                    return False
+                if i >= b and not quiet:
+                    return True
+            return not quiet        # (quiet up to the end of what's voiced: it may well be a pause)
+
+    def next_phrase(self, done: int) -> tuple[float, str, int] | None:
+        """The catchphrase after the first `done`: (seconds until he says it, which, how many times in a row).
+        None: no more so far, or it isn't known yet when."""
+        with self.lock:
+            if done >= len(self.phrases):
+                return None
+            line, share, kind, times = self.phrases[done]
+            text, start, end = self.lines[line]
+            first = start // self.STEP
+            loud = [i for i, x in enumerate(self.levels[first:None if end is None else end // self.STEP], first)
+                    if x >= self.QUIET]
+            k = share * len(loud) if end is not None else share * len(text) / self.LETTERS_PER_S * self.RATE / self.STEP
+            now = time.time()
+            if int(k) >= len(loud) or self.anchor[1] == float("inf"):
+                return None
+            at = loud[int(k)] * self.STEP
+            return (at - self._pos(now)) / self.RATE + max(0.0, self.anchor[1] - now), kind, times
 
     def snapshot(self) -> dict:
         level = self.level()
@@ -1332,7 +1384,7 @@ class SpokenReply:
             ears.muted.set()
         speech_now = self.track
         if body is not None:
-            body.speaking(current_emotion)   # the reply's emotion is on his face by now
+            body.speaking(current_emotion, self.track)   # the reply's emotion is on his face by now
         try:
             if robot_socket is not None and speaker_out == "robot":
                 await self._play_robot(first)
@@ -1363,6 +1415,7 @@ class SpokenReply:
             return
         self.stopped = True
         brain.stop_here()
+        self.track.hush()        # (his head keeps still too)
         self.cancel.set()
         # A new line drops what the robot still had to say of this one; an empty one ends right away.
         await send_to_robot({"type": "speak_begin", "bytes": 0})
@@ -3030,7 +3083,7 @@ async def main() -> None:
     tracker.quiet = lambda: ears is not None and ears.hearing                 # (the servos hum)
     tracker.bodies = bodies.bodies.people
     finder = Finder(tracker, send_to_robot)
-    finder.hold = body.hold
+    finder.hold = lambda: body.hold(looked=False)   # (once he's found them, his head moves with what he says)
     finder.allowed = _may_look_round
     finder.speaker = voices.recognizer.speaking   # whose voice it is, once they've had him learn it
     finder.knows = lambda: people.recognizer.ready and bool(people.recognizer.gallery.names)
@@ -3042,6 +3095,8 @@ async def main() -> None:
     body.allowed = lambda: (robot_socket is not None and time.time() < awake_until and not tracker.enabled
                             and current_emotion != "sleepy" and not dancer.dancing
                             and not watcher.active)   # watching: his eyes stay on it
+    body.hot = lambda: camera_pace.hot
+    body.listening = lambda: ears is not None and ears.hearing
     eyes.has_annotator = True
     perception = Perception(eyes, lambda name: asyncio.run_coroutine_threadsafe(gesture_seen(name), loop))
     perception.awake = lambda: time.time() < awake_until

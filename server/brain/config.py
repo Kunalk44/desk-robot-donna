@@ -349,7 +349,7 @@ CAMERA_WORDS = [
     "read this", "read that", "read what", "can you read",
 ]
 
-# Body language (body.py): small head moves that go with his emotion while he talks, and a thinking glance while he
+# Body language (body.py): small head moves that go with his emotion and his catchphrases while he talks, and a thinking glance while he
 # works out a reply. Never while asleep, tracking, or while a look is taking its picture. Dashboard: Rocky card.
 BODY_LANGUAGE = True
 

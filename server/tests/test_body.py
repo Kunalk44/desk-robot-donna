@@ -217,6 +217,16 @@ class BodyTests(unittest.TestCase):
             else:
                 self.assertLessEqual(deg, config.TRACK_TILT_MAX)
 
+    def test_a_nod_that_is_back_where_it_began_was_no_rest(self):
+        m = Motion(config.TRACK_TILT_SPEED, config.TRACK_TILT_ACCEL)
+        t = m.t
+        m.set_target(-7.0, t + 1.0)
+        m.set_target(0.0, t + 1.3)
+        m.advance(t + 1.7)
+        self.assertEqual(m.pos, 0.0)
+        self.assertFalse(m.rested(t + 1.0))
+        self.assertTrue(m.rested(t + 1.62))
+
 
 if __name__ == "__main__":
     unittest.main()
