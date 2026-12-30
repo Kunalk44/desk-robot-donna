@@ -38,6 +38,18 @@ if ! launchctl print "gui/$(id -u)/$LABEL" >/dev/null 2>&1 && curl -s -o /dev/nu
   exit 1
 fi
 
+# Rocky's updates need a git that really runs. Apple's own refuses until the Xcode license is accepted, and a login
+# item doesn't look in Homebrew's folders unless told to.
+AGENT_PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+GIT_OK=0
+for g in /opt/homebrew/bin/git /usr/local/bin/git /usr/bin/git; do
+  if [ -x "$g" ] && "$g" --version >/dev/null 2>&1; then GIT_OK=1; break; fi
+done
+if [ "$GIT_OK" = 0 ]; then
+  echo "Note: no working git on this Mac, so voice updates won't work (everything else will)."
+  echo "Install one with 'brew install git', or accept Apple's license with 'sudo xcodebuild -license'."
+fi
+
 START_BRAIN=0
 [ "$1" = "--start-brain" ] && START_BRAIN=1
 # The log lives in your Library: launchd itself may not write to the Desktop or Documents.
@@ -54,7 +66,7 @@ cat > "$PLIST" <<PLISTEOF
   <array><string>$PY</string><string>-u</string><string>$HERE/launcher.py</string></array>
   <key>WorkingDirectory</key><string>$HERE</string>
   <key>EnvironmentVariables</key>
-  <dict><key>ROCKY_START_BRAIN</key><string>$START_BRAIN</string></dict>
+  <dict><key>PATH</key><string>$AGENT_PATH</string><key>ROCKY_START_BRAIN</key><string>$START_BRAIN</string></dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
   <key>ProcessType</key><string>Interactive</string>

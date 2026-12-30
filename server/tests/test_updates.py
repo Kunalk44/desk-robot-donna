@@ -141,7 +141,7 @@ class ConversationTests(unittest.TestCase):
         self.assertEqual(self.asked, [])
 
     def test_every_outcome_has_a_line(self):
-        for result in ("none", "offline", "busy", "blocked"):
+        for result in ("none", "offline", "busy", "blocked", "broken"):
             self.said.clear()
             self.found = {"result": result}
             self.hear("Hey Rocky, check for updates.")
@@ -370,6 +370,34 @@ class UpdateTests(unittest.TestCase):
     def test_no_github(self):
         self.git(self.live, "remote", "set-url", "origin", str(self.hub) + "-gone")
         self.assertEqual(self.up.check()["result"], "offline")
+
+    def fake_git(self, name, script):
+        p = self.live.parent / name
+        p.write_text("#!/bin/sh\n" + script)
+        p.chmod(0o755)
+        return str(p)
+
+    def test_a_git_that_is_there_but_refuses_is_passed_over(self):
+        refuses = self.fake_git("apple-git", "echo 'You have not agreed to the Xcode license' >&2; exit 69\n")
+        real = updater.shutil.which("git")
+        with mock.patch.object(updater, "_git", ""), mock.patch.object(updater.shutil, "which", lambda n: refuses):
+            with mock.patch.object(updater, "GITS", (real,)):
+                self.assertEqual(updater.find_git(), real)
+        with mock.patch.object(updater, "_git", ""), mock.patch.object(updater.shutil, "which", lambda n: refuses):
+            with mock.patch.object(updater, "GITS", ()):
+                found = self.up.check()
+        self.assertEqual(found["result"], "broken")
+        self.assertIn("Xcode license", found["why"])
+
+    def test_not_let_in_is_not_offline(self):
+        real = self.up.git
+
+        def git(*args, **kwargs):
+            if args[0] == "fetch":
+                raise updater.UpdateError("git fetch: fatal: could not read Username for 'https://github.com'")
+            return real(*args, **kwargs)
+        with mock.patch.object(self.up, "git", git):
+            self.assertEqual(self.up.check()["result"], "broken")
 
     def test_restart(self):
         self.install(None)

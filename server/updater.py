@@ -51,12 +51,36 @@ class UpdateError(Exception):
     """Something git or the files said no to; the text is for the log."""
 
 
+class GitError(UpdateError):
+    """Git itself doesn't work on this computer, or isn't let in at GitHub: trying later won't help."""
+
+
+GITS = ("/opt/homebrew/bin/git", "/usr/local/bin/git", "/usr/bin/git")   # a launcher started at login has a bare PATH
+NOT_LET_IN = ("could not read username", "authentication failed", "repository not found", "permission denied")
+_git = ""       # the one that worked last
+
+
 def find_git() -> str:
-    # a launcher started at login has a bare PATH, without Homebrew
-    for cand in (shutil.which("git"), "/opt/homebrew/bin/git", "/usr/local/bin/git", "/usr/bin/git"):
-        if cand and os.path.exists(cand):
+    """A git that really runs. Being there isn't enough: Apple's /usr/bin/git refuses everything until the Xcode
+    license is accepted."""
+    global _git
+    if _git and os.path.exists(_git):
+        return _git
+    why = "git isn't installed"
+    for cand in dict.fromkeys((shutil.which("git"), *GITS)):
+        if not cand or not os.path.exists(cand):
+            continue
+        try:
+            p = subprocess.run([cand, "--version"], capture_output=True, text=True, timeout=10,
+                               stdin=subprocess.DEVNULL)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            why = f"{cand} doesn't run: {type(e).__name__}"
+            continue
+        if p.returncode == 0:
+            _git = cand
             return cand
-    raise UpdateError("git isn't installed")
+        why = f"{cand} doesn't run: " + " ".join((p.stderr or p.stdout).split())[:200]
+    raise GitError(why)
 
 
 def _under(path: str, places: tuple[str, ...]) -> bool:
@@ -181,11 +205,13 @@ class Updater:
                 self.git("fetch", "--quiet", "--no-tags", "--prune", "origin", f"+refs/heads/{BRANCH}*:{REF}*",
                          timeout=25)
             except UpdateError as e:
+                if isinstance(e, GitError) or any(w in str(e).lower() for w in NOT_LET_IN):
+                    raise
                 self.log(f"couldn't reach GitHub ({e})")
                 return {"result": "offline"}
             out = self.plan()
         except UpdateError as e:
-            out = {"result": "blocked", "why": str(e)}
+            out = {"result": "broken", "why": str(e)}
         finally:
             self.busy.release()
         self.log("checked: " + out["result"] + (f", {out['why']}" if out.get("why") else ""))

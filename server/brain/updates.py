@@ -22,6 +22,7 @@ OFFER_S = 60.0      # s his "want it?" stays open
 LINES = {
     "none": "No new updates. I am already best Rocky.",
     "offline": "I can not reach the internet place for updates. Try later.",
+    "broken": "My update tool on computer is broken. Needs fixing there first.",
     "busy": "I already work on that! Patience.",
     "blocked": "There is update, but it needs help at computer first. Ask the other Claude.",
     "cant": "Problem. I can not do that from here. Look at dashboard.",
