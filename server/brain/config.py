@@ -430,6 +430,13 @@ FIND_WHO = (r"(?:(?:hey|rocky|please|can you|could you|will you|would you|try to
 # ... or somewhere in a longer sentence. The model answers that one, and he looks if it says so (main.promised_search).
 SEEK_WHO = (r"\b(?:look(?:ing)? (?:at|around for|for)|find(?:ing)?|search(?:ing)?(?: around| the room)?(?: for)?|turn to|see|"
             r"where is|where.?s|locate|spot) (?:\w+ )?(?P<who>%s)\b(?!.?s\b)")
+# "No, turn around", "the other side": whoever he's looking at isn't the one, so he searches the other side first.
+_NO = r"(?:(?:hey|rocky|please|can you|could you|will you|now|just|okay|ok|no|not me|not there|wrong|and|but|so) )*"
+FIND_OTHER = (_NO + r"(?:turn (?:all the way )?around|(?:(?:look|turn|go|check|try|search) )?(?:(?:to|on|at|in) )?(?:the )?other "
+              r"(?:side|way|direction)|(?:i am|i.?m|we are|we.?re) (?:over )?(?:on the other side|behind you)|behind you|"
+              r"wrong (?:side|way|direction))(?: (?:rocky|please|now|again))*")
+# ... and these, only right after a search (main.OTHER_S): "that's not me".
+FIND_OTHER_AFTER = _NO + r"(?:not me|not there|wrong|(?:that is|that.?s|it.?s|i am|i.?m) not (?:me|there|here))(?: rocky)*"
 SEARCH_PROMISE = r"\b(?:search\w*|look|looking|find|finding|scan\w*|hunt\w*|seek\w*|check|checking)\b"
 SEARCH_YOU = r"\b(?:search\w*|look|looking|scan\w*|hunt\w*) (?:around )?for you\b|\bfind you(?: now| again)?$"
 SEARCH_DENIED = r"\b(?:not|no|never|cannot|can.?t|won.?t|don.?t|didn.?t|if|you find|you look|when)\b"

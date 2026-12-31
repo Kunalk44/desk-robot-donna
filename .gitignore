@@ -14,6 +14,9 @@ firmware/include/secrets.h
 .env.*
 !.env.example
 
+# Where he last saw people, by name (brain/places.py). Private: never committed
+server/places.local.json*
+
 # Dashboard settings: personal (your location, your name)
 server/settings.json
 # Perception models: downloaded on first run (brain/perception.py), pinned and checksummed
