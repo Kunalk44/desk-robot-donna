@@ -244,7 +244,8 @@ def tools(c: AppleTV | None = None) -> list[dict]:
     if not wanted():
         return []
     names = list((c or controller).apps)
-    have = "It has these apps: " + "; ".join(names) + ". " if names else ""
+    have = ("It has these apps: " + "; ".join(names) + ". They may have added one since: asked for another, try it "
+            "anyway. ") if names else ""
     return [{"type": "function", "function": {
         "name": "apple_tv",
         "description": "Your remote for their Apple TV: wake it or put it to sleep, open an app (Netflix, YouTube, "
