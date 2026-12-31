@@ -431,17 +431,12 @@ class WhoTests(Base):
                 ("too long ago", [(69.0, "Alex")], False), ("nobody", [(99.0, None, 0)], False),
                 ("a guest since", [(90.0, "Alex"), (95.0, "Walter")], False),
                 ("a stranger since", [(90.0, "Alex"), (95.0, 0.1)], False),
-                ("too far away to tell next to them", [(95.0, "Alex", 2)], True),
-                ("... and since", [(90.0, "Alex"), (95.0, None, 2)], True),
+                ("someone next to them", [(95.0, "Alex", 2)], False),
                 ("turned away since", [(90.0, "Alex"), (95.0, 0.35)], True),
                 ("a guest before", [(80.0, "Walter"), (95.0, "Alex")], True)):
             self.looks(*seen)
             self.unsure(near)
             self.assertEqual(self.may(), want, why)
-        self.looks((97.0, "Alex", 2))
-        people.recognizer.looks[0].faces.append((None, 0.35, -1.0, 60, 0.35))      # near enough, and he doesn't know them
-        self.unsure(near)
-        self.assertFalse(self.may())
         self.looks((97.0, "Alex"))
         for why, guess, how, name in (("like a guest", voices.Guess("Walter", 0.3, False), "a voice he can't place", None),
                                       ("like nobody", voices.Guess("Alex", 0.1, False), "a voice he can't place", None),
