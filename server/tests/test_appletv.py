@@ -265,25 +265,29 @@ class LightsTests(unittest.TestCase):
         p.start()
         self.addCleanup(p.stop)
 
-    def test_after_cozy_and_after_off_only_the_newest_counts(self):
+    def test_after_off_until_the_lights_are_asked_for_again(self):
         self.home.cozy(("lights",))
+        self.assertEqual(self.waits, [])       # not after cozy
         self.home.off(("lights",))
+        self.home.off()
         self.assertEqual([going() for _, going in self.waits], [False, True])
         self.waits[1][0]()
         self.assertEqual(self.ran, [["shortcuts", "run", "TV back"]])
+        self.home.cozy(("lights",))
+        self.assertFalse(self.waits[1][1]())
 
     def test_off_by_default_and_with_the_lights_off_limits(self):
         for env in ({"TV_WAKE_SHORTCUT": ""}, {"TV_WAKE_SHORTCUT": "TV back", "GOVEE_LAN": "off"}):
             self.set(env)
-            self.home.cozy(("lights",))
+            self.home.off(("lights",))
         self.assertEqual(self.waits, [])
 
     def test_not_when_the_lights_failed_or_werent_asked_for(self):
         def broken(on, newest):
             raise home.lan_lights.LanError("no light answered")
         self.home.nearby.all = broken
-        self.home.cozy(("lights",))
-        self.home.cozy(("climate",))
+        self.home.off(("lights",))
+        self.home.off(("climate",))
         self.assertEqual(self.waits, [])
 
 

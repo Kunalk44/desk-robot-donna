@@ -388,7 +388,7 @@ class Home:
             jobs["heating"] = lambda: self.climate(mode, newest["climate"])
         if "music" in parts and self.sonos.wanted():
             jobs["music"] = self.music
-        return self._then_tv(self._run(jobs, self._missing(parts, jobs)), newest)
+        return self._run(jobs, self._missing(parts, jobs))
 
     def off(self, parts=PARTS) -> Result:
         jobs, newest = {}, {p: self._ticket(p) for p in parts}
@@ -401,9 +401,9 @@ class Home:
         return self._then_tv(self._run(jobs, self._missing(parts, jobs)), newest)
 
     def _then_tv(self, result: Result, newest: dict) -> Result:
-        """Lights behind the TV that follow its picture don't any more once they were set or switched off here. If
-        there's a shortcut that lets them (TV_WAKE_SHORTCUT), it runs when the Apple TV next wakes up, once, unless
-        something else was asked of the lights by then."""
+        """Lights behind the TV that follow its picture don't come on with it once they were switched off here. If
+        there's a shortcut that switches them on (TV_WAKE_SHORTCUT), it runs when the Apple TV next wakes up, once,
+        unless something else was asked of the lights by then. (Not after cozy: on again, they'd still be cozy.)"""
         name = _env("TV_WAKE_SHORTCUT")
         if name and lan_lights.enabled() and ("lights" in result.good or "lights" in result.going):
             self.tv.on_next_wake(lambda: self._tv_woke(name), newest["lights"])
