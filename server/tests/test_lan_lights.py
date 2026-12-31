@@ -3,12 +3,14 @@ import contextlib
 import io
 import json
 import socket
+import tempfile
 import threading
 import time
 import unittest
+from pathlib import Path
 from unittest import mock
 
-from brain import lan_lights
+from brain import home, lan_lights
 from brain.lan_lights import Lan, LanError, Lights
 
 
@@ -21,6 +23,7 @@ def udp():
 class Lamp:
     def __init__(self, sku="H6076"):
         self.sku, self.got, self.on, self.color, self.deaf, self.stuck = sku, [], False, {"r": 1, "g": 1, "b": 1}, False, False
+        self.miss, self.scanned = 0, 0             # miss: this many calls to all lights get lost
         self.brightness, self.kelvin, self.wakes, self.asked = 100, 0, False, 0      # wakes: a color turns it on
         self.scans, self.commands, free = udp(), udp(), udp()
         self.reply = free.getsockname()[1]
@@ -44,6 +47,9 @@ class Lamp:
                         s.sendto(json.dumps({"msg": out}).encode(), ("127.0.0.1", self.reply))
 
     def _scan(self, m):
+        self.scanned += 1
+        if self.scanned <= self.miss:
+            return None
         return {"cmd": "scan", "data": {"device": "AA:BB", "sku": self.sku, "ip": "8.8.8.8"}}
 
     def _command(self, m):
@@ -59,8 +65,8 @@ class Lamp:
         if m["cmd"] == "colorwc":
             self.color, self.on = m["data"]["color"], self.on or self.wakes
 
-    def lan(self):
-        return Lan(self.scans.getsockname(), self.reply, self.commands.getsockname()[1])
+    def lan(self, file=None):
+        return Lan(self.scans.getsockname(), self.reply, self.commands.getsockname()[1], file)
 
     def close(self):
         for s in (self.scans, self.commands):
@@ -75,7 +81,7 @@ class LanTests(unittest.TestCase):
         self.lan = self.lamp.lan()
         self.addCleanup(self.lamp.close)
         self.addCleanup(lambda: self.lan.stop_glow())
-        for p in (mock.patch.object(lan_lights, "SCAN_S", 0.2), mock.patch.object(lan_lights, "ANSWER_S", 0.2),
+        for p in (mock.patch.object(lan_lights, "SCAN_S", 0.1), mock.patch.object(lan_lights, "ANSWER_S", 0.2),
                   mock.patch.object(lan_lights, "STEP_S", 0.02), contextlib.redirect_stdout(io.StringIO())):
             p.__enter__()
             self.addCleanup(p.__exit__, None, None, None)
@@ -179,6 +185,28 @@ class LanTests(unittest.TestCase):
         self.lamp.deaf = True
         self.assertEqual(self.lan.switch_all(True), ([], ["the lamp didn't answer"]))
 
+    def test_the_first_calls_get_lost(self):
+        self.lamp.miss = 3
+        self.assertEqual(self.lan.switch_all(True), (["the lamp"], []))
+
+    def test_a_known_lamp_is_found_at_its_last_address_also_after_a_restart(self):
+        with tempfile.TemporaryDirectory() as d:
+            file = Path(d) / "lights.json"
+            self.lamp.lan(file).scan()
+            self.lamp.miss = 10 ** 6                    # calls to all lights never arrive
+            again = self.lamp.lan(file)
+            self.assertEqual(again.switch_all(False), (["the lamp"], []))
+            self.lamp.deaf = True
+            self.assertEqual(again.switch_all(False), ([], ["the lamp didn't answer"]))
+            with mock.patch.object(lan_lights, "FORGET_S", 0):
+                self.assertEqual(self.lamp.lan(file).known, {})
+            file.write_text('{"AA": 3}')                # broken: as if there were none
+            self.assertEqual(self.lamp.lan(file).known, {})
+
+    def test_another_light_at_its_old_address_is_not_it(self):
+        self.lan.known = {"OLD": {"ip": "127.0.0.1", "sku": "H6076", "seen": time.time()}}
+        self.assertEqual(set(self.lan.scan()), {"AA:BB"})
+
     def test_nothing_answers(self):
         self.lamp.deaf = True
         with self.assertRaisesRegex(LanError, "LAN Control"):
@@ -239,6 +267,18 @@ class LanTests(unittest.TestCase):
     def test_a_missing_shortcut_falls_back_to_the_wifi(self):
         self.assertEqual(self.shortcuts("Rocky Lights Cozy").all(False), "off: the lamp")
         self.assertEqual(self.ran, [])
+
+    def test_the_shortcut_ran_and_no_light_answers_is_no_failure(self):
+        self.lamp.deaf = True
+        with mock.patch.dict("os.environ", {"GOVEE_LAN": "on"}):
+            out = self.shortcuts("Rocky Lights Off").all(False)
+            self.assertIn("ran, but this can't be checked: no light answered", out)
+            self.assertEqual(home._done("lights", out, True), "Lights off, sent.")
+            self.lan.known = {"AA:BB": {"ip": "127.0.0.1", "sku": "H6076", "seen": time.time()}}
+            self.assertIn("the lamp didn't answer", self.shortcuts("Rocky Lights Off").all(False))
+            self.lamp.deaf, self.lamp.stuck, self.lamp.on = False, True, True       # it says it's still on: a failure
+            with self.assertRaisesRegex(LanError, "the lamp didn't turn off"):
+                self.shortcuts("Rocky Lights Off").all(False)
 
     def test_both_when_asked_for(self):
         with mock.patch.dict("os.environ", {"GOVEE_LAN": "on"}):
