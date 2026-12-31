@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from brain import body as body_mod, config
 from brain.body import Body
-from brain.tracker import Motion, Tracker
+from brain.tracker import Motion, Tracker, View
 
 
 class FakeTracker:
@@ -16,12 +16,13 @@ class FakeTracker:
         self.motion = {"pan": Motion(config.TRACK_PAN_SPEED, config.TRACK_PAN_ACCEL),
                        "tilt": Motion(config.TRACK_TILT_SPEED, config.TRACK_TILT_ACCEL)}
         self.enabled = self.attending = self.tilt_locked = False
-        self._move, self.offset = None, (0.0, 0.0)
+        self._move = self._rescue = self._top = None
+        self.view, self.offset = View(), (0.0, 0.0)
 
     def may_tilt(self, to=None):
         return True
 
-    lean, _offset, clock = Tracker.lean, Tracker._offset, staticmethod(time.time)
+    lean, _offset, _aim_tilt, clock = Tracker.lean, Tracker._offset, Tracker._aim_tilt, staticmethod(time.time)
 
 
 class Robot:

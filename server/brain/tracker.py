@@ -50,6 +50,8 @@ QUIET_START = 20.0   # while someone's speaking to him he only turns if they're 
 WIFI_S = 0.15        # what the WiFi and the servo add to the age that the robot gives a picture
 BODY_S = 15.0        # going by someone's body alone: this long after his last look at their face
 LIVELY_S = 8.0       # more pictures a second for this long after someone has walked about
+TOLD_FROM = 9.0      # high up, told to come down less than this (deg): too little to see
+STAYED_S = 1.0       # high up, told to come down: the picture is still the same this long after he should be there
 TILT_CHECK_DEG = 12.0    # less tilting than this, in one go or several, can be lost in the play of its screws
 DATED_LAG_S = 2.0    # like LAG_MAX_S, when the robot says how old its pictures are
 CROWD_DEG = 8.0      # ... and then a face or body has to be this close to where they were, to be them
@@ -76,6 +78,7 @@ class Motion:
         self.pos = self.target = self.vel = 0.0
         self.head = 0.0       # where the head itself is: dragged along by pos, once the play is used up
         self.t = time.time()
+        self.moved_at = 0.0   # when it was last on its way
         self.hist: deque[tuple[float, float]] = deque([(self.t, 0.0)], maxlen=100)
         self.heads: deque[tuple[float, float]] = deque([(self.t, 0.0)], maxlen=100)   # the same for the head
 
@@ -85,12 +88,15 @@ class Motion:
 
     def advance(self, now: float) -> None:
         if now - self.t > 3.0:                  # idle a long while: it has long arrived
+            if self.pos != self.target:
+                self.moved_at = self.t + 1.0
             self.pos, self.vel, self.t = self.target, 0.0, now - self.DT
             self._drag()
         while self.t + self.DT <= now:
             self.t += self.DT
             diff = self.target - self.pos
             if abs(diff) > 0.05 or abs(self.vel) > 0.5:
+                self.moved_at = self.t
                 h = self.accel * self.DT * 0.5
                 want = min(self.speed, math.sqrt(h * h + 2 * self.accel * abs(diff)) - h) * (1 if diff > 0 else -1)
                 self.vel += max(-self.accel * self.DT, min(self.accel * self.DT, want - self.vel))
@@ -123,7 +129,8 @@ class Motion:
     def arrival_in(self, now: float) -> float:
         """Seconds until the head stops at its target (0 if it's there already)."""
         self.advance(now)
-        pos, vel, t, hist, head, heads = self.pos, self.vel, self.t, self.hist, self.head, self.heads
+        pos, vel, t, hist, head, heads, moved_at = (self.pos, self.vel, self.t, self.hist, self.head, self.heads,
+                                                    self.moved_at)
         self.hist, self.heads = deque(maxlen=1), deque(maxlen=1)              # simulate on a copy of the state, then put it back
         steps = 0
         while (self.pos != self.target or self.vel) and steps < 250:
@@ -131,6 +138,7 @@ class Motion:
             self.advance(self.t + self.DT)
         left = max(0.0, self.t - now)
         self.pos, self.vel, self.t, self.hist, self.head, self.heads = pos, vel, t, hist, head, heads
+        self.moved_at = moved_at
         return left
 
     def at(self, when: float) -> float:
@@ -193,6 +201,19 @@ class Move:
 
 
 @dataclass
+class Rescue:
+    """The head stayed up when it was told to come down, and is being freed (config.TILT_AGAIN_S)."""
+    before: object           # a picture from up there (None: there's none, so it can't see whether it worked)
+    start: float             # how far up that was
+    want: float              # where he was going: he goes on there afterwards
+    at: float                # when level was last sent
+    again: int = 0           # times that level was sent again
+    low: int = 0             # pictures in a row that show him still up ...
+    down: int = 0            # ... or down
+    began: float = 0.0
+
+
+@dataclass
 class Chase:
     """Following someone who's walking."""
     began: float
@@ -252,6 +273,11 @@ class Tracker:
         self._tilt_rest = 0.0    # the head didn't tilt when told to: don't try again until then
         self._tilt_run = (0.0, 0.0, 0.0)   # tilts the same way since the last check: from, how far told, how far seen
         self._tilt_fails = 0     # times in a row
+        self._top: tuple[object, float] | None = None    # on his way down from high up: a picture from there, how far up
+        self._top_low = (0, 0.0)     # pictures in a row at rest that look as if he still were: how many, since when
+        self._rescue: Rescue | None = None
+        self._up_at = 0.0        # since when he's been looking up with no one there (0: he isn't)
+        self.needed: Callable[[], bool] = lambda: False     # main.py: he's looking up on purpose (watching something)
         self.asleep = False      # main.py: his camera slows down or stops, and the robot centers its head by itself
         self.tilt_locked = False    # twice in a row: the head is left alone (pan too: the firmware powers the tilt
         #                             servo whenever the head pans) until a tilt check passes
@@ -301,11 +327,155 @@ class Tracker:
         self._chase, self._walk, self._move = None, Walk(), None
         self.offset = (0.0, 0.0)
         self.tilt = 0.0
+        self._rescue = self._top = None
         self.motion["tilt"].set_target(0.0, self.clock())
         self.on_tilt_lock()
 
     def unlock_tilt(self) -> None:
         self.tilt_locked, self._tilt_fails, self._tilt_rest, self._tilt_run = False, 0, 0.0, (0.0, 0.0, 0.0)
+
+    # ── down from high up ───────────────────────────────────────────────────
+
+    def high_picture(self) -> tuple[object, float] | None:
+        """If he's high up, or on his way down from there and not seen to have arrived: a picture from there (or None),
+        and how far up."""
+        m, r = self.motion["tilt"], self._rescue
+        m.advance(self.clock())
+        if r is not None or self._top is not None:
+            return (r.before, r.start or config.TILT_HIGH) if r is not None else self._top
+        return (self.view.gray if self.view.still else None, m.pos) if m.pos >= config.TILT_HIGH else None
+
+    def _aim_tilt(self, deg: float, now: float) -> None:
+        """The tilt servo's new target (where it's really sent)."""
+        m = self.motion["tilt"]
+        m.advance(now)
+        start = m.pos if self._top is None else self._top[1]
+        if deg >= start:
+            self._top = None
+        elif self._top is None and start >= config.TILT_HIGH:
+            view = self.view
+            self._top, self._top_low = (view.gray if view.still and now - view.at < 2.0 else None, start), (0, 0.0)
+        if self._rescue is not None:
+            self._rescue.want = deg              # (only level gets here: someone wants him there)
+        m.set_target(deg, now)
+
+    def drop_seen(self, before, start: float, gray) -> float | None:
+        """How far down he has come since that picture. None: it can't tell."""
+        if before is None:
+            return None
+        if self.same(before, gray):
+            return 0.0
+        up = self.tilted(before, gray)
+        return None if up is None else -up
+
+    def _watch_down(self, gray, seen_at: float, rested: bool, now: float) -> None:
+        """Told to come down from high up: did he?"""
+        if self._top is None or self._rescue is not None or self.tilt_locked:
+            return
+        if self.asleep or self.checking or not self.judging:
+            self._top = None                     # (main.fall_asleep() and the tilt check see to it themselves)
+            return
+        (before, start), target = self._top, self.motion["tilt"].target
+        n, since = self._top_low
+        if not rested:
+            self._top_low = (0, 0.0)
+            return
+        n, since = n + 1, since or seen_at
+        self._top_low = (n, since)
+        told, late = start - target, seen_at - since
+        if told < TOLD_FROM:
+            return                               # (so little is lost in the play up there: wait for more)
+        came = self.drop_seen(before, start, gray)
+        if came is not None and came >= max(1.5, 0.4 * (told - config.TILT_HIGH_PLAY)):
+            if came >= 0.6 * told:
+                self._top = None
+            # (else it may be play, or he's stuck after all: the next move down will tell)
+        elif late < STAYED_S + min(1.0, max(self._lags)) or n < TILT_PICTURES:
+            pass
+        elif came is not None:
+            say(f"tilt: sent down from {start:.0f} to {target:.0f}, but the camera saw it come down {came:.0f}: level, "
+                "and again once the servo has let go")
+            self._free(before, start, now)
+        else:
+            self._top = None
+            if target == 0.0:                    # it can't tell: once more to be safe
+                self._free(None, start, now)
+
+    def _free(self, before, start: float, now: float) -> None:
+        """Begin to free a head that stayed up (or may have)."""
+        m = self.motion["tilt"]
+        want, self._top, self._move, self._chase, self._walk = m.target, None, None, None, Walk()
+        self.offset, self.tilt = (self.offset[0], 0.0), 0.0
+        m.set_target(0.0, now)
+        if want != 0.0:
+            self._send(None, 0.0, None)
+        self._tilt_rest = max(self._tilt_rest, now + 30.0)       # (ends with the rescue)
+        self._rescue = Rescue(before, start, want, now, began=now)
+
+    def _freed(self, now: float, line: str = "", go_on: bool = False) -> None:
+        r, self._rescue = self._rescue, None
+        self._tilt_rest = 0.0 if r.start else now + config.TILT_REST_S
+        if line:
+            say(f"tilt: {line}")
+        if go_on:
+            self._tilt_fails = 0
+            if r.want != 0.0:
+                self._turn(None, r.want)
+                self._send(None, r.want, None)
+
+    def _free_step(self, now: float, gray=None, seen_at: float = 0.0, rested: bool = False, dated: bool = False) -> None:
+        """The next step of it: with each picture, and at least once a second."""
+        r = self._rescue
+        if r is None:
+            return
+        if self.asleep or self.checking or self.tilt_locked:
+            self._freed(now)
+            return
+        self._calm_until = max(self._calm_until, now + 0.5)      # (turning sideways would keep the servo switched on)
+        if now - r.began > 25.0:
+            self._freed(now, "couldn't see whether his head came down")
+            return
+        if rested and gray is not None:
+            came = self.drop_seen(r.before, r.start, gray)
+            if came is None:
+                r.low = r.down = 0
+            elif came >= 0.5 * r.start:
+                r.low, r.down = 0, r.down + 1
+            else:
+                r.low, r.down = r.low + 1, 0
+            if r.down >= 2:
+                self._freed(now, f"his head came down{' after ' + str(r.again) + 'x level again' if r.again else ''}", True)
+                return
+            if r.again >= config.TILT_AGAIN_MAX and r.low >= TILT_PICTURES and seen_at - r.at > (
+                    DATED_LAG_S if dated else LAG_MAX_S):
+                say(f"tilt: his head stayed up at about {r.start - came:.0f} though level was sent again {r.again} times: "
+                    "it's left alone until a tilt check passes")
+                self.lock_tilt()
+                return
+        for m in self.motion.values():
+            m.advance(now)
+        if r.again < config.TILT_AGAIN_MAX and (now - max(r.at, *(m.moved_at for m in self.motion.values()))
+                                               >= config.TILT_AGAIN_S):
+            r.at, r.again, r.low, r.down = now, r.again + 1, 0, 0
+            self._late_until = max(self._late_until, now + 0.6)      # (it moves now, if it does)
+            self.on_pose(None, 0.0, None)
+            if r.before is None:
+                self._freed(now)
+
+    def _rest_from_high(self, now: float) -> None:
+        """Holding the head up there is work for the motor: not for long, unless someone's there."""
+        m = self.motion["tilt"]
+        if m.target < config.TILT_HIGH or self.asleep or self.checking or not self.may_tilt() or self.needed() or (
+                (self.enabled or self.attending) and now - self.last_seen < 5.0):
+            self._up_at = 0.0
+        elif not self._up_at:
+            self._up_at = now
+        elif now - self._up_at > config.TILT_UP_MAX_S:
+            self._up_at = 0.0
+            say(f"tilt: he has looked up at {m.target:.0f} for {config.TILT_UP_MAX_S:.0f} s with no one there: level")
+            self.offset = (self.offset[0], 0.0)
+            self._turn(None, 0.0)
+            self._send(None, 0.0, None)
 
     # Called from main.py when it moves the head itself, so we stay in sync.
     def note_pose(self, pan: float | None = None, tilt: float | None = None, sure: bool = False,
@@ -328,7 +498,7 @@ class Tracker:
         if (self.enabled or self.attending) and not home and (self.walking or (
                 mv is not None and now - mv.at < LAG_MAX_S)):
             return None
-        if self.tilt_locked:
+        if self.tilt_locked or self._rescue is not None:
             return None
         if not self.may_tilt():
             dtilt = self.offset[1]               # (that axis stays as it is)
@@ -337,7 +507,7 @@ class Tracker:
             mv.sure, mv.before = False, None
         pose = self._offset(self.pan, self.tilt)
         self.motion["pan"].set_target(pose[0], now)
-        self.motion["tilt"].set_target(pose[1], now)
+        self._aim_tilt(pose[1], now)
         return pose
 
     def _offset(self, pan: float | None, tilt: float | None) -> tuple[float | None, float | None]:
@@ -367,7 +537,7 @@ class Tracker:
             p.set_target(real_pan, now)
         if tilt is not None:
             self.tilt = tilt
-            t.set_target(real_tilt, now)
+            self._aim_tilt(real_tilt, now)
         size = max(abs(p.target_head() - was), abs(t.target - tilted))
         pending = self._move
         if size >= 4.0:
@@ -484,14 +654,10 @@ class Tracker:
         if self._tilt_fails < 2:
             # Never back to where it came from: that may be up, and he may be down already. Level, in one move (high
             # up, small ones get lost), then the rest.
-            say(what + f"Failure 1: level, then no tilting for {config.TILT_REST_S:.0f} s")
-            there = self.motion["tilt"].target == 0.0
-            self.offset = (self.offset[0], 0.0)
-            self.tilt = 0.0
-            self.motion["tilt"].set_target(0.0, now)
-            if not there:
-                self._send(None, 0.0, None)
-            self._tilt_rest = now + config.TILT_REST_S
+            say(what + f"Failure 1: level, again once the servo has let go, then no tilting for "
+                f"{config.TILT_REST_S:.0f} s")
+            self._free(None, 0.0, now)           # (level, and once more when the servo has let go)
+            self._rescue.want = 0.0
             return
         say(what + "Failure 2: his head goes level once and is left alone until a tilt check passes")
         self.lock_tilt()
@@ -541,6 +707,7 @@ class Tracker:
     def _run(self) -> None:
         seq = -1
         while True:
+            self._free_step(self.clock())
             old, seq = seq, self.eyes.wait_for_new(seq, timeout=STEP_S if self.walking else 1.0)
             if seq == old and self.walking:
                 self._aim_ahead(time.time())
@@ -600,6 +767,9 @@ class Tracker:
         else:
             still = self._settled(gray, seen_at, rested, now, taken_at is not None)
             head = {axis: m.head for axis, m in self.motion.items()}
+        self._watch_down(gray, seen_at, rested, now)
+        self._free_step(now, gray, seen_at, rested, taken_at is not None)
+        self._rest_from_high(now)
         if boxes:
             self.seen_faces = (now, [box for box, _ in boxes])
         faces = []
@@ -814,7 +984,7 @@ class Tracker:
             p.set_target(self._offset(pan, None)[0], now)
         if tilt is not None:
             self.tilt = tilt
-            t.set_target(self._offset(None, tilt)[1], now)
+            self._aim_tilt(self._offset(None, tilt)[1], now)
         self._send(pan, tilt, True)
 
     def _end_walk(self, now: float) -> None:

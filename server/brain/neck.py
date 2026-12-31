@@ -163,7 +163,7 @@ def fit_fov(pairs: list[tuple[tuple[np.ndarray, np.ndarray, int], float]]) -> fl
 
 TILT_STEP = 15.0          # each time out goes this much further than the last ...
 TILT_STAGE = 30.0         # ... in moves of at most this much, so that the pictures overlap
-LOOK_AGAIN_S = 2.0        # before the second look
+LOOK_AGAIN_S = 2.5        # before the second look (at level the servo has let go by then: config.TILT_AGAIN_S)
 LEVEL_DEG = 6.0           # this close to where it was is back
 
 
@@ -173,9 +173,9 @@ async def measure_tilt(go: Callable[[float], Awaitable[object]], down: float = 3
     go(pan). On the way out each move has to go at least halfway; the way back is one move (high up, small ones get
     lost in the play), and the picture has to be the one from the start again. Stops at the first that fails, or that
     the pictures don't show, but looks twice first: someone moving close to him upsets a picture. ok: all of it worked.
-    moved: False only if he clearly didn't move. down, up: the furthest he went and came back from."""
+    moved: False only if he clearly didn't move. again: times he came back only at the second "level". down, up: the furthest he went and came back from."""
     steps: list[dict] = []
-    result = {"ok": False, "steps": steps, "down": 0.0, "up": 0.0}
+    result = {"ok": False, "steps": steps, "down": 0.0, "up": 0.0, "again": 0}
 
     def step(at: float, to: float, m) -> None:
         steps.append({"from": round(at, 1), "to": round(to, 1), "turned": None if m is None else round(m[1], 1)})
@@ -204,7 +204,8 @@ async def measure_tilt(go: Callable[[float], Awaitable[object]], down: float = 3
             if m is None or abs(m[1]) > LEVEL_DEG:
                 await rest(LOOK_AGAIN_S)
                 back = await go(0.0)
-                m = moved(level, back)
+                first, m = m, moved(level, back)
+                result["again"] += first is not None and m is not None and abs(m[1]) <= LEVEL_DEG
             step(at, 0.0, None if m is None else (m[0], m[1] - at))
             if m is None or abs(m[1]) > LEVEL_DEG:
                 stayed = moved(last, back)

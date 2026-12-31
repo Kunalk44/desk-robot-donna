@@ -61,6 +61,47 @@ class TiltLockTests(unittest.TestCase):
             self.send("tilt", deg)
         self.assertEqual(self.socket.moves(), [("tilt", 70.0), ("tilt", -85.0)])
 
+    def test_asleep_from_high_up_level_once_more(self):
+        """The robot centers its head when it goes to sleep, but coming from high up that may not have worked."""
+        for start, stays, levels in ((0.0, 0, 1), (35.0, 0, 2), (35.0, 3, 3), (35.0, 9, 3)):
+            self.socket.got.clear()
+            t = self.tracker = main.tracker = Tracker(None, lambda *a: None)
+            t.motion["tilt"].pos = t.motion["tilt"].target = start
+            t.view.still, t.view.gray = True, start
+            seen = [stays]
+
+            async def sleep(seconds):
+                t.view.at = main.time.time() + 9
+                seen[0] -= 1
+
+            def drop(before, up, gray):
+                self.assertEqual((before, up), (start, start))
+                return 0.0 if seen[0] > 0 else up
+
+            async def go():
+                with mock.patch.object(main.asyncio, "sleep", sleep), mock.patch.object(t, "drop_seen", drop), \
+                        mock.patch.object(main, "watcher", mock.Mock(active=False, reminding=False)), \
+                        mock.patch.object(main, "stop_pictionary", mock.AsyncMock()), \
+                        mock.patch.object(main, "clear_drawing", mock.AsyncMock()), \
+                        mock.patch.object(main, "_dozing", None):
+                    await main.fall_asleep()
+                    if main._dozing is not None:
+                        await main._dozing
+            asyncio.run(go())
+            self.assertEqual(self.socket.moves().count(("tilt", 0)), levels, (start, stays))
+
+    def test_the_check_says_when_he_came_down_only_the_second_time(self):
+        at, tries = [0.0], [0]
+
+        async def go(deg):
+            tries[0] += deg == 0.0 and at[0] == 30.0
+            if not (deg == 0.0 and at[0] == 30.0 and tries[0] == 1):
+                at[0] = deg
+            return at[0]
+        with mock.patch.object(neck, "moved", lambda a, b: (0.0, b - a)):
+            result = asyncio.run(neck.measure_tilt(go, 30.0, 30.0, no_rest))
+        self.assertEqual((result["ok"], result["again"]), (True, 1))
+
     def test_locked_level_once_and_then_nothing(self):
         self.tracker.tilt_locked = True
         asyncio.run(main.tilt_lock(True))

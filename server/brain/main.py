@@ -634,7 +634,8 @@ async def neck_check(reach: float, axis: str = "pan") -> None:
         print(f"neck check: {axis} {s['from']:+.0f} to {s['to']:+.0f}: turned {s['turned']}")
     if axis == "tilt":
         print(("neck check: tilting works" if result["ok"] else f"neck check: {result['why']}") +
-              f". He went and came back from {result['down']:.0f} deg down and {result['up']:.0f} up")
+              f". He went and came back from {result['down']:.0f} deg down and {result['up']:.0f} up"
+              + (f". Stayed up {result['again']}x until level was sent again" if result["again"] else ""))
     else:
         print(f"neck check: play {result['play']} deg, picture {result['fov']:.0f} deg wide (config says "
               f"{result['fov_now']:.0f})" if result["ok"] else f"neck check stopped: {result['why']}")
@@ -684,11 +685,36 @@ async def fall_asleep() -> None:
     if tracker is not None and tracker.enabled:
         await set_tracking(False)
     await set_head_held(False)
+    high = tracker.high_picture() if tracker is not None else None
     await send_to_robot({"type": "pan", "deg": 0})
     await send_to_robot({"type": "tilt", "deg": 0})
     if tracker is not None:
         tracker.note_pose(pan=0, tilt=0, sure=True)      # (the robot centers it by itself)
     await send_to_robot({"type": "asleep", "on": True})
+    if high is not None:
+        global _dozing
+        _dozing = asyncio.create_task(_level_asleep(*high))
+
+
+_dozing: asyncio.Task | None = None      # (kept, so it isn't thrown away half-way)
+
+
+async def _level_asleep(before, start: float) -> None:
+    """He went to sleep from high up, and there his head sometimes stays: level once more when the servo has let go
+    (config.TILT_AGAIN_S). If a picture then still shows him up there, one more time."""
+    await asyncio.sleep(tracker.arrival_in() + config.TILT_AGAIN_S)
+    for last in (False, True):
+        if not tracker.asleep or tracker.checking:
+            return
+        await send_to_robot({"type": "tilt", "deg": 0.0}, sure=True)
+        sent = time.time()
+        await asyncio.sleep(config.TILT_AGAIN_S + 0.5)
+        view = tracker.view
+        came = tracker.drop_seen(before, start, view.gray) if view.at > sent + 1.0 else None
+        if came is None or came >= 0.5 * start:
+            print(f"asleep: level sent again; {'no picture to tell' if came is None else 'his head is down'}")
+            return
+        print(f"asleep: his head still looks up at about {start - came:.0f}" + (": giving up" if last else ": once more"))
 
 
 async def wake_up() -> None:
@@ -3267,6 +3293,7 @@ async def main() -> None:
     tracker.tilt_locked = current_settings["rocky"]["tilt_locked"]
     tracker.on_tilt_lock = lambda: asyncio.run_coroutine_threadsafe(tilt_lock(True), loop)
     body = Body(send_to_robot, tracker)
+    tracker.needed = lambda: watcher.active
     tracker.free = lambda: robot_socket is not None and not finder.active    # (he follows them while he talks, too)
     tracker.quiet = lambda: ears is not None and ears.hearing                 # (the servos hum)
     tracker.bodies = bodies.bodies.people

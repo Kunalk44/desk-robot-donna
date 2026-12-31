@@ -43,18 +43,31 @@ class Sim:
         self.tracker.measure = lambda a, b: b[0] - a[0]         # its pictures are just the true angle here (see test_neck)
         self.tracker.tilted = lambda a, b: b[1] - a[1]
         self.tilt_stays = None                                  # its head stays tilted at this, whatever it's told
+        self.jams = 0            # this many moves down from 20 up or more jam the servo: it ignores everything until
+        self.jammed = None       # ... its signal has been off (1.5 s at rest at level). Then: up at this
         self.finder = Finder(self.tracker, self.send)
         self.finder.clock, self.finder.sleep = (lambda: self.now), self.sleep
         self.finder.started = None
         self.sent, self.next_frame, self.stall_until, self.track = [], self.now, 0.0, []
-        self.queue, self.off, self.blur = [], off, 40.0
+        self.queue, self.off, self.blur, self.jam_for = [], off, 40.0, 0
         self.bodies = {}
         if see_bodies:
             self.tracker.bodies = lambda img: self.bodies[id(img)][1]
 
     def turn(self, kind, deg):
         self.sent.append((self.now, kind, deg))
-        self.real[kind].set_target(deg, self.now)
+        m = self.real[kind]
+        if kind == "tilt":
+            m.advance(self.now)
+            if self.jammed is not None and m.target == 0 and self.now - max(
+                    r.moved_at for r in self.real.values()) > 1.5:
+                if self.jam_for:                                # (a really stuck one stays, however often)
+                    self.jam_for -= 1
+                else:
+                    self.jammed = None
+            elif self.jammed is None and self.jams and m.pos >= 20 and deg < m.pos:
+                self.jams, self.jammed = self.jams - 1, m.pos - 3
+        m.set_target(deg, self.now)
 
     def on_pose(self, pan, tilt, tracking):
         if pan is not None:
@@ -68,8 +81,8 @@ class Sim:
     def head(self, axis="pan"):
         m = self.real[axis]
         m.advance(self.now)
-        if axis == "tilt" and self.tilt_stays is not None:
-            return self.tilt_stays
+        if axis == "tilt" and (self.tilt_stays is not None or self.jammed is not None):
+            return self.tilt_stays if self.tilt_stays is not None else self.jammed
         h = m.head + (self.off if axis == "pan" else 0.0)
         return max(-self.stuck_at, min(h, self.stuck_at)) if axis == "pan" and self.stuck_at is not None else h
 
@@ -431,7 +444,7 @@ class FollowTests(unittest.TestCase):
                 self.assertTrue(pose is None or pose[1] == before)
                 t.note_pose(tilt=-20)
                 self.assertEqual(t.motion["tilt"].target, before)
-        self.assertEqual([s for s in sim.sent[n:] if s[1] == "tilt"], [])
+        self.assertEqual([s for s in sim.sent[n:] if s[1:] != ("pan", s[2]) and s[2]], [])
         self.assertFalse(t.tilt_locked)
 
     def test_the_way_down_from_high_up_begins_with_play(self):
@@ -459,6 +472,97 @@ class FollowTests(unittest.TestCase):
         if sim.tracker.may_tilt(deg):
             sim.turn("tilt", deg)
         sim.tracker.note_pose(tilt=deg, **kw)
+
+    def test_a_head_that_stays_up_is_freed(self):
+        """2026-12-30, 19:17 to 19:21: up at 30 or 40, sent down in small steps or in one move, he stayed there and
+        ignored level, until it was sent once more with the servo's signal off in between."""
+        for up in (30, 40):
+            for path in ((up - 10, 0), (0,), (up - 10, up - 20, up - 28), (up - 20,), (up - 10, up - 20, 5)):
+                for lag, fps in ((0.3, 9), (0.5, 5), (1.0, 5)):
+                    for wait in (0.5, 2.5):
+                        for by_hand in (False, True):
+                            sim = self.tilted_at(up, fps=fps, lag=lag)
+                            sim.jams = 1
+                            for deg in path:
+                                self.told(sim, deg, judge=not by_hand)
+                                sim.run(wait)
+                            sim.run(12)
+                            case = (up, path, lag, fps, wait, by_hand)
+                            t = sim.tracker
+                            self.assertIsNone(sim.jammed, case)
+                            self.assertEqual((t._rescue, t._top, t.tilt_locked, t._tilt_fails), (None, None, False, 0), case)
+                            self.assertEqual(sim.head("tilt"), t.motion["tilt"].target, case)
+                            self.assertLess(sum(d == 0 for _, _, d in sim.sent), 5, case)
+                            if wait > 2 and len(path) == 1:     # and he goes on where he was going
+                                self.assertEqual(sim.head("tilt"), path[-1], case)
+
+    def test_noticed_within_two_seconds_and_freed_in_six(self):
+        sim = self.tilted_at(30, fps=5.5, lag=0.4)
+        sim.jams = 1
+        began = sim.now
+        self.told(sim, 0)
+        while sim.jammed is not None and sim.now < began + 20:
+            sim.run(0.1)
+        self.assertLess(sim.now - began, 6.0)
+
+    def test_twice_and_then_the_lock(self):
+        sim = self.tilted_at(35)
+        sim.jams, sim.jam_for = 1, 1
+        self.told(sim, 0)
+        sim.run(15)
+        self.assertFalse(sim.tracker.tilt_locked)              # the second time freed him
+        self.assertIsNone(sim.jammed)
+        sim = self.tilted_at(35)
+        sim.jams, sim.jam_for = 1, 9
+        self.told(sim, 0)
+        sim.run(20)
+        self.assertTrue(sim.tracker.tilt_locked)
+        self.assertEqual([d for _, _, d in sim.sent], [0, 0, 0])
+
+    def test_coming_down_as_told_nothing_more_is_sent(self):
+        for up in (20, 30, 40):
+            for to in (up - 5, up - 10, up - 15, 0, -20):
+                for lag in (0.3, 1.0):
+                    sim = self.tilted_at(up, lag=lag)
+                    self.told(sim, to)
+                    sim.run(12)
+                    self.assertEqual([d for _, _, d in sim.sent], [to], (up, to, lag))
+
+    def test_no_picture_to_tell_level_once_more(self):
+        sim = self.tilted_at(35)
+        sim.tracker.same = sim.tracker.tilted = lambda a, b: None
+        sim.jams = 1
+        self.told(sim, 0)
+        sim.run(12)
+        self.assertEqual([d for _, _, d in sim.sent], [0, 0])
+        self.assertIsNone(sim.jammed)
+        self.assertFalse(sim.tracker.tilt_locked)
+
+    def test_following_goes_on_after_a_rescue(self):
+        sim = Sim([Person("Alex", 0, tilt=38)])
+        sim.tracker.enabled = True
+        sim.run(5)
+        self.assertGreater(sim.head("tilt"), 25)
+        sim.jams = 1
+        sim.people[0].tilt = 8
+        sim.run(12)
+        self.assertIsNone(sim.jammed)
+        self.assertLess(abs(sim.head("tilt") - 8), config.TRACK_START + 1)
+        self.assertFalse(sim.tracker.tilt_locked)
+
+    def test_he_does_not_look_up_for_long_with_no_one_there(self):
+        sim = self.tilted_at(35)
+        sim.run(40)
+        self.assertEqual(sim.sent, [])
+        sim.run(30)
+        self.assertEqual([d for _, _, d in sim.sent], [0])
+        for needed in (True, False):                           # someone there, or something to watch
+            sim = Sim([] if needed else [Person("Alex", 0, tilt=35)])
+            sim.tracker.enabled, sim.tracker.needed = not needed, lambda: needed
+            if needed:
+                self.told(sim, 35)
+            sim.run(100)
+            self.assertGreater(sim.head("tilt"), 25)
 
     def test_the_false_alarms_of_18_38(self):
         """2026-12-30: 30, then 20 and 0 within two seconds, then to sleep with the camera stopping. The pictures still
