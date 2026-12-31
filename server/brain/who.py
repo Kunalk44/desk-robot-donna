@@ -30,7 +30,7 @@ from typing import NamedTuple
 import numpy as np
 
 from . import config, memory, people, voices
-from .voices import Turn
+from .voices import NO_GUESS, Guess, Turn
 
 KNOWN = 0.60          # from here up he calls them by name
 SURE = 0.80
@@ -47,6 +47,7 @@ class Speaker(NamedTuple):
     how: str              # what it goes by
     started_at: float     # when the turn began
     ended_at: float
+    guess: Guess = NO_GUESS   # what the voice alone says
 
 
 class Claim(NamedTuple):
@@ -109,7 +110,7 @@ class Asker:
             self._claim(claim, turn, now)
         name, confidence, how = self._judge(turn, bool(claim), started_at, now)
         s = Speaker(name if confidence >= KNOWN else None, confidence, None if confidence >= KNOWN else name, how,
-                    started_at, turn.ended_at if turn else now)
+                    started_at, turn.ended_at if turn else now, turn.guess if turn else NO_GUESS)
         self.last = s
         if s.name:
             self._known = s

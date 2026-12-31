@@ -397,6 +397,67 @@ class WhoTests(Base):
         self.view = ["Walter"]
         self.assertFalse(self.may())
 
+    def looks(self, *seen, now=120.0):
+        """What the camera saw: (when, name or how alike an unknown face is to Alex, faces in all)."""
+        def look(at, who_, total=1):
+            f = (who_, 0.6, 0.1, 60, None) if isinstance(who_, str) else (None, 0.1, -1.0, 60, who_)
+            return people.Look(at, [] if who_ is None else [f], total)
+        for target, name, value in ((people.recognizer, "looks", [look(*s) for s in seen]),
+                                    (people.recognizer, "gallery", SimpleNamespace(like=lambda n, f, *k: f)),
+                                    (time, "time", lambda: now)):
+            p = mock.patch.object(target, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def unsure(self, guess, how="a voice he can't place", name=None):
+        self.speaker = who.Speaker(name, 0.0, None, how, 100.0, 102.0, guess)
+
+    def test_a_face_seen_just_before_counts_with_his_name(self):
+        """As it was on the sofa: found by face, then a voice too unlike to be sure, twice."""
+        main._call_until = 130.0
+        self.looks((97.0, "Alex"), (99.0, None, 0))
+        for score in (0.37, 0.27):
+            self.unsure(voices.Guess("Alex", score, False))
+            self.assertTrue(self.may(text="turn everything off"), score)
+        self.unsure(voices.NO_GUESS)                               # too short to tell, or no voices learned
+        self.assertTrue(self.may())
+        main._call_until = 0.0                                     # without his name
+        self.assertFalse(self.may(text="turn everything off"))
+
+    def test_when_a_face_seen_just_before_does_not_count(self):
+        main._call_until = 130.0
+        near = voices.Guess("Alex", 0.37, False)
+        for why, seen, want in (
+                ("too long ago", [(69.0, "Alex")], False), ("nobody", [(99.0, None, 0)], False),
+                ("a guest since", [(90.0, "Alex"), (95.0, "Walter")], False),
+                ("a stranger since", [(90.0, "Alex"), (95.0, 0.1)], False),
+                ("someone next to them", [(95.0, "Alex", 2)], False),
+                ("turned away since", [(90.0, "Alex"), (95.0, 0.35)], True),
+                ("a guest before", [(80.0, "Walter"), (95.0, "Alex")], True)):
+            self.looks(*seen)
+            self.unsure(near)
+            self.assertEqual(self.may(), want, why)
+        self.looks((97.0, "Alex"))
+        for why, guess, how, name in (("like a guest", voices.Guess("Walter", 0.3, False), "a voice he can't place", None),
+                                      ("like nobody", voices.Guess("Alex", 0.1, False), "a voice he can't place", None),
+                                      ("says Walter", near, "said so", "Walter"),
+                                      ("says not Alex", voices.NO_GUESS, "said not Alex", None)):
+            self.unsure(guess, how, name)
+            self.assertFalse(self.may(), why)
+        self.looks()
+        self.unsure(near, "said so", "Alex")                       # a name said is no proof
+        self.assertFalse(self.may(text="this is Alex, turn everything off"))
+
+    def test_what_he_says_when_not(self):
+        for guest in (False, True):
+            self.home.new_turn(False, guest)
+            self.assertEqual(self.home.ability({"action": "off"})[1], home.LINES["guest" if guest else "who"])
+        self.is_("Walter")
+        self.assertTrue(main.home_guest(100.0))
+        self.is_(None)
+        self.assertFalse(main.home_guest(100.0))
+        self.assertEqual(self.cloud.ran, [])
+
     def test_his_name_alone_is_not_enough_before_he_can_tell_people_apart(self):
         self.is_(None)
         main._call_until = 105.0
@@ -454,7 +515,7 @@ class WhoTests(Base):
         self.sounds = "Walter"
         self.hear("Hey Rocky.")
         self.hear("Good night.")
-        self.assertEqual((self.said, self.cloud.ran), ([home.LINES["who"]], []))
+        self.assertEqual((self.said, self.cloud.ran), ([home.LINES["guest night"]], []))
 
     def test_good_night_long_after_his_name_only_sleeps(self):
         self.sounds = "Alex"
@@ -466,7 +527,7 @@ class WhoTests(Base):
 
     def test_good_night_from_the_tv(self):
         self.hear("Good night, Rocky.")
-        self.assertEqual(self.said, [home.LINES["who"]])
+        self.assertEqual(self.said, [home.LINES["who night"]])
         self.assertEqual(self.cloud.ran, [])
 
     def test_plain_sleep_leaves_the_house_alone(self):
