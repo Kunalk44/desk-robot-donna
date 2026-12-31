@@ -124,19 +124,80 @@ def _like(a, b) -> float:
 
 SAME = 0.90          # two pictures this much alike were taken with the head pointing the same way
 PLAIN = 5.0          # less light and shade than this: too dark or bare to compare
+DETAIL = 1.5         # ... and less fine detail than this
+SAME_DETAIL = 0.75   # the details have to be alike too
 
 
 def same(a, b) -> bool | None:
-    """Do two grayscale pictures show the same view? None if there's too little in them to say."""
+    """Do two grayscale pictures show the same view? None if there's too little in them to say. Light and shade alone
+    don't count: a plain wall looks alike wherever he points, and the dark edge of his lens is always there."""
     import cv2
     if a is None or b is None or a.shape != b.shape:
         return None
     h, w = a.shape
-    a, b = (cv2.GaussianBlur(cv2.resize(p[h // 10:h * 9 // 10, w // 10:w * 9 // 10], (96, 128),
-                                        interpolation=cv2.INTER_AREA), (0, 0), 1.0) for p in (a, b))
-    if min(a.std(), b.std()) < PLAIN:
+    room = _room(a) & _room(b)
+    room = room[13:-13, 10:-10]
+    a, b = (cv2.GaussianBlur(cv2.resize(p, (96, 128), interpolation=cv2.INTER_AREA), (0, 0), 1.0)[13:-13, 10:-10]
+            for p in (a, b))
+    if room.mean() < 0.2 or min(a[room].std(), b[room].std()) < PLAIN:
         return None
-    return _like(a, b) >= SAME
+    if _like(a[room], b[room]) < SAME:
+        return False
+    a, b = (p.astype(np.float32) - cv2.GaussianBlur(p.astype(np.float32), (0, 0), 5.0) for p in (a, b))
+    a, b = a[room], b[room]
+    if max(a.std(), b.std()) < DETAIL:
+        return None
+    return _like(a, b) >= SAME_DETAIL
+
+
+def _room(img) -> np.ndarray:
+    """Which parts of a picture (at 96 x 128) show the room: not the dark round edge of the lens in its corners."""
+    import cv2
+    small = cv2.GaussianBlur(cv2.resize(img, (96, 128), interpolation=cv2.INTER_AREA), (0, 0), 1.5)
+    dark = (small < 0.45 * np.median(small)).astype(np.uint8)
+    _, parts = cv2.connectedComponents(dark)
+    corners = {int(parts[y, x]) for y in (0, -1) for x in (0, -1) if dark[y, x]}
+    edge = np.isin(parts, list(corners)).astype(np.uint8)
+    return cv2.dilate(edge, np.ones((9, 9), np.uint8)) == 0
+
+
+CLEAR_MATCHES = 20    # moved_clearly(): at least this many details agree ...
+CLEAR_SHARE = 0.3     # ... and this share of all that seem to match ...
+CLEAR_CELLS = 4       # ... in this many different parts of the picture (of 48)
+
+
+def moved_clearly(before, after, people=()) -> tuple[float, float] | None:
+    """Like moved(), to say that the neck failed: only what the room itself shows without a doubt. people: boxes to leave
+    out (someone in both pictures, or walking through). None: it can't tell."""
+    import cv2
+    if before is None or after is None or before.shape != after.shape:
+        return None
+    h, w = before.shape
+    room = cv2.resize((_room(before) & _room(after)).astype(np.uint8), (w, h), interpolation=cv2.INTER_NEAREST) * 255
+    room[:h // 25] = room[-(h // 25):] = 0
+    room[:, :w // 25] = room[:, -(w // 25):] = 0
+    for x, y, pw, ph in people:
+        room[max(0, y - ph // 10):y + ph + ph // 10, max(0, x - pw // 6):x + pw + pw // 6] = 0
+    orb = cv2.ORB_create(900, fastThreshold=10)
+    (ka, da), (kb, db) = (orb.detectAndCompute(cv2.GaussianBlur(p, (0, 0), 1.0), room) for p in (before, after))
+    if da is None or db is None:
+        return None
+    found = cv2.BFMatcher(cv2.NORM_HAMMING, crossCheck=True).match(da, db)
+    if len(found) < CLEAR_MATCHES:
+        return None
+    a, b = np.array([ka[m.queryIdx].pt for m in found]), np.array([kb[m.trainIdx].pt for m in found])
+    turns = bearing(a[:, 0], w, pan_fov()) - bearing(b[:, 0], w, pan_fov())
+    turn = _agreed(turns)
+    if turn is None:
+        return None
+    agree = np.abs(turns - turn) <= AGREE_DEG
+    ups = bearing(b[agree, 1], h, tilt_fov()) - bearing(a[agree, 1], h, tilt_fov())
+    up = float(np.median(ups))
+    sure = np.abs(ups - up) <= AGREE_DEG + 1.0
+    cells = {(int(x * 6 / w), int(y * 8 / h)) for x, y in a[agree][sure]}
+    if sure.sum() < max(CLEAR_MATCHES, CLEAR_SHARE * len(found)) or len(cells) < CLEAR_CELLS:
+        return None
+    return turn * config.TRACK_PAN_SIGN, up * config.TRACK_TILT_SIGN
 
 
 def stuck(expected: float, real: float | None) -> bool:

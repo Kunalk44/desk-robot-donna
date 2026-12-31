@@ -103,6 +103,7 @@ class TiltLockTests(unittest.TestCase):
             t.put(start)
             t.same = lambda a, b: None if a is None or b is None else abs(a - b) < 2
             t.measure = lambda a, b: b - a
+            t.clearly = lambda a, b, people: (b - a, 0.0)
 
             def look():
                 tries = self.socket.moves().count(("pan", 0))

@@ -14,7 +14,8 @@ START_SPEED = 9.0     # deg/s: slower than this, single turns keep up with them
 START_DEG = 5.0       # they've moved at least this far
 STOP_SPEED = 6.0      # deg/s: they've stopped
 GONE_S = 1.0          # not seen for this long: lost
-AHEAD_S = 1.0         # never guess further ahead than this
+AHEAD_S = 0.5         # never guess further ahead than this: more than a sidestep, and he'd turn far past them
+SLOWING = 0.7         # their last step was slower than this share of their speed: they're stopping
 WINDOW_S = 0.75       # their speed is taken over about this long
 FASTEST = 90.0        # deg/s
 STEP_S = 0.1          # how often he corrects his aim while following
@@ -82,4 +83,12 @@ class Walk:
             return 0.0
         t, pan, _ = self.seen[-1]
         sure = 0.35 + t - self.seen[0][0]        # the longer he has watched them walk, the further he trusts it
-        return pan + self.speed() * max(0.0, min(AHEAD_S, sure, when - t))
+        speed = self.speed()
+        if len(self.seen) > 2:                   # slowing down shows in the last step first
+            a, b = self.seen[-2], self.seen[-1]
+            last = (b[2] - a[2]) / max(0.05, b[0] - a[0])
+            if last * speed <= 0:
+                speed = 0.0
+            elif abs(last) < SLOWING * abs(speed):
+                speed = last
+        return pan + speed * max(0.0, min(AHEAD_S, sure, when - t))

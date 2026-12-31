@@ -44,6 +44,11 @@ class Sim:
         self.tracker.same = lambda a, b: None if a is None or b is None else math.dist(a, b) < 2.0
         self.tracker.measure = lambda a, b: b[0] - a[0]         # its pictures are just the true angle here (see test_neck)
         self.tracker.tilted = lambda a, b: b[1] - a[1]
+
+        def clearly(a, b, people):
+            both = None if a is None or b is None else (self.tracker.measure(a, b), self.tracker.tilted(a, b))
+            return None if both is None or None in both else both
+        self.tracker.clearly = clearly
         self.tilt_stays = None                                  # its head stays tilted at this, whatever it's told
         self.jams = 0            # this many moves down from 20 up or more jam the servo: it ignores everything until
         self.jammed = None       # ... its signal has been off (1.5 s at rest at level). Then: up at this
@@ -318,7 +323,7 @@ class FindTests(unittest.TestCase):
         sim.turn = jam
         found, took = sim.find()
         self.assertEqual(found, "Alex")          # he went on
-        self.assertGreaterEqual(sim.tracker.reach()[0], -80)
+        self.assertEqual(sim.tracker.reach()[0], config.TRACK_PAN_MIN)        # (once isn't enough to say so)
         self.assertEqual(sim.tracker.reach()[1], config.TRACK_PAN_MAX)
         self.assertLess(abs(sim.head() - 40), 17)
         self.assertTrue(tries)
@@ -526,7 +531,7 @@ class FollowTests(unittest.TestCase):
         self.assertLess(max(behind), 45)        # never out of the picture
         sim.run(3)
         self.assertLess(abs(sim.head() - 60), 14)
-        self.assertLess(len(sim.moves()), 14)   # a few whole turns, not a jitter
+        self.assertLess(len(sim.moves()), 24)   # (small steps after them, without stopping)
 
     def test_stays_on_who_it_turned_to(self):
         sim = self.follow(Sim([Person("Alex", -20), Person("Sam", 25, size=120)]))
@@ -821,6 +826,44 @@ class HonestTurnTests(unittest.TestCase):
         sim.run(6)
         self.assertEqual(sim.tracker.fails, [])
         self.assertEqual(sim.tracker.pan, -77.0)
+
+    def test_a_plain_wall_is_no_proof_and_he_keeps_following(self):
+        """2026-12-30, 21:43: in front of a plain wall a turn that worked was called a failure. It cost 3 s, and his left
+        side ended at 42 for half an hour."""
+        for see in (lambda a, b, p: None, None):
+            sim = self.robot()
+            t = sim.tracker
+            t.same = lambda a, b: None
+            t.measure = t.tilted = lambda a, b: None
+            seen = []
+            def passing(a, b, people):                  # someone walks through the picture: another value in each
+                if not any(b is s for s in seen):
+                    seen.append(b)
+                return ((0.0, 0.0), (-6.0, 0.0), None, (6.0, 1.0))[len(seen) % 4]
+            t.clearly = see or passing
+            t.attending = True
+            for _ in range(700):
+                sim.people[0].pan = min(20.0, sim.people[0].pan + 0.25)
+                sim.step()
+            self.assertEqual((t.fails, t.reach()), ([], (config.TRACK_PAN_MIN, config.TRACK_PAN_MAX)))
+            self.assertLess(abs(sim.head() - 20), 14)
+
+    def test_a_side_is_limited_after_two_clear_failures_until_a_turn_works(self):
+        sim = self.robot()
+        t = sim.tracker
+        real, sim.turn = sim.turn, lambda *a: None                    # really jammed
+        for n in (1, 2):
+            t.note_pose(pan=0.0)
+            sim.run(8)
+            self.assertEqual(len(t.fails), n)
+            self.assertAlmostEqual(t.pan, -77, delta=2)
+            self.assertEqual(t.reach()[0] > config.TRACK_PAN_MIN, n == 2)
+        sim.turn = real
+        sim.run(10)
+        sim.turn("pan", -20.0)
+        t.note_pose(pan=-20.0)
+        sim.run(3)
+        self.assertEqual((t.fails, t.reach()[0]), ([], config.TRACK_PAN_MIN))
 
     def test_someone_passing_by_does_not_hide_a_failure(self):
         sim = self.robot()

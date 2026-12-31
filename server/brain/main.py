@@ -3095,14 +3095,19 @@ async def head_loop() -> None:
 
 
 camera_pace = CameraPace()
+_cool = True             # cool enough for the full rate while he's facing someone who talks to him
 camera_rate = (0.0, "")   # what the robot was last asked for: pictures a second, and their size
 
 
 async def send_camera_rate(only_if_changed: bool = False) -> None:
     """Ask the robot for the pictures a second he needs right now (pace.py)."""
     global camera_rate
-    # (staying on whoever is talking needs the full rate only while they walk about)
-    busy = (tracker is not None and (tracker.enabled or tracker.lively(time.time()))) or watcher.active or \
+    # (staying on whoever is talking: the full rate while they walk about, and as long as he's cool, all through the talk)
+    global _cool
+    warm = eyes.temperature or 0.0
+    _cool = warm < (config.CAMERA_COOL_C if _cool else config.CAMERA_COOL_C - 3)
+    busy = (tracker is not None and (tracker.enabled or tracker.lively(time.time()) or (
+        _cool and tracker.attending and tracker.tracking and time.time() < awake_until))) or watcher.active or \
         focus.active or (finder is not None and finder.active)
     was_hot = camera_pace.hot
     fps = camera_pace.fps(time.time() < awake_until or facing_someone(), busy, eyes.temperature)

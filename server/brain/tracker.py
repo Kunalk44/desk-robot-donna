@@ -58,6 +58,8 @@ TILT_CHECK_DEG = 12.0    # less tilting than this, in one go or several, can be 
 DATED_LAG_S = 2.0    # like LAG_MAX_S, when the robot says how old its pictures are
 CROWD_DEG = 8.0      # ... and then a face or body has to be this close to where they were, to be them
 CROWD_S = 10.0       # he saw two people at once in the last this many seconds
+JUDGE_AGREE = 3      # it takes this many pictures that agree to say that a turn failed ...
+JUDGE_MAX = 6        # ... out of this many at most: else it isn't known
 LAG_MAX_S = 4.0      # the picture still hasn't changed this long after a turn: it isn't late, the head didn't turn
 RESTS = (3.0, 8.0, config.NECK_REST_S)   # s to leave the neck alone after its 1st, 2nd, further failures in a row
 TRY_AGAIN_S = 10.0   # ... but someone who says his name gets a try once this much of a long rest is over
@@ -215,6 +217,8 @@ class Move:
     low: int = 0             # ... in a row that show too little tilt
     roamed: bool = False     # pictures from on the way there showed another view than the one before it
     up: float | None = None  # how far it tilted, seen while the turn itself wasn't
+    good: float | None = None       # the last pan command before it that the pictures had shown
+    values: list = field(default_factory=list)       # how far it turned and tilted, going by each picture (_judge)
     walked: bool = False     # not one turn, but all of them while following someone walking
 
 
@@ -319,6 +323,11 @@ class Tracker:
         self._glued = 0          # turns in a row that left a face at the same spot in the picture
         self._spot: tuple[float, float, float] | None = None    # ... so it's no face: where, and ignored until when
         self.same = neck.same
+        self.clearly = neck.moved_clearly    # (before, after, boxes of people to leave out): what a failure needs
+        self._img = None         # the newest picture, in color
+        self._taken = 0.0        # ... and about when it was taken
+        self._check: Move | None = None      # a turn whose pictures are still being compared, while he goes on
+        self._steered: tuple[float, float] | None = None    # when and where he last turned after them
         self.seen_faces: tuple[float, list] = (0.0, [])    # when he last saw any faces, and their boxes in the picture
         self._walk = Walk()      # where the person he follows was in the last few pictures
         self._crowd_at = -1e9    # when he last saw two people at once
@@ -402,8 +411,8 @@ class Tracker:
             return None
         if self.same(before, gray):
             return 0.0
-        up = self.tilted(before, gray)
-        return None if up is None else -up
+        clear = self._clear(before, gray)
+        return None if clear is None else -clear[1]
 
     def _watch_down(self, gray, seen_at: float, rested: bool, now: float) -> None:
         """Told to come down from high up: did he?"""
@@ -538,6 +547,10 @@ class Tracker:
         if mv is not None and mv.sure and not home and abs(mv.want - mv.was) >= neck.STUCK_FROM \
                 and now - mv.at < LAG_MAX_S:
             return None                      # (a big turn, whoever asked for it: first see whether he made it)
+        if self._check is not None and not home:
+            if self._check.low:
+                return None                      # (it looks as if his last turn failed: a moment, to be sure)
+            self._check = None
         if self.tilt_locked or self._rescue is not None or (now < self.stuck_until and not home):
             return None
         if not self.may_tilt():
@@ -568,7 +581,7 @@ class Tracker:
         if not (sure or self.may_tilt(tilt)):
             tilt = None
         real_pan, real_tilt = self._offset(pan, tilt)
-        self._chase = None
+        self._chase = self._check = None
         self._walk = Walk()
         p, t = self.motion["pan"], self.motion["tilt"]
         for m in (p, t):
@@ -606,11 +619,9 @@ class Tracker:
         mv.seen += bool(rested)
         if self.asleep:
             mv.sure = False
-        dated = taken is not None
-        if dated and taken > mv.at + 0.1 and mv.before is not None and not mv.roamed and self.same(mv.before, gray) is False:
-            across = self.measure(mv.before, gray)       # (someone passing by changes the picture, but not the room)
-            mv.roamed = across is None or abs(across) >= 8
-        lag_max = DATED_LAG_S if dated else LAG_MAX_S
+        if taken is not None:
+            return self._settled_dated(mv, gray, rested, waited, taken, now)
+        lag_max = LAG_MAX_S
         if not mv.changed:
             alike = self.same(mv.before, gray)
             if alike:
@@ -623,12 +634,9 @@ class Tracker:
                 if mv.sure and not mv.level and mv.seen < TILT_PICTURES:
                     return False
                 self._move, self._seen_it = None, True
-                if mv.roamed:                # he did turn, and ended where he had been: he was there all along, then
-                    say(f"neck: he was at {self.pan:.0f} already, not at {mv.pan:.0f}")
-                    self._good_pan = self.pan
-                    return True
-                self._check_tilt(mv, 0.0 if mv.up is None else mv.up, now)
-                self._did_not_turn(mv, 0.0, now)
+                if self._clear(mv.before, gray) is not None:     # (a plain wall is no proof)
+                    self._check_tilt(mv, 0.0 if mv.up is None else mv.up, now)
+                    self._did_not_turn(mv, 0.0, now)
                 return True
             if alike is None and mv.before is not None:      # too dark or bare to tell: a good while is all there is
                 if waited < 1.5:
@@ -653,10 +661,8 @@ class Tracker:
                 return False
         if real is not None and abs(real) < 5 and waited < lag_max:
             up = self.tilted(mv.before, gray)
-            if not self.same(mv.before, gray):
-                mv.roamed = False                  # (only the tilt went through)
-                if up is not None and abs(up) >= 4.0:
-                    mv.up = up
+            if up is not None and abs(up) >= 4.0:
+                mv.up = up
             mv.before, mv.changed = gray, 0.0      # something else changed (a late picture of the turn before this)
             return False
         partly = real is not None and neck.stuck(want, real) and abs(real) >= 5
@@ -673,14 +679,112 @@ class Tracker:
             mv.low = 0
         self._move, self._unmoved, self._seen_it = None, 0, mv.before is not None
         self._good_pan = self.pan
+        short = real is not None and neck.stuck(want, real)
+        if (short or mv.low) and (clear := self._clear(mv.before, gray)) is None:
+            return True                      # (that may be someone walking by)
+        elif short or mv.low:
+            real, up = clear[0] if real is not None else None, clear[1] if up is not None else None
         if up is not None:
             self._check_tilt(mv, up, now)
         if self.judging and real is not None and not (mv.walked and partly):
             if neck.stuck(want, real) and (abs(real) < 5 or real * want > 0):    # (the other way: a wrong reading)
                 self._did_not_turn(mv, real, now)
             elif real * want > 0:
-                self.fails.clear()
+                self._turn_worked(mv)
         return True
+
+    def _settled_dated(self, mv: Move, gray, rested: bool, waited: float, taken: float, now: float) -> bool:
+        """The same when the robot says how old its pictures are: one taken after the head came to rest is good at once,
+        unless it shows just what he saw before the turn. Whether he got all the way there is found out while he goes on
+        (_judge)."""
+        alike = self.same(mv.before, gray) if mv.before is not None else None
+        if taken > mv.at + 0.1 and alike is False and not mv.roamed:
+            across = self.measure(mv.before, gray)       # (someone passing by changes the picture, but not the room)
+            mv.roamed = across is None or abs(across) >= 8
+        if not rested:
+            return False
+        if alike and (mv.sure or waited < 0.3):
+            small = not self._unmoved and mv.level and abs(mv.want - mv.was) < 16      # (it may all go into the play)
+            if waited < (0.3 if small else DATED_LAG_S):
+                return False
+            if mv.roamed:                    # he did turn, and ended where he had been: he was there all along, then
+                say(f"neck: he was at {self.pan:.0f} already, not at {mv.pan:.0f}")
+                self._move, self._seen_it, self._good_pan = None, True, self.pan
+                return True
+            if small:
+                self._move, self._seen_it = None, True
+                self._did_not_turn(mv, 0.0, now)
+                return True
+            if self._judge(mv, gray, now) is None and len(mv.values) < JUDGE_MAX:
+                return False
+            self._move, self._seen_it = None, True
+            return True
+        self._move, self._unmoved, self._seen_it, mv.good = None, 0, True, self._good_pan
+        if not mv.walked or alike is False:
+            self._good_pan = self.pan
+        if mv.sure and mv.before is not None and max(abs(mv.want - mv.was), abs(mv.tilted[1] - mv.tilted[0])) >= 4.0:
+            self._check = mv
+            self._judge(mv, gray, now)
+        return True
+
+    def _clear(self, before, gray, people: bool = True) -> tuple[float, float] | None:
+        """How far he turned and tilted, if the room itself shows it beyond doubt. (People are only left out of the newer
+        picture: what's missing in one can't be matched with the other.)"""
+        boxes = self.bodies(self._img) if people and self.bodies is not None and self._img is not None else []
+        return self.clearly(before, gray, boxes)
+
+    def _judge(self, mv: Move, gray, now: float) -> bool | None:
+        """One more picture from after that turn: did he get there? None: not known (yet). It takes pictures that agree to
+        call it a failure; if they don't, it never is."""
+        want, tilt = mv.want - mv.was, mv.tilted[1] - mv.tilted[0]
+        if mv.last is gray:
+            return None                                  # (this one has been looked at)
+        mv.last = gray
+        if not self.judging or not mv.sure or (abs(want) < neck.STUCK_FROM and abs(tilt) < 4.0):
+            self._check = None
+            return True
+        turned = abs(want) >= neck.STUCK_FROM
+
+        def good(c) -> bool:
+            due = self._tilt_due(*mv.tilted[:1], tilt)
+            return (not turned or (not neck.stuck(want, c[0]) and c[0] * want > 0)) and (
+                due < TILT_CHECK_DEG or c[1] * math.copysign(1, tilt) >= 0.4 * due)
+        got = self._clear(mv.before, gray, people=False)
+        if got is not None and not good(got):
+            got = self._clear(mv.before, gray)           # (150 ms, so only then)
+            mv.low += got is not None and not good(got)
+        mv.values.append(got)
+        known = [v for v in mv.values if v is not None]
+        if got is not None and good(got) and len(known) == 1:
+            self._check = None                           # (the usual end of it, with the first picture)
+            if turned:
+                self._turn_worked(mv)
+            self._check_tilt(mv, got[1], now)
+            return True
+        if len(known) >= JUDGE_AGREE:
+            last = known[-JUDGE_AGREE:]
+            if all(max(v[i] for v in last) - min(v[i] for v in last) <= 3.0 for i in (0, 1)):
+                self._check = None
+                across, up = (sorted(v[i] for v in last)[JUDGE_AGREE // 2] for i in (0, 1))
+                self._check_tilt(mv, up, now)
+                if not turned:
+                    return True
+                if neck.stuck(want, across) and (abs(across) < 5 or (across * want > 0 and not mv.walked)):
+                    if mv.good is not None:
+                        self._good_pan = mv.good
+                    self._did_not_turn(mv, across, now)
+                    return False
+                return True
+        if len(mv.values) >= JUDGE_MAX:
+            self._check = None                           # can't tell
+        return None
+
+    def _turn_worked(self, mv: Move) -> None:
+        self.fails.clear()
+        side = self._jam[0]
+        if side and max(side * mv.was, side * mv.want) >= neck.STUCK_FROM:
+            self._jam = (0, 0.0, 0.0)
+            say("neck: turns on that side work again: no limit there any more")
 
     @staticmethod
     def _tilt_due(start: float, want: float) -> float:
@@ -738,7 +842,8 @@ class Tracker:
         say(f"neck: sent from {mv.pan:.0f} to {self.pan:.0f} (head {mv.was:.0f} to {mv.want:.0f}), but the camera saw "
               f"it turn {real:.0f}" + (f"; the face was {face[0]:+.0f} deg across, {face[1]:+.0f} up" if face else "")
               + f". Failure {len(self.fails)}: resting it {rest:.0f} s")
-        if abs(mv.was) >= config.PAN_JAM_FROM and mv.was * want < 0 and abs(real) < 0.4 * abs(want):
+        if len(self.fails) >= config.PAN_JAM_FAILS and abs(mv.was) >= config.PAN_JAM_FROM and mv.was * want < 0 \
+                and abs(real) < 0.4 * abs(want):
             side = 1 if mv.was > 0 else -1       # it doesn't come back from out there: not that far again for a while
             self._jam = (side, side * (abs(mv.was) - config.PAN_JAM_LESS), now + config.PAN_JAM_S)
             say(f"neck: no further than {self._jam[1]:.0f} on that side for {config.PAN_JAM_S / 60:.0f} minutes")
@@ -787,7 +892,7 @@ class Tracker:
         alike = self.same(before, gray)
         if alike:
             return False
-        real = self.measure(before, gray)
+        real = (self._clear(before, gray) or (None,))[0]
         if real is not None:
             return real * -math.copysign(1, start) >= 0.5 * abs(start)
         return True if alike is False and abs(start) > 35 else None     # (nothing in common: that's a big turn)
@@ -876,7 +981,10 @@ class Tracker:
         else:
             still = self._settled(gray, seen_at, rested, now, None if taken_at is None else seen_at - late)
             head = {axis: m.head if still or rested else m.head_at(seen_at - late) for axis, m in self.motion.items()}
+        self._img, self._taken = img, seen_at - late
         self._check_home(gray, rested)
+        if self._check is not None and rested and still and self._move is None:
+            self._judge(self._check, gray, now)
         self._watch_down(gray, seen_at, rested, now)
         self._free_step(now, gray, seen_at, rested, taken_at is not None)
         self._rest_from_high(now)
@@ -920,6 +1028,11 @@ class Tracker:
                 self._where, self._where_at = (target.pan, target.tilt), now
                 self.last_spot = (target.pan, target.tilt, now)
                 self._left = self._empty = 0
+                mv = self._check
+                if mv is not None and not mv.low and abs(mv.want - mv.was) >= neck.STUCK_FROM and self._after is not None \
+                        and abs(self._after[0]) >= 15 and abs(target.off_pan) < 0.4 * abs(self._after[0]):
+                    self._check = None       # he turned to them, and there they are
+                    self._turn_worked(mv)
                 if not self._walks_off(target, earlier, before, gray, seen_at - late, now):
                     self._steer(target, now)
             elif rested and self._walks_off(target, earlier, before, gray, seen_at - late, now, sure=False):
@@ -982,7 +1095,7 @@ class Tracker:
         speed = walk.speed()
         enough = START_DEG if speed * face.off_pan > 0 else 1.6 * START_DEG      # (coming back to the middle: no hurry)
         if len(walk.seen) < 2 or abs(speed) < START_SPEED or abs(walk.moved()) < enough or not walk.steady() \
-                or not self._may_turn(now):
+                or not self._may_turn(now) or (self._check is not None and self._check.low):
             return False
         if len(walk.seen) == 2 and (abs(walk.moved()) > 20 or any(abs(f.pan - face.pan) < 4 for f in earlier)):
             self._walk = Walk()              # that's not them walking: it's another face, which was there already
@@ -1234,10 +1347,12 @@ class Tracker:
             face.off_tilt + self.offset[1]))
         if self._walk.steady() and abs(self._walk.speed()) > START_SPEED and off < 0.4 * neck.pan_fov():
             return               # they're moving: the next picture tells whether they're walking
-        if self.tilt_locked or off < (QUIET_START if self.quiet() else config.TRACK_START) or now < max(self.stuck_until, self._calm_until) or (
+        if self.tilt_locked or off < (QUIET_START if self.quiet() and not self.lively(now) else config.TRACK_START) or now < max(self.stuck_until, self._calm_until) or (
                 self.attending and not self.enabled and not self.free()):
             self._ready = 0
             return
+        if self._check is not None and self._check.low:
+            return               # it looks as if his last turn failed: sure in a moment
         self._ready += 1
         last, self._offs = self._offs, (face.off_pan, face.off_tilt)
         if self._ready < 2 or math.dist(last, self._offs) > 5.0:     # one picture can be wrong: two that agree
@@ -1258,6 +1373,22 @@ class Tracker:
         pan, tilt = self.aim_at(face)
         if abs(pan - self.pan) < 1 and abs(tilt - self.tilt) < 1:
             return               # as far as the neck goes
+        before, self._steered = self._steered, (self._taken, face.pan)
+        if before is not None and 0.2 < self._taken - before[0] < 1.6 and now - self._crowd_at > CROWD_S:
+            went = face.pan - before[1]
+            speed = went / (self._taken - before[0])
+            if abs(went) >= config.TRACK_START and 1.3 * START_SPEED < abs(speed) < 90 and went * face.off_pan > 0:
+                # A second turn after them, further the same way: they're walking. From here on without stopping.
+                self._chase = Chase(now, self.view.gray, self.motion["pan"].head, self.pan, now,
+                                    tilt=self.motion["tilt"].pos, off=face.off_pan)
+                self._walk = Walk()
+                self._walk.add(before[0], before[1])
+                self._walk.add(self._taken, face.pan)
+                self._ready, self._check = 0, None
+                say(f"tracking: {face.name or 'someone'} keeps going to his {'right' if speed > 0 else 'left'}, "
+                    f"{abs(speed):.0f} deg/s: following from pan {self.pan:.0f}")
+                self._aim_ahead(now, face.tilt)
+                return
         way = (pan > self.pan) - (pan < self.pan)
         if abs(pan - self.pan) > config.TRACK_START:
             self._moved_on = now             # they've moved: perhaps they're not done

@@ -87,6 +87,56 @@ class TurnedTests(unittest.TestCase):
         self.assertFalse(neck.stuck(10, 0))        # too small to say
 
 
+def view(pan, things, light=1.0, seed=0, person=None):
+    """A wall (blank but for `things` boxes) through his lens with its dark round edge, and someone in front of it."""
+    rng = np.random.default_rng(3)
+    wall = np.full((900, 3600), 120, np.uint8)
+    for _ in range(things):
+        x, y = int(rng.integers(0, 3500)), int(rng.integers(50, 850))
+        cv2.rectangle(wall, (x, y), (x + int(rng.integers(20, 120)), y + int(rng.integers(20, 120))),
+                      int(rng.integers(20, 230)), -1)
+    img = picture(pan, fov=neck.pan_fov(), noise=0, wall=cv2.GaussianBlur(wall, (3, 3), 0)).astype(float)
+    box = []
+    if person is not None:
+        x0, x1 = max(0, person - 75), min(W, person + 75)
+        coat = cv2.resize(np.random.default_rng(5).integers(0, 255, (46, 15), np.uint8), (150, 460),
+                          interpolation=cv2.INTER_NEAREST)
+        img[180:, x0:x1] = coat[:, x0 - person + 75:x1 - person + 75]
+        box = [(x0, 180, x1 - x0, 460)]
+    y, x = np.mgrid[:H, :W]
+    edge = np.clip((385 - np.hypot(x - W / 2 - 15, y - H / 2 + 10)) / 35, 0.05, 1)
+    noise = np.random.default_rng(seed).normal(0, 4, (H, W))
+    return np.clip(img * edge * light + noise, 0, 255).astype(np.uint8), box
+
+
+class ClearlyTests(unittest.TestCase):
+    """What it takes to say that a turn failed: the false alarms of 2026-12-30, 21:43 to 21:47."""
+
+    def test_a_plain_wall_and_the_edge_of_his_lens_say_nothing(self):
+        for light in (1.0, 0.35):
+            for turn in (0, 25, 50):
+                a, b = view(-60, 0, light)[0], view(-60 + turn, 0, light, 1)[0]
+                self.assertIsNot(neck.same(a, b), True)
+                self.assertIsNone(neck.moved_clearly(a, b))
+
+    def test_someone_walking_through_is_not_the_room(self):
+        for turn in (0, 25):
+            for to in (120, 240, 400):
+                (a, _), (b, box) = view(-60, 0, person=300), view(-60 + turn, 0, seed=1, person=to)
+                self.assertIsNone(neck.moved_clearly(a, b, box), (turn, to))
+
+    def test_a_head_that_stays_is_seen(self):
+        for light in (1.0, 0.35):
+            for to in (None, 380):
+                (a, _), (b, box) = view(-90, 140, light, person=370 if to else None), view(-90, 140, light, 1, to)
+                got = neck.moved_clearly(a, b, box)
+                self.assertIsNotNone(got, (light, to))
+                self.assertLess(max(map(abs, got)), 1.5)
+            self.assertTrue(neck.same(view(-90, 140, light)[0], view(-90, 140, light, 1)[0]))
+        got = neck.moved_clearly(view(0, 140)[0], view(25, 140, seed=1)[0])
+        self.assertAlmostEqual(got[0], 25, delta=2)
+
+
 class MeasureTests(unittest.TestCase):
     def check(self, play=0.0, fov=92.0, limit=180.0, reach=30.0):
         m = Motion(150, 450, play)
