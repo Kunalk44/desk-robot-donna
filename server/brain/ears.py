@@ -528,15 +528,26 @@ def asks_sleep(text: str, named: bool) -> bool:
     return named and any(_ASKS_SLEEP_NAMED.fullmatch(normalize(c)) for c in _CLAUSE.split(text) if c.strip())
 
 
+_REQUEST = re.compile(rf"(?:^|[.!?,।]\s*){_LEAD}(?!(?:i|i'm|i'll|i'd|we|we're|it's|there's|thanks|thank you|hello|hi|bye|goodbye|sleep)\b){_ASK}"
+                      r"|\bi(?:'m| am) home\b|\bi(?:'d like| want| need)\b|\?", re.IGNORECASE)
+
+
+def clear_request(text: str) -> bool:
+    """Whether it asks for something by its form: a question, or a word that begins a request. In Hindi or Punjabi nothing
+    here can tell, so that counts."""
+    return _REQUEST.search(text) is not None or any(c.isalpha() and ord(c) > 0x900 for c in text)
+
+
 def addressed(text: str) -> tuple[str, str]:
     """"Rocky, pause the TV" -> ("begins", "pause the TV"); "pause the TV, Rocky" -> ("ends", the whole of it); "Rocky." ->
-    ("begins", ""). ("", text) when he's only talked about: "Rocky is asleep", "a rocky start", "the Rocky films"."""
+    ("begins", ""). "I'm Alex. Rocky." -> ("after", all of it): his name alone after something else. ("", text) when he's only talked about: "Rocky is asleep", "a rocky start", "the Rocky films"."""
     text = text.strip()
     m = _BEGINS.search(text) or (_BEGINS_HI.search(text) if config.MULTILINGUAL and config.ROBOT_NAME == "Rocky" else None)
     if m is None:
         m = next((m for m in _INSIDE.finditer(text) if not _ABOUT.search(text[:m.start()])), None)
     if m is not None:
-        return "begins", text[m.end():].strip()
+        rest = text[m.end():].strip()
+        return ("after", text) if not rest and text[:m.start()].strip() else ("begins", rest)
     return "ends" if _ENDS.search(text) else "", text
 
 
@@ -544,7 +555,7 @@ def called_by_name(text: str) -> bool:
     """Whether a glance() has a call to him in it. Stricter than strip_wake_word: TV talk gets many more of these
     looks, and "a rocky start" or "hey, rocket..." shouldn't wake him."""
     return (any(normalize(m.group()) not in ("a rocky", "hey rocket", "hey rocking") for m in _WAKE_RE.finditer(text))
-            or addressed(text)[0] == "begins")
+            or addressed(text)[0] in ("begins", "after"))
 
 
 _NAME_RE = re.compile(r"\b(?:" + "|".join(sorted({re.escape(p.split()[-1]) for p in config.WAKE_PHRASES

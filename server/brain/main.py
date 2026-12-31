@@ -58,7 +58,8 @@ from .body import Body
 from .dance import Dancer, length as dance_length
 from .turn import SileroVAD
 from .thinking import Interrupted, RobotBrain, from_us
-from .ears import Ears, addressed, almost_his_name, asks_sleep, crowd_gate, like_his_name, normalize, strip_wake_word
+from .ears import Ears, addressed, almost_his_name, asks_sleep, clear_request, crowd_gate, like_his_name
+from .ears import normalize, strip_wake_word
 from .eyes import Eyes, rotate_jpeg, upright
 from . import closer, places
 from .finder import Finder
@@ -3554,6 +3555,10 @@ _NAMED = re.compile(rf"(?:{re.escape(normalize(config.ROBOT_NAME))}\b.*|.*\b{re.
 _SAYS_NAME = re.compile(rf"\b{re.escape(normalize(config.ROBOT_NAME))}\b")
 _over_show = False           # the Apple TV is on: a show may be talking all the time
 _tv_look: asyncio.Task | None = None
+# His name with no "hey" and no request is weak when it's softer than this at the robot's mic and he's asleep: on 2026-12-31 a faint
+# "I'm ... Rocky." (0.0036) at 1:15 woke him, and he answered the next remark. The softest real talk to him that evening: 0.0088.
+WEAK_NAME = 0.007
+_weak_at = -1e9              # when he was last called that weakly: then only a clear request counts as the question
 SHOW_FLOOR = 0.4             # over a show, the request after "hey Rocky" is at least this loud, as a share of the call
 
 
@@ -3731,7 +3736,7 @@ async def voice_loop() -> None:
 
 
 async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
-    global awake_until, _called_at, _music_down_until, _guessing, _in_talk, _checking_until, _checks, _doubts, _unsure
+    global awake_until, _called_at, _music_down_until, _guessing, _in_talk, _checking_until, _checks, _doubts, _unsure, _weak_at
     _guessing = _in_talk = _unsure = False
     text, started_at, ended_at, heard_at, level = item
     opener.sound(ended_at)   # people are talking, to him or not
@@ -3739,12 +3744,17 @@ async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
     question = appletv.heard(question)
     if not woke and started_at == _named_turn:
         woke = True     # the ears caught his name in it, though the whole of it reads differently
-    how = ""
+    how, weak = "", False
     if not woke and not (home.controller.wanted() and home.calls_him(normalize(text))):
         # "Rocky, ..." without the "hey": anyone's, asleep or awake
         how, rest = addressed(text)
+        weak = level < WEAK_NAME and ears is not None and ears.source == "robot"
         if how == "begins" or (how == "ends" and not await look_at_tv(0.5)):    # ("Come on, Rocky!" may be the film)
             woke, question = True, appletv.heard(rest)
+        elif how == "after":        # "Pause the TV. Rocky." is a call. "I'm Alex. Rocky.", faint or from a show: not enough to wake him
+            asks = clear_request(text)
+            if asks or started_at < awake_until or not (weak or await look_at_tv(0.5)):
+                woke, question = True, appletv.heard(text) if asks else ""
     if not woke and home.controller.wanted() and home.calls_him(normalize(text)):
         woke = True     # "Rocky, I'm home", without the "hey"
     if started_at >= awake_until and woke:
@@ -3784,6 +3794,11 @@ async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
         return
     # "Hey Rocky." and then the rest often arrive as two sentences: just called counts as called.
     called = woke or started_at - _called_at < CALLED_S
+    if woke:
+        _weak_at = ended_at if how == "begins" and weak and not question and started_at >= awake_until else -1e9
+    elif started_at - _weak_at < CALLED_S and not clear_request(text):
+        print("(his name was faint, and this doesn't ask for anything: still listening)")
+        return
     show = await look_at_tv(0.5 if woke else 2.5)
     if show and called and not woke and level < SHOW_FLOOR * _caller_level and not _SAYS_NAME.search(normalize(text)):
         print(f"(heard the TV, likely: {level:.4f} loud, the call was {_caller_level:.4f}. Still listening for your question)")
