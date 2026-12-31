@@ -771,7 +771,8 @@ real exchanges that came out well to the examples at the bottom; they do
 more than the rules do.
 
 `REPLY_MAX_SENTENCES` in `config.py` caps how much he says per turn. The
-server cuts anything past it before it is spoken.
+server cuts anything past it before it is spoken, except that an answer in
+short fragments (under `REPLY_FULL_WORDS`) may run to twice as many.
 
 ### Change the voice
 

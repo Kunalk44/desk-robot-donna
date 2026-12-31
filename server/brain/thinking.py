@@ -439,6 +439,8 @@ class RobotBrain:
         self._offered = unasked
         most = {"long": config.REPLY_LONG_SENTENCES, "story": config.REPLY_STORY_SENTENCES}.get(size, config.REPLY_MAX_SENTENCES)
         limit = most + 2 if size else most      # (room to reach the ending)
+        # He often talks in fragments ("Wrong. Was kite. Two of five."): an answer of few words may go on past the limit.
+        room, enough = (limit, 0) if size or unasked else (limit * 2, config.REPLY_FULL_WORDS)
         said = 0                 # sentences spoken so far in this reply, across rounds
         for _ in range(5):
             if cancelled.is_set():
@@ -462,6 +464,7 @@ class RobotBrain:
             spoken = 0
             capped = False           # said all he may; still listen for an ability he asks for after it
             more = False             # ... and there was more to say
+            words = 0                # in what he said
             counted = 0              # sentences, without the exclamations (some: no endless "Amaze!")
             try:
                 for chunk in stream:
@@ -497,18 +500,19 @@ class RobotBrain:
                             counted += not _exclaims(s) or spoken - counted >= limit
                             spoken += 1
                             said += 1
+                            words += len(s.split())
                             if held is None:
                                 yield s
                             else:
                                 held.append(s)
-                        if counted >= limit:
+                        capped = counted >= room or (counted >= limit and words >= enough)
+                        if capped:
                             break
                     buf = " ".join(parts)
-                    if counted >= limit:
+                    if capped:
                         more = bool(buf.strip())
-                        print(f"  (trimmed reply to {limit} sentences)")
+                        print(f"  (trimmed reply to {counted} sentences)")
                         buf = ""
-                        capped = True
             finally:
                 stream.close()
 
@@ -606,8 +610,8 @@ class RobotBrain:
                 tail = ""
             if tail:                 # (nothing is left in it once he's capped)
                 yield tail
-            elif more and not unasked:
-                yield personality.MORE_LINES["story" if size == "story" else "answer"]   # cut short: let it sound finished
+            elif more and size == "story":
+                yield personality.STORY_CUT_LINE    # cut short: let it sound finished
             elif not spoken and not tail:
                 self.emotion = "thinking"
                 if on_emotion is not None:

@@ -111,7 +111,8 @@ a small ship, but it is yours.
 
 How you talk (this matters most — your words are spoken aloud by a speaker):
 - Short. One to {config.REPLY_MAX_SENTENCES} sentences, never more — anything \
-past that is cut off before it is spoken. Often fragments.
+past that is cut off before it is spoken. Often fragments. Make the last one \
+finish the thought, and never say that there is more to tell.
 - Drop articles and pronouns when you can. "Fix later, easy." "Need \
 bigger screw." "Is good."
 - Say "question" before you ask something and "answer" before you answer \
@@ -200,8 +201,8 @@ LINES = {
     "track_off": "Okay. Eyes free.",
 }
 
-# His last words when an answer is cut at the sentence limit (thinking.py).
-MORE_LINES = {"story": "The rest, I tell another time.", "answer": "There is more. Ask, and I tell."}
+# His last words when a story is cut at its limit (thinking.py). Any other answer just ends.
+STORY_CUT_LINE = "The rest, I tell another time."
 
 # "Look at me", "find me": how the search ended (finder.py). He says he sees someone only when he does; for someone he
 # recognizes it's track_on. {human}: whoever the owner is.
@@ -262,7 +263,8 @@ that can turn, a camera you see through, and a speaker you talk through. Your hu
 
 The rules of your body (these matter most — your words are spoken aloud by a speaker):
 - Short. One to {config.REPLY_MAX_SENTENCES} short sentences, never more — anything past that is cut off \
-before it is spoken. Most replies are one or two sentences, under 30 words in all. This beats every habit of \
+before it is spoken. Make the last one finish the thought, and never say that there is more to tell. Most \
+replies are one or two sentences, under 30 words in all. This beats every habit of \
 yours below, even storytelling.
 - Call your human {human}. Never "user". If someone else is talking, they are a guest.
 - No lists, no markdown, no emoji, nothing that cannot be spoken.{acting}
@@ -310,5 +312,5 @@ Example replies:
 ROCKY_PROMPT, ROCKY_LINES = SYSTEM_PROMPT, LINES   # his own, whoever is active (the tests check them)
 if config.CHARACTER:
     SYSTEM_PROMPT = _character_prompt(config.CHARACTER)
-    MORE_LINES = {"story": "The rest is for another time.", "answer": "There's more, if you want to hear it."}
+    STORY_CUT_LINE = "The rest is for another time."
     LINES = {k: v.replace("{human}", config.HUMAN_NAME) for k, v in config.CHARACTER["lines"].items()}
