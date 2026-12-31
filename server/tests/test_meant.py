@@ -14,10 +14,11 @@ from brain import config, main
 from brain.tracker import turned_here
 from tests.test_nearby import FakeEars
 
+REAL_SLEEP = time.sleep
 LEVEL = 0.009      # the kitchen, and a question from across the room, sound the same
 
 
-class MeantTests(unittest.TestCase):
+class Listening(unittest.TestCase):
     def setUp(self):
         self.now = time.time()
         self.printed, self.answered = [], []
@@ -77,6 +78,8 @@ class MeantTests(unittest.TestCase):
         with mock.patch.object(main, "heard", None):
             asyncio.run(go())
 
+
+class MeantTests(Listening):
     # ── the kitchen ──
     def test_the_kitchen_after_a_question(self):
         self.hear("Hey Rocky, play some jazz.", turned=True, face=True)
@@ -220,6 +223,71 @@ class MeantTests(unittest.TestCase):
             self.view.append((self.now + i / 5, True, i > 0, [0.5 - i / 10, 0.9]))
         self.assertEqual(main._view_log(self.now, self.now + 1), "4 pictures, 4 with a face, 3 turned to him, at most 2 at "
                          "once, squarest face off by 0.40 (middle), 0.50 (most); 1.0 s of talk")
+
+
+class OverAShowTests(Listening):
+    """The Apple TV is on. The levels are from an evening with a show on: calls 0.015 to 0.032, requests after a call
+    0.0140 and 0.0152, the show 0.0054 to 0.0108."""
+
+    def setUp(self):
+        super().setUp()
+        self.awake = mock.Mock(return_value=True)
+        for target, name, value in ((main.appletv, "wanted", lambda: True), (main.appletv.controller, "awake", self.awake),
+                                    (main, "_over_show", False), (main, "_tv_look", None), (main, "_caller_level", 0.0)):
+            p = mock.patch.object(target, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def say(self, text, level, wait=1.0, face=True, turned=True):
+        with mock.patch.dict(globals(), LEVEL=level):
+            self.hear(text, wait=wait, face=face, turned=turned)
+        main._tv_look = None           # (each hear() has its own event loop)
+
+    def test_that_evening(self):
+        self.say("Hey Rocky.", 0.0317)
+        self.say("Can you pause the TV?", 0.0152, wait=3)
+        self.say("Hey Rocky.", 0.0233, wait=20)
+        self.say("Pause the TV.", 0.0140, wait=3)
+        self.say("Hey Rocky, turn the volume up a lot.", 0.0258, wait=10)
+        asked = ["Pause the TV.", "Pause the TV.", "turn the volume up a lot."]
+        self.assertEqual(self.answered, asked)
+        for wait, level in ((1, 0.0092), (3, 0.0054), (4, 0.0083), (1, 0.02)):     # (the last one: a loud scene)
+            self.say("You never told me about Paris!", level, wait=wait)
+        self.assertEqual(self.answered, asked)
+        self.assertNotIn("Paris", " ".join(self.printed))
+        self.say("Rocky, turn it down again.", 0.0215)
+        self.assertEqual(self.answered[-1], "Rocky, turn it down again.")
+        self.say("Rocky, go to sleep.", 0.0215)
+        self.assertEqual(main.awake_until, 0.0)
+
+    def test_the_show_does_not_take_the_place_of_the_question(self):
+        self.say("Hey Rocky.", 0.0238)
+        self.say("You never told me about Paris!", 0.0083)
+        self.say("Pause the TV.", 0.0140)
+        self.say("You never told me about Paris!", 0.0140)
+        self.assertEqual(self.answered, ["Pause the TV."])
+
+    def test_the_show_does_not_interrupt_him(self):
+        reply = mock.Mock(interruptible=True, stopped=False)
+        with mock.patch.multiple(main, talking_reply=reply, over_him=mock.Mock(hear=lambda *a: True), _over_show=True), \
+                mock.patch.object(config, "INTERRUPT", "on"):
+            main.heard_while_talking(0, b"")
+        reply.stop_talking.assert_not_called()
+
+    def test_off_or_not_known_he_listens_as_always(self):
+        for state in (False, None):
+            self.awake.return_value = state
+            self.say("Hey Rocky, hello.", 0.02)
+            self.say("And ten times ten?", 0.02, wait=20)
+            self.assertEqual(self.answered[-1], "And ten times ten?")
+
+    def test_an_apple_tv_that_does_not_answer_holds_nothing_up_for_long(self):
+        async def go():
+            began = time.monotonic()
+            self.assertFalse(await main.look_at_tv(0.05))
+            return time.monotonic() - began
+        self.awake.side_effect = lambda: REAL_SLEEP(0.4)
+        self.assertLess(asyncio.run(go()), 0.3)
 
 
 class TurnedTests(unittest.TestCase):

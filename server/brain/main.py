@@ -1350,7 +1350,9 @@ def heard_while_talking(played: int, pcm: bytes) -> None:
         _end_over_him()
         return
     if fired:
-        if config.INTERRUPT == "on" and reply.interruptible:
+        if _over_show:
+            print("  (someone seems to be talking over him: likely the TV, so he goes on)")
+        elif config.INTERRUPT == "on" and reply.interruptible:
             print(f"  (someone is talking over him: {config.ROBOT_NAME} stops)")
             asyncio.ensure_future(reply.stop_talking(listener.words()))
         else:
@@ -1709,7 +1711,7 @@ class SpokenReply:
         self.interruptible = interruptible
         get = asyncio.ensure_future(self._next())
         while not get.done():
-            if interruptible and (speech_started.is_set() or (ears is not None and ears.talking)):
+            if interruptible and not _over_show and (speech_started.is_set() or (ears is not None and ears.talking)):
                 self._abort()
                 await get
                 return False
@@ -1775,6 +1777,8 @@ class SpokenReply:
         if ears is not None:
             ears.muted.clear()
             ears.push_words(words)
+        if _over_show:
+            return               # (a hand: what he hears next is likely the show)
         # Whoever stops him is talking to him: no name needed.
         _called_at = _stopped_him_at = time.time()
         _reply_until = time.time() + config.REPLY_S      # (also when what he was saying was a guess: _guessing)
@@ -3292,6 +3296,29 @@ _guessing = False    # he's answering something that only counted for that reaso
 _NAMED = re.compile(rf"(?:{re.escape(normalize(config.ROBOT_NAME))}\b.*|.*\b{re.escape(normalize(config.ROBOT_NAME))})")
 
 
+_SAYS_NAME = re.compile(rf"\b{re.escape(normalize(config.ROBOT_NAME))}\b")
+_over_show = False           # the Apple TV is on: a show may be talking all the time
+_tv_look: asyncio.Task | None = None
+SHOW_FLOOR = 0.4             # over a show, the request after "hey Rocky" is at least this loud, as a share of the call
+
+
+async def look_at_tv(wait: float) -> bool:
+    """Is the Apple TV on? Off or not known: he listens as always. An answer that takes longer than `wait` s counts from
+    then on, and until then the last one does."""
+    global _tv_look, _over_show
+    if not appletv.wanted():
+        _over_show = False
+        return False
+
+    async def ask() -> None:
+        global _over_show
+        _over_show = await asyncio.get_running_loop().run_in_executor(None, appletv.controller.awake) is True
+    if _tv_look is None or _tv_look.done():
+        _tv_look = asyncio.ensure_future(ask())
+    await asyncio.wait({_tv_look}, timeout=wait)
+    return _over_show
+
+
 def lives_here(spoken_at: float | None) -> bool:
     """Whether that was said by someone who lives here, by the voice itself. Their real reply keeps him up like his name
     does (converse): a TV can't, and their talk to each other never gets that far (_meant)."""
@@ -3322,6 +3349,8 @@ def _meant(norm: str, started_at: float, ended_at: float) -> str:
     across the room is no louder than the kitchen)."""
     if config.FOLLOW_UPS == "any" or ears is None or ears.source != "robot":
         return "anything counts"
+    if _over_show:                    # a show never stops, faces in it look at him, and it "replies" to him too
+        return "his name, over the TV" if _SAYS_NAME.search(norm) else ""
     if started_at < _call_until or started_at - _stopped_him_at < CALLED_S:     # (or just stopped him)
         return "just called"
     if _NAMED.fullmatch(norm) or any(p in norm for p in config.SLEEP_PHRASES):
@@ -3414,7 +3443,7 @@ async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
         woke = True     # the ears caught his name in it, though the whole of it reads differently
     if not woke and home.controller.wanted() and home.calls_him(normalize(text)):
         woke = True     # "Rocky, I'm home", without the "hey"
-    if _dropped_as_faraway(item, woke):
+    if _dropped_as_faraway(item, woke or (started_at < awake_until and _NAMED.fullmatch(normalize(text)) is not None)):
         if started_at < awake_until:
             watcher.heard()   # ("the water is boiling!" - "coming!" from the kitchen still stops his reminders)
         return
@@ -3441,6 +3470,10 @@ async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
         return
     # "Hey Rocky." and then the rest often arrive as two sentences: just called counts as called.
     called = woke or started_at - _called_at < CALLED_S
+    show = await look_at_tv(0.5 if woke else 2.5)
+    if show and called and not woke and level < SHOW_FLOOR * _caller_level and not _SAYS_NAME.search(normalize(text)):
+        print(f"(heard the TV, likely: {level:.4f} loud, the call was {_caller_level:.4f}. Still listening for your question)")
+        return
     if await _music_talking(woke, called):
         print("(heard words over the music without his name: ignored)")
         return
@@ -3453,7 +3486,8 @@ async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
     if not (called or answer or game.playing):
         why = _meant(normalize(text), started_at, ended_at)
         if not why:
-            watcher.heard()   # ("the water is boiling!" - "coming!" stops his reminders, whoever it was for)
+            if not show:
+                watcher.heard()   # ("the water is boiling!" - "coming!" stops his reminders, whoever it was for)
             print(f"  (nothing says it's for him: {_view_log(started_at, ended_at)})")
             _not_for_him()
             return

@@ -894,7 +894,14 @@ in that time only if one of these is true:
 Anything else is dropped on your computer, before the language model, and its
 words aren't logged; with nobody in view he then goes to sleep within 10
 seconds. "Hey Rocky" always works, from anywhere, and for 12 seconds after it
-so does everything you say. What he still gets wrong:
+so does everything you say.
+
+While the Apple TV is on ([your Apple TV](#your-apple-tv)), a show may be talking all the time, so then a sentence only
+counts with "Rocky" in it, plus one request after "Hey Rocky" alone, at least 40% as loud as the call. Talk doesn't
+stop him while he answers either, only a raised hand does. He asks the Apple TV whether it's on, not whether something
+plays: a paused show counts too.
+
+What he still gets wrong:
 
 - One sentence from the kitchen right after his answer gets an answer. Just
   one: that answer doesn't count as a new reason to listen.
