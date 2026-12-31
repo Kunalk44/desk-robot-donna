@@ -36,7 +36,9 @@ LISTEN_S = 4.0            # looking for them, he waits this long in all for peop
 NAME_S = 1.2              # a face in view gets this long to be recognized ...
 SURE_S = 0.3              # ... or this long if the voice has said who's talking (one picture can be wrong)
 BLINK_S = 1.5             # a face that was there a moment ago gets this long to be found again
-EMPTY_LOOKS = 1           # pictures without a face before he looks elsewhere (2 the second time round)
+EMPTY_LOOKS = 1           # pictures without a face before he looks elsewhere (2 the second time round) ...
+AGAIN_LOOKS = 5           # ... and where someone was a moment ago: a small, distant face comes and goes
+AGAIN_S = 60.0
 GONE_S = 3.0              # facing someone whose face can't be seen for less than this: he's still facing them
 LOST_AGAIN_S = 20.0       # looks nearby by himself for someone who got away, at most this often
 SPOT_S = 600.0            # how long the place of a face he couldn't put a name to is worth a first look
@@ -183,6 +185,8 @@ class Finder:
                         goal = first or here
                         began += await self._let_them_finish()
                         moved = await self._turn(*self._aimed(*goal))
+                    if first is not None and t.last_spot is not None and began - t.last_spot[2] < AGAIN_S:
+                        self._empty_looks = AGAIN_LOOKS
                     looked = False
                     while True:
                         seen.append(t.motion["pan"].target_head())
@@ -199,6 +203,8 @@ class Finder:
                             continue
                         if found is not None:
                             return self._stay(found, began)
+                        if self._empty_looks == AGAIN_LOOKS:
+                            self._empty_looks = EMPTY_LOOKS
                         seen.append(t.motion["pan"].head)
                         if self.clock() - began > config.FIND_MAX_S or (t.view.seq == pictures and len(seen) > 2):
                             break            # (or the camera sends nothing)
@@ -207,7 +213,7 @@ class Finder:
                                 and self.clock() - began < 0.7 * config.FIND_MAX_S:
                             # Everywhere, and no one. One picture can miss a face: once more, two looks in each place.
                             self._empty_looks, seen = EMPTY_LOOKS + 1, []
-                            self._start = t.motion["pan"].head
+                            self._start = first[0] if first is not None else t.motion["pan"].head
                             there = self._next(seen, None)
                         if there is None:
                             break

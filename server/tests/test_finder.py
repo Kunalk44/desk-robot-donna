@@ -264,6 +264,36 @@ class FindTests(unittest.TestCase):
         sim.run(3)
         self.assertTrue(sim.finder.facing())
 
+    def test_a_distant_face_that_comes_and_goes(self):
+        """2026-12-30: he lost them in the kitchen, looked elsewhere, and took 12.8 s to come back."""
+        for seed in range(12):
+            sim = Sim([Person(None, 20, size=14)], fps=5.5, lag=0.35, seed=seed)
+            sim.finder.speaker = lambda: "Alex"
+            sim.run(1)
+            self.assertEqual(sim.find()[0], "")
+            real, people = sim.picture, sim.people
+            sim.people = []
+            sim.run(4)
+            sim.people, n, began = people, len(sim.moves()), sim.now
+
+            def picture():
+                boxes, gray, bodies = real()
+                return boxes if sim.now - began > 0.5 and sim.rng.random() < 0.7 else [], gray, bodies
+            sim.picture = picture
+            found, took = sim.find()
+            self.assertEqual(found, "", seed)
+            self.assertLess(took, 3.0, seed)
+            self.assertLess(max((abs(d - 20) for _, _, d in sim.moves()[n:]), default=0), 20, seed)
+
+    def test_tiny_faces_are_looked_for_at_twice_the_size(self):
+        t = Tracker(None, lambda *a: None)
+        row = np.arange(15, dtype=np.float32)[None] * 2
+        t._far = (W, H), mock.Mock(detect=mock.Mock(return_value=(1, row)))
+        out = t._far_faces(np.zeros((H, W, 3), np.uint8), W, H)
+        self.assertEqual(t._far[1].detect.call_args[0][0].shape, (2 * H, 2 * W, 3))
+        self.assertEqual(out[0][:14].tolist(), list(range(14)))
+        self.assertEqual(out[0][14], 28)         # (how sure it is stays)
+
     def test_the_two_limits(self):
         with mock.patch.multiple(config, TRACK_PAN_MIN=-40.0, TRACK_PAN_MAX=70.0):
             sim = Sim([])

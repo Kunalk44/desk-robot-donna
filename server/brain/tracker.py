@@ -48,6 +48,7 @@ LATE_GAP_S = 0.7     # no picture for this long: the next ones were probably stu
 LATE_SKIP_S = 0.3    # ... so don't trust what arrives in the first moment after it
 SAME_DEG = 12.0      # a face this close to where one was a moment ago is the same one
 QUIET_START = 20.0   # while someone's speaking to him he only turns if they're this far off (deg)
+FAR_S = 30.0         # he looks for tiny faces too for this long after he last saw whoever he's on
 WIFI_S = 0.15        # what the WiFi and the servo add to the age that the robot gives a picture
 BODY_S = 15.0        # going by someone's body alone: this long after his last look at their face
 LIVELY_S = 8.0       # more pictures a second for this long after someone has walked about
@@ -276,7 +277,9 @@ class Tracker:
         self.stuck_until = 0.0   # the head didn't turn when told to: leave it alone until then
         self.measure = neck.turned
         self.clock = time.time
-        self._det = None
+        self._det = self._far = None
+        self.home_from: tuple[object, float] | None = None     # sent to the middle to sleep: a picture from before, and
+        #                          how far he was turned, until it's clear that he got there
         self._size = (0, 0)
         self.people = None   # main.py: people.recognizer, which says who each face is
         self._lost_reported = True
@@ -560,6 +563,8 @@ class Tracker:
     def _turn(self, pan: float | None = None, tilt: float | None = None, sure: bool = False) -> None:
         """Aim there (body language's offset comes on top)."""
         now = self.clock()
+        if pan is not None:
+            self.home_from = None
         if not (sure or self.may_tilt(tilt)):
             tilt = None
         real_pan, real_tilt = self._offset(pan, tilt)
@@ -762,6 +767,48 @@ class Tracker:
             self._size = (w, h)
         return self._det
 
+    def _far_faces(self, img, w: int, h: int):
+        """Someone across the room is 8 to 12 pixels of face, which the detector mostly misses: at twice the size it finds
+        them (sample photos, 2026-12-30: 10 pixels, dim: 6 of 36 before, 30 so). Takes some 40 ms."""
+        big = cv2.resize(img, (2 * w, 2 * h), interpolation=cv2.INTER_CUBIC)
+        if self._far is None or self._far[0] != (w, h):
+            self._far = (w, h), cv2.FaceDetectorYN.create(str(MODEL), "", (2 * w, 2 * h), score_threshold=0.7)
+        _, rows = self._far[1].detect(big)
+        if rows is None:
+            return []
+        rows = rows.copy()
+        rows[:, :14] /= 2
+        return rows
+
+    def came_home(self, before, start: float, gray) -> bool | None:
+        """He was turned that far when `before` was taken, and then sent to the middle: is he there? None: can't tell."""
+        if before is None:
+            return None
+        alike = self.same(before, gray)
+        if alike:
+            return False
+        real = self.measure(before, gray)
+        if real is not None:
+            return real * -math.copysign(1, start) >= 0.5 * abs(start)
+        return True if alike is False and abs(start) > 35 else None     # (nothing in common: that's a big turn)
+
+    def put(self, pan: float) -> None:
+        """The head is really there, whatever it was told."""
+        m, now = self.motion["pan"], self.clock()
+        m.advance(now)
+        m.pos = m.target = m.head = self.pan = self._good_pan = pan
+        m.vel = 0.0
+        self.offset, self._move = (0.0, self.offset[1]), None
+
+    def _check_home(self, gray, rested: bool) -> None:
+        """Awake again, and nobody saw whether he had come back to the middle: does he still see what he saw before?"""
+        if self.home_from is None or self.asleep or not rested:
+            return
+        (before, start), self.home_from = self.home_from, None
+        if self.came_home(before, start, gray) is False:
+            say(f"neck: he never came back to the middle before he slept: he's still at about {start:.0f}")
+            self.put(start)
+
     def _run(self) -> None:
         seq = -1
         while True:
@@ -787,6 +834,8 @@ class Tracker:
                 _, rows = self._detector(w, h).detect(img)
                 rows = rows if rows is not None else []
                 self.turned.append((now, len(rows) > 0, any(turned_here(r) for r in rows), [nose_off(r) for r in rows]))
+            if rows is not None and not len(rows) and (self.eager or (following and now - self.last_seen < FAR_S)):
+                rows = self._far_faces(img, w, h)        # (only for turning to them: `turned` stays as it is)
             looked = False
             if look:
                 try:
@@ -827,6 +876,7 @@ class Tracker:
         else:
             still = self._settled(gray, seen_at, rested, now, None if taken_at is None else seen_at - late)
             head = {axis: m.head if still or rested else m.head_at(seen_at - late) for axis, m in self.motion.items()}
+        self._check_home(gray, rested)
         self._watch_down(gray, seen_at, rested, now)
         self._free_step(now, gray, seen_at, rested, taken_at is not None)
         self._rest_from_high(now)

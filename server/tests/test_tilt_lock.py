@@ -9,7 +9,7 @@ from unittest import mock
 
 from brain import config, main, neck
 from brain.body import Body
-from brain.tracker import Tracker
+from brain.tracker import Tracker, View
 
 
 async def no_rest(_):
@@ -29,6 +29,8 @@ class Socket:
 
 class TiltLockTests(unittest.TestCase):
     def setUp(self):
+        for name in ("TRACK_PAN_MIN", "TRACK_PAN_MAX"):          # (settings change them, live)
+            self.addCleanup(setattr, config, name, getattr(config, name))
         self.socket, self.tracker, self.saved = Socket(), Tracker(None, lambda *a: None), []
         for name, value in {"robot_socket": self.socket, "tracker": self.tracker, "body": None, "finder": None,
                             "dancer": mock.Mock(), "eyes": mock.Mock(tracking_info={}), "awake_until": 0.0,
@@ -89,6 +91,50 @@ class TiltLockTests(unittest.TestCase):
                         await main._dozing
             asyncio.run(go())
             self.assertEqual(self.socket.moves().count(("tilt", 0)), levels, (start, stays))
+
+    def test_back_to_the_middle_to_sleep_is_checked(self):
+        """2026-12-30: his neck missed that turn, no one noticed, and he woke up believing he looked straight ahead."""
+        for start, lost, sends, wakes_at in ((-60.0, 0, 1, 0.0), (-60.0, 1, 2, 0.0), (-60.0, 9, 2, -60.0), (10.0, 9, 1, 0.0)):
+            self.socket.got.clear()
+            now = [1000.0]
+            t = Tracker(None, lambda *a: None)
+            t.clock = lambda: now[0]
+            t.motion["pan"].t = t.motion["tilt"].t = now[0]
+            t.put(start)
+            t.same = lambda a, b: None if a is None or b is None else abs(a - b) < 2
+            t.measure = lambda a, b: b - a
+
+            def look():
+                tries = self.socket.moves().count(("pan", 0))
+                t.view = View(t.view.seq + 1, now[0], True, gray=0.0 if tries > lost else start)
+
+            async def sleep(seconds):
+                now[0] += seconds
+                look()
+            look()
+
+            async def go():
+                with mock.patch.object(main, "tracker", t), mock.patch.object(main.asyncio, "sleep", sleep), \
+                        mock.patch.object(main, "time", mock.Mock(time=lambda: now[0])), \
+                        mock.patch.object(main, "watcher", mock.Mock(active=False, reminding=False)), \
+                        mock.patch.object(main, "stop_pictionary", mock.AsyncMock()), \
+                        mock.patch.object(main, "clear_drawing", mock.AsyncMock()), \
+                        mock.patch.object(main, "_dozing", None):
+                    await main.fall_asleep()
+                    if main._dozing is not None:
+                        self.assertGreater(main._camera_on_until, now[0])     # (his camera stays on meanwhile)
+                        await main._dozing
+            asyncio.run(go())
+            self.assertEqual(self.socket.moves().count(("pan", 0)), sends, (start, lost))
+            self.assertEqual((main._camera_on_until, t.pan), (0.0, 0.0))
+            self.assertLess(now[0], 1012)
+            t.asleep = False                     # he wakes
+            now[0] += 60
+            for _ in range(5):                   # (the first pictures after a gap may be old ones)
+                now[0] += 0.2
+                t.observe([], 480, 640, t.view.gray, now[0], now[0], True)
+            self.assertEqual(t.pan, wakes_at, (start, lost))
+            self.assertLess(abs(t.motion["pan"].head - wakes_at), 5)     # (the play)
 
     def test_the_check_says_when_he_came_down_only_the_second_time(self):
         at, tries = [0.0], [0]

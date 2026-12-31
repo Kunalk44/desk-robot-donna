@@ -791,17 +791,81 @@ async def fall_asleep() -> None:
         await set_tracking(False)
     await set_head_held(False)
     high = tracker.high_picture() if tracker is not None else None
+    turned = _turned_away()
+    global _dozing, _camera_on_until
+    if turned is not None:                               # the camera stays on until it's clear that he came back
+        _camera_on_until = time.time() + HOME_CHECK_S
     await send_to_robot({"type": "pan", "deg": 0})
     await send_to_robot({"type": "tilt", "deg": 0})
     if tracker is not None:
         tracker.note_pose(pan=0, tilt=0, sure=True)      # (the robot centers it by itself)
+        tracker.home_from = turned
     await send_to_robot({"type": "asleep", "on": True})
-    if high is not None:
-        global _dozing
-        _dozing = asyncio.create_task(_level_asleep(*high))
+    if high is not None or turned is not None:
+        _dozing = asyncio.create_task(_settle_asleep(high, turned))
 
 
 _dozing: asyncio.Task | None = None      # (kept, so it isn't thrown away half-way)
+_camera_on_until = 0.0                   # asleep, but his camera is needed until then
+HOME_CHECK_S = 12.0      # at most this long, to see whether his head came back to the middle
+HOME_FROM = 20.0         # ... if it was turned at least this far (deg)
+
+
+def _turned_away() -> tuple | None:
+    """If his head is turned well away from the middle: a picture from there, and how far. None if it isn't, or there's no
+    picture to compare with later."""
+    if tracker is None or robot_socket is None or tracker.asleep:
+        return None
+    pan = tracker.motion["pan"].head
+    if abs(pan) < HOME_FROM or not tracker.view.still or time.time() - tracker.view.at > 2.0 or tracker.view.gray is None:
+        return None
+    return tracker.view.gray, pan
+
+
+async def _settle_asleep(high: tuple | None, turned: tuple | None) -> None:
+    """He went to sleep: did his head come back to the middle, and down?"""
+    global _camera_on_until
+    try:
+        if turned is not None:
+            await _home_asleep(*turned)
+    finally:
+        _camera_on_until = 0.0
+    if high is not None:
+        await _level_asleep(*high)
+
+
+async def _home_asleep(before, start: float) -> None:
+    """The neck sometimes misses a turn. If the pictures show him where he was, he's sent to the middle once more, when the
+    servo has let go. If they can't tell, the first picture after he wakes may (tracker.home_from)."""
+    for last in (False, True):
+        there = time.time() + tracker.arrival_in()
+        seen, seq, no = 0, tracker.view.seq, 0
+        while time.time() < there + 3.0 and seen < 2 and no < 4:
+            await asyncio.sleep(0.05)
+            if not tracker.asleep or tracker.home_from is None:
+                return                           # (awake again, or sent somewhere else)
+            view = tracker.view
+            if view.seq == seq or view.at < there + 0.7:
+                continue
+            seq = view.seq
+            home = tracker.came_home(before, start, view.gray)
+            seen, no = (seen + 1, 0) if home else (0, no + (home is False))
+        if seen >= 2:
+            tracker.home_from = None
+            if last:
+                print("asleep: his head came back to the middle the second time")
+            return
+        if no < 4:
+            print("asleep: no picture shows whether his head came back to the middle")
+            return
+        print(f"asleep: his head is still at about {start:.0f}, not in the middle" + (": giving up" if last else
+                                                                                   ": once more"))
+        if last:
+            return
+        await asyncio.sleep(max(0.0, there + config.TILT_AGAIN_S - time.time()))
+        if not tracker.asleep:
+            return
+        await send_to_robot({"type": "pan", "deg": 0})
 
 
 async def _level_asleep(before, start: float) -> None:
@@ -3046,6 +3110,8 @@ async def send_camera_rate(only_if_changed: bool = False) -> None:
         print(f"camera: chip at {eyes.temperature:.0f} C, " + ("fewer pictures until he cools down" if camera_pace.hot
                                                                else "cooled down, back to the normal rate"))
     size = config.CAMERA_STREAM_SIZE
+    if not fps and time.time() < _camera_on_until and not camera_pace.hot:
+        fps = config.CAMERA_FPS_AWAKE
     if not fps and opener_allowed() and opener.peek(time.time(), eyes.temperature):
         fps = PEEK_FPS   # asleep, and it's time to see whether someone is looking at him
     if first_hello.armed:   # watching for someone in his sleep: a few pictures, but bigger ones
