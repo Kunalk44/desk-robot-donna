@@ -51,7 +51,8 @@ message had `"ages": true`): 2 bytes (little-endian), how old the picture was
 when it was sent, in ms (the WiFi's share isn't in it); then the JPEG.
 
 Binary `0x03` frames: one sharp still (JPEG), the answer to a `snapshot` request. The stream pauses for it
-(~0.1-0.4 s). The server's WebSocket accepts messages up to 1 MB.
+(~0.1-0.4 s; `uxga` about a second). The server asks for `uxga` when it sees a face too small to tell who it is
+(`brain/closer.py`). The server's WebSocket accepts messages up to 1 MB.
 
 ## Server → robot
 

@@ -212,6 +212,7 @@ class Finder:
             t.last_spot = None               # (that wasn't them)
         t.attending = False                  # the head is ours until we're done
         t.eager = True
+        t.closer.again()
         moved = self.neck_failed = False
         try:
             if self.started is not None:
@@ -365,6 +366,8 @@ class Finder:
                 return None
             if until is None:
                 until = self.clock() + (SURE_S if not self._for and (who or not self.knows()) else NAME_S)
+            elif self.clock() > until and t.closer.busy(self.clock()):
+                pass                               # a sharp still of them is on its way: that may tell
             elif self.clock() > until and self._for:       # someone, but he can't say it's them: on to the next
                 self._passed.append((face.pan, face.tilt))
                 self.far = _far(face) and (self.far or not self.unsure)      # (all of them)

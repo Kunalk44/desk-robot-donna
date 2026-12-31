@@ -39,7 +39,9 @@ import cv2
 import numpy as np
 
 from . import bodies, config, neck
-from .eyes import Eyes
+from .closer import Closer
+from .eyes import Eyes, upright
+from .people import nobody
 from .walk import GONE_S, START_DEG, START_SPEED, STEP_S, STOP_SPEED, Walk
 
 MODEL = Path(__file__).resolve().parent.parent / "models" / "face_detection_yunet_2023mar.onnx"
@@ -49,6 +51,7 @@ LATE_SKIP_S = 0.3    # ... so don't trust what arrives in the first moment after
 SAME_DEG = 12.0      # a face this close to where one was a moment ago is the same one
 QUIET_START = 20.0   # while someone's speaking to him he only turns if they're this far off (deg)
 FAR_S = 30.0         # he looks for tiny faces too for this long after he last saw whoever he's on
+STILL_S = 1.5        # a sharp still was taken at most this long before it arrived
 WIFI_S = 0.15        # what the WiFi and the servo add to the age that the robot gives a picture
 BODY_S = 15.0        # going by someone's body alone: this long after his last look at their face
 LIVELY_S = 8.0       # more pictures a second for this long after someone has walked about
@@ -286,6 +289,7 @@ class Tracker:
         #                          how far he was turned, until it's clear that he got there
         self._size = (0, 0)
         self.people = None   # main.py: people.recognizer, which says who each face is
+        self.closer = Closer()   # sharp stills for faces he can't place, and who sits where
         self._lost_reported = True
         self._where: tuple[float, float] | None = None   # where the face it follows was last
         self._where_at = 0.0
@@ -931,6 +935,7 @@ class Tracker:
             h, w = img.shape[:2]
             now = time.time()
             people = self.people
+            self._sharp_still(now)
             following = self.enabled or self.attending
             look = people is not None and (people.wants_look(now) or (   # who's there: twice a second, following or not
                 (self.eager or self.walking) and people.enabled and people.ready))
@@ -957,6 +962,47 @@ class Tracker:
                 say(f"tracker: {e}")
                 face = None
             self.eyes.publish(self._annotate(img, face, w, h))
+
+    def _sharp_still(self, now: float) -> None:
+        """A still has come from the robot: who's in it, and where they are."""
+        got = self.closer.take()
+        if got is None or self.people is None or not (self.people.enabled and self.people.ready):
+            return
+        try:
+            img = cv2.imdecode(np.frombuffer(upright(got[0]), np.uint8), cv2.IMREAD_COLOR)
+            if img is None:
+                return
+            h, w = img.shape[:2]
+            found = self.people.sharp(img)
+            pan, tilt = self.motion["pan"], self.motion["tilt"]
+            boxes = [tuple(int(v) for v in row[:4]) for row, _ in found]
+            faces = [self._face(b, w, h, pan.head, tilt.head) for b in boxes]
+            facing = [turned_here(row) for row, _ in found]
+            rested = not self.walking and pan.rested(got[1] - STILL_S) and tilt.rested(got[1] - STILL_S)
+            if rested:           # (else he knows who's there, but not which one is where)
+                cutouts = self.closer.told([(f, c, to) for f, (_, c), to in zip(faces, found, facing)], now, got[2])
+            else:
+                cutouts = [[c] if c is not None else [] for _, c in found]
+            who = [(*self.people.whose(c), len(c)) if c else (None, -1.0, -1.0, None, 0) for c in cutouts]
+            sizes = [min(b[2:]) for b in boxes]
+            self.people.still([(n, score, second, px, f, to) for (n, score, second, f, k), px, to
+                               in zip(who, sizes, facing) if k], len(found), now)
+            if rested:
+                self.closer.judged(faces, [(n, k > 0 and nobody(score, px, to)) for (n, score, _, _, k), px, to
+                                           in zip(who, sizes, facing)], now)
+            say(f"closer look ({w}x{h}, light {img.mean():.0f}): " + (", ".join(
+                f"{n or 'can not tell'} ({score:.2f}, {px} px, {'facing' if to else 'turned away'}, {k} together)"
+                for (n, score, _, _, k), px, to in zip(who, sizes, facing)) or "no face"))
+        except Exception as e:   # never let recognition stop the head following you
+            say(f"closer look: {e}")
+
+    @staticmethod
+    def _face(box, w: int, h: int, pan: float, tilt: float, name: str | None = None) -> Face:
+        """A box in a picture taken with the head there, as a direction in the room."""
+        x, y, fw, fh = box
+        off_pan = float(neck.bearing(x + fw / 2, w, neck.pan_fov())) * config.TRACK_PAN_SIGN
+        off_tilt = -float(neck.bearing(y + fh / 2, h, neck.tilt_fov())) * config.TRACK_TILT_SIGN
+        return Face(box, pan + off_pan, tilt + off_tilt, off_pan, off_tilt, name)
 
     def observe(self, boxes: list, w: int, h: int, gray, now: float, seen_at: float, looked: bool,
                 img=None, taken_at: float | None = None):
@@ -990,12 +1036,10 @@ class Tracker:
         self._rest_from_high(now)
         if boxes:
             self.seen_faces = (now, [box for box, _ in boxes])
-        faces = []
-        for box, name in boxes:
-            x, y, fw, fh = box
-            off_pan = float(neck.bearing(x + fw / 2, w, neck.pan_fov())) * config.TRACK_PAN_SIGN
-            off_tilt = -float(neck.bearing(y + fh / 2, h, neck.tilt_fov())) * config.TRACK_TILT_SIGN
-            faces.append(Face(box, head["pan"] + off_pan, head["tilt"] + off_tilt, off_pan, off_tilt, name))
+        faces = [self._face(box, w, h, head["pan"], head["tilt"], name) for box, name in boxes]
+        if not self.walking and self.people is not None and self.people.ready:
+            facing = bool(self.turned) and self.turned[-1][0] == now and self.turned[-1][2]
+            self.closer.look(faces, rested and still, facing, now)
         before, earlier = self.view.gray, self.view.faces
         if len(faces) > 1:
             self._crowd_at = now

@@ -2005,8 +2005,25 @@ async def request_snapshot(force: bool = False) -> None:
 
 def on_snapshot(jpeg: bytes) -> None:
     global snapshot
+    if tracker is not None:
+        tracker.closer.arrived(jpeg)       # who's in it (closer.py), whatever it was taken for
+    if snapshot_asked_at <= snapshot[1]:
+        return                             # nobody asked for one to show the model
     snapshot = (rotate_jpeg(jpeg, config.CAMERA_ROTATE, config.CAMERA_MIRROR), time.time())
     snapshot_arrived.set()
+
+
+def ask_closer_look(size: str) -> None:
+    """The tracker wants a sharp still of a face he can't place (from its own thread). It stays on this computer."""
+    asyncio.run_coroutine_threadsafe(send_to_robot({"type": "snapshot", "size": size}), main_loop)
+
+
+def closer_look_allowed() -> bool:
+    """Not while anyone speaks: sending a still holds up the sound for a moment, his voice and theirs."""
+    return (robot_socket is not None and not speaking_now() and not thinking and not camera_pace.hot
+            and not (ears is not None and (ears.hearing or ears.transcribing))
+            and (time.time() < awake_until or facing_someone() or (finder is not None and finder.active))
+            and not (dancer is not None and dancer.dancing) and time.time() - snapshot_asked_at > 1.5)
 
 
 async def best_picture(since: float | None = None, wait: float = 1.0) -> bytes | None:
@@ -3943,6 +3960,9 @@ async def main() -> None:
     perception.on_gaze = on_gaze
     perception.enabled = config.PERCEPTION
     tracker.perception = perception   # its boxes go on the live view
+    tracker.closer.enabled = config.CLOSER_LOOKS
+    tracker.closer.ask, tracker.closer.allowed = ask_closer_look, closer_look_allowed
+    people.recognizer.placed = tracker.closer.names
     tracker.people = people.recognizer   # who each face is: notes for the model, names on the live view
     people.recognizer.on_arrival = lambda name: asyncio.run_coroutine_threadsafe(person_arrived(name), loop)
     people.recognizer.on_look = first_hello.look if first_hello.name else None
