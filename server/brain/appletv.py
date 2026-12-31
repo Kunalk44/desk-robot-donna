@@ -1,0 +1,354 @@
+"""Your Apple TV, when you ask him: "turn on the TV", "open YouTube on the TV", "pause the TV", "TV a bit louder".
+
+He uses what the remote on an iPhone uses, over your home WiFi (the pyatv library, the one Home Assistant uses too).
+Nothing goes to a cloud. He can open an app, but not find a film or a song in it.
+
+Most of it goes one way: the Apple TV takes a button press, and nobody says what came of it. Whether the TV set itself
+goes on and off with it, and gets louder, is up to the set (on the Apple TV: Settings > Remotes and Devices).
+
+Off until it's paired, once, while you can see the TV:
+
+    python -m brain.appletv setup        finds the Apple TV, it shows a code, you type it; saved in server/.env
+    python -m brain.appletv              is it there, and which apps has it; changes nothing
+    python -m brain.appletv pause        do it now (any of ACTIONS; "open YouTube", "louder 3")
+
+It saves APPLE_TV_ID (which one) and APPLE_TV_KEY (lets this computer use it: keep it private).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import difflib
+import os
+import re
+import sys
+import threading
+import warnings
+
+from . import home, music
+
+SCAN_S = 3             # how long to listen for it
+SETUP_SCAN_S = 6
+ENOUGH_S = 15.0        # a request that takes longer has failed
+WAKE_S = 2.0           # from asleep to ready to open an app
+PRESS_S = 0.15         # between two presses of a volume button
+STEPS, MAX_STEPS = 2, 5     # presses for "louder", and the most in one request: the TV can't say how loud it is
+MAX_NAMES = 60
+SAID = {"on": "The Apple TV was told to wake up.", "off": "The Apple TV was told to go to sleep.",
+        "play": "Play was sent to the TV.", "pause": "Pause was sent to the TV.",
+        "next": "Next was sent to the TV.", "previous": "Previous was sent to the TV.",
+        "home": "The TV was sent to its home screen.", "back": "Back was sent to the TV."}
+ACTIONS = ("on", "off", "open", "play", "pause", "louder", "quieter", "next", "previous", "home", "back")
+QUICK = {"apple_tv"}   # done once it succeeds and he has said his line
+
+
+class NotDone(Exception):
+    """It didn't work; the message goes back to the model. Never with the key in it."""
+
+
+def _env(name: str) -> str:
+    return os.environ.get(name, "").strip()
+
+
+def wanted() -> bool:
+    return bool(_env("APPLE_TV_ID") and _env("APPLE_TV_KEY"))
+
+
+def pick(asked: str, names: list[str]) -> str | None:
+    """The app they mean: the same name, else the shortest one with all their words, else the nearest spelling."""
+    by = {music._words(n): n for n in reversed(names)}
+    want = music._words(asked)
+    tries = [want, re.sub(r"^(?:the|my) | (?:app|application|channel)$", "", want)]
+    tries += [t.removeprefix("apple ") for t in tries]       # (Apple's own are just "Music", "TV")
+    for t in tries:
+        if t and t in by:
+            return by[t]
+    said = set(tries[1].split())
+    if not said:
+        return None
+    holding = [k for k in by if said <= set(k.split())]
+    if holding:
+        return by[min(holding, key=len)]
+    squeezed = {k.replace(" ", ""): n for k, n in by.items()}     # "you tube"
+    near = difflib.get_close_matches(tries[1].replace(" ", ""), list(squeezed), n=1, cutoff=0.75)
+    return squeezed[near[0]] if near else None
+
+
+def _clean(name: object) -> str:
+    return re.sub(r"\s+", " ", re.sub(r"[\x00-\x1f\x7f]", " ", str(name))).strip()[:40]
+
+
+def _library():
+    try:
+        import pyatv
+        return pyatv
+    except ImportError:
+        raise NotDone("the Apple TV software (pyatv) isn't installed on the computer") from None
+
+
+async def _scan(seconds: int) -> list:
+    return await _library().scan(asyncio.get_running_loop(), timeout=seconds)
+
+
+def _remote(device):
+    """The part of a found device that the iPhone's remote talks to, or None."""
+    from pyatv.const import Protocol
+    return device.get_service(Protocol.Companion)
+
+
+class AppleTV:
+    def __init__(self, scan=None) -> None:
+        self.scan = scan or _scan        # Tests swap it.
+        self.lock = threading.Lock()     # one request at a time
+        self.apps: dict[str, str] = {}   # name -> bundle id
+        self._at: tuple | None = None    # (address, port) where it was last: the port changes when it restarts
+
+    def start(self) -> None:
+        """Find it and read its apps in the background, so he knows them and the first request is quick."""
+        if wanted():
+            threading.Thread(target=self._warm_up, daemon=True, name="appletv").start()
+
+    def _warm_up(self) -> None:
+        try:
+            print(f"Apple TV: found, {len(self.read_apps())} app(s)")
+        except Exception as e:      # whatever it is, he works without the TV and looks again when asked
+            print(f"(Apple TV: {e})")
+
+    # ── what the model calls (on a worker thread) ──
+
+    def ability(self, args: dict) -> str:
+        action = str(args.get("action") or "")
+        if action not in ACTIONS:
+            raise NotDone(f"action must be one of {', '.join(ACTIONS)}")
+        app = _clean(args.get("app") or "")
+        if action == "open" and not app:
+            raise NotDone("say which app to open")
+        try:
+            steps = max(1, min(MAX_STEPS, round(float(args.get("steps") or STEPS))))
+        except (TypeError, ValueError, OverflowError):
+            steps = STEPS
+        return self._ask(lambda tv: self._do(tv, action, app, steps))
+
+    def read_apps(self) -> list[str]:
+        self._ask(self._read_apps)
+        return list(self.apps)
+
+    # ── helpers ──
+
+    async def _do(self, tv, action: str, app: str, steps: int) -> str:
+        from pyatv.const import PowerState
+        asleep = tv.power.power_state == PowerState.Off       # (some versions don't say: then it's Unknown)
+        if action == "on":
+            await tv.power.turn_on()
+        elif action == "off":
+            await tv.power.turn_off()
+        elif action == "open":
+            return await self._open(tv, app, asleep)
+        elif asleep:
+            raise NotDone("the Apple TV is asleep, so there was nothing to do that to. Say that, and offer to wake it")
+        elif action in ("louder", "quieter"):
+            press = tv.remote_control.volume_up if action == "louder" else tv.remote_control.volume_down
+            for i in range(steps):
+                if i:
+                    await asyncio.sleep(PRESS_S)
+                # (the newer volume calls wait for the new level, which a TV set never tells)
+                with warnings.catch_warnings(record=True):      # (which it complains about, in the log, each time)
+                    await press()
+            return f"The TV was told to go {steps} step{'s' * (steps > 1)} {action}."
+        else:
+            await getattr(tv.remote_control, "menu" if action == "back" else action)()
+        return SAID[action]
+
+    async def _open(self, tv, app: str, asleep: bool) -> str:
+        name = pick(app, list(self.apps))
+        if name is None:         # not read yet, or they just installed it
+            await self._read_apps(tv)
+            name = pick(app, list(self.apps))
+        if name is None:
+            have = ", ".join(list(self.apps)[:12])
+            raise NotDone(f"there is no app like \"{app}\" on the Apple TV. " + (f"It has: {have}. " if have else "")
+                          + "Say that, short")
+        await tv.power.turn_on()      # (harmless when it's awake)
+        if asleep:
+            await asyncio.sleep(WAKE_S)
+        await tv.apps.launch_app(self.apps[name])
+        return f"The TV was told to open {name}. What plays in it, they pick themselves."
+
+    async def _read_apps(self, tv) -> None:
+        found = {}
+        for a in await tv.apps.app_list():
+            if (name := _clean(a.name)) and len(found) < MAX_NAMES:
+                found.setdefault(name, a.identifier)
+        self.apps = found
+
+    def _ask(self, do):
+        """Connect, do it, hang up. A connection kept open goes dead unnoticed while the Apple TV sleeps."""
+        if not wanted():
+            raise NotDone("no Apple TV is set up")
+        _library()
+        with self.lock:
+            try:
+                return asyncio.run(asyncio.wait_for(self._once(do), ENOUGH_S))
+            except TimeoutError:
+                self._at = None
+                raise NotDone("the Apple TV didn't answer in time, so you don't know if it worked. Say that") from None
+
+    async def _once(self, do):
+        tv = await self._connect()
+        try:
+            return await do(tv)
+        except NotDone:
+            raise
+        except Exception as e:       # (its own errors name the problem, not the key)
+            print(f"(Apple TV: {type(e).__name__}: {e})")
+            self._at = None
+            raise NotDone("the Apple TV wouldn't do that right now. Say that, short") from e
+        finally:
+            if left := tv.close():
+                await asyncio.wait(left, timeout=2)
+
+    async def _connect(self):
+        """Where it was last, else look for it. Only connecting is tried twice, so nothing is ever pressed twice."""
+        from pyatv import conf, connect, exceptions
+        from pyatv.const import Protocol
+        for known in ((True, False) if self._at else (False,)):
+            if not known:
+                self._at = await self._find()
+            address, port = self._at
+            config = conf.AppleTV(address, "Apple TV")
+            config.add_service(conf.ManualService(_env("APPLE_TV_ID"), Protocol.Companion, port, {},
+                                                  credentials=_env("APPLE_TV_KEY")))
+            try:
+                return await connect(config, asyncio.get_running_loop())
+            except exceptions.AuthenticationError:
+                raise NotDone("the Apple TV doesn't accept this computer any more. Say it has to be paired again: "
+                              "python -m brain.appletv setup") from None
+            except Exception as e:      # (pyatv has no error of its own that covers the others)
+                print(f"(Apple TV: connecting: {type(e).__name__})")
+        self._at = None
+        raise NotDone("the Apple TV didn't let you connect. Say that, short")
+
+    async def _find(self) -> tuple:
+        for device in await self.scan(SCAN_S):
+            if _env("APPLE_TV_ID") in device.all_identifiers and (service := _remote(device)) is not None:
+                return device.address, service.port
+        raise NotDone("the Apple TV isn't on the home WiFi right now, or this computer isn't. Say that")
+
+
+controller = AppleTV()
+ABILITIES = {"apple_tv": controller.ability}
+
+
+def tools(c: AppleTV | None = None) -> list[dict]:
+    """What the model sees; nothing until it's paired."""
+    if not wanted():
+        return []
+    names = list((c or controller).apps)
+    have = "It has these apps: " + "; ".join(names) + ". " if names else ""
+    return [{"type": "function", "function": {
+        "name": "apple_tv",
+        "description": "Your remote for their Apple TV: wake it or put it to sleep, open an app (Netflix, YouTube, "
+                       "Spotify...), play, pause, louder, quieter. Use it when someone asks you, right now, to do "
+                       "something with the TV or what is on it. You can do this yourself: it needs no computer and no "
+                       "switch. " + have + "You can open an app, but not pick a film, a video or a song in it: say so "
+                       "if they ask for one, and offer to open the app. Music with no word about the TV is for the "
+                       "speaker, not for this, and so is \"louder\" or \"pause\" when it's the music they mean. Your "
+                       "own voice is not this either. A command is sent, never sure to have worked, so don't say it "
+                       "did. Say one short line as you call it.",
+        "parameters": {"type": "object", "properties": {
+            "action": {"type": "string", "enum": list(ACTIONS)},
+            "app": {"type": "string", "description": "with open: the app's name"},
+            "steps": {"type": "number", "description": f"with louder or quieter: 1 (a touch) to {MAX_STEPS} (a lot); "
+                                                       f"leave out for {STEPS}"}}, "required": ["action"]}}}]
+
+
+# ── Setting it up (python -m brain.appletv) ──────────────────────────────────
+
+async def _pair(device, ask) -> str:
+    """The key for this computer. The Apple TV shows a code; `ask` gets it from whoever sees the screen."""
+    from pyatv import pair
+    from pyatv.const import Protocol
+    pairing = await pair(device, Protocol.Companion, asyncio.get_running_loop(), name="Desk robot")
+    try:
+        await pairing.begin()
+        code = (await asyncio.to_thread(ask, "The code on the TV: ")).strip()
+        if not re.fullmatch(r"\d{4}", code):
+            raise NotDone("That isn't a code of four digits. Nothing saved; start again.")
+        pairing.pin(int(code))
+        await pairing.finish()
+        if not pairing.has_paired or not pairing.service.credentials:
+            raise NotDone("The Apple TV didn't accept that. Nothing saved; start again.")
+        return pairing.service.credentials
+    except NotDone:
+        raise
+    except Exception as e:
+        raise NotDone(f"Pairing didn't work ({type(e).__name__}). Nothing saved. Is the code right, and does the "
+                      "Apple TV allow it (Settings > AirPlay and HomeKit > Allow Access)?") from None
+    finally:
+        await pairing.close()
+
+
+async def _setup(scan, ask) -> dict[str, str]:
+    from pyatv.const import DeviceModel, PairingRequirement
+    print("Looking for the Apple TV. It has to be awake, on the same WiFi.")
+    other = (DeviceModel.HomePod, DeviceModel.HomePodMini, DeviceModel.HomePodGen2)
+    found = [d for d in await scan(SETUP_SCAN_S) if (s := _remote(d)) is not None and d.device_info.model not in other
+             and s.pairing != PairingRequirement.Unsupported]
+    if not found:
+        raise NotDone("No Apple TV found. Is it awake and on the same WiFi, and may Terminal use the local network "
+                      "(System Settings > Privacy & Security > Local Network)?")
+    device = found[0]
+    if len(found) > 1:
+        for i, d in enumerate(found, 1):
+            print(f"  {i}. {_clean(d.name)}")
+        answer = (await asyncio.to_thread(ask, "Which one? Its number: ")).strip()
+        if not answer.isdecimal() or not 1 <= int(answer) <= len(found):
+            raise NotDone("That isn't one of them. Nothing saved; start again.")
+        device = found[int(answer) - 1]
+    if _remote(device).pairing == PairingRequirement.Disabled:
+        raise NotDone("The Apple TV doesn't allow it yet. On the TV: Settings > AirPlay and HomeKit > Allow Access > "
+                      "Anyone on the Same Network. Then start again.")
+    if not device.identifier:
+        raise NotDone("The Apple TV didn't say which one it is. Try again in a minute.")
+    print(f"Found {_clean(device.name)}. Look at the TV: it shows a code.")
+    return {"APPLE_TV_ID": device.identifier, "APPLE_TV_KEY": await _pair(device, ask)}
+
+
+def setup(scan=_scan, ask=input, file=home.ENV_FILE) -> bool:
+    _library()
+    given = asyncio.run(_setup(scan, ask))
+    home.save_env(given, file)
+    os.environ.update(given)
+    print("Paired, and saved in server/.env. Rocky uses it after a restart.")
+    return check()
+
+
+def check() -> bool:
+    """Print what he can see. Changes nothing on the TV."""
+    if not wanted():
+        print("No Apple TV is paired yet: python -m brain.appletv setup")
+        return False
+    names = controller.read_apps()
+    print(f"The Apple TV answers. Apps: {', '.join(names) or 'none listed'}")
+    return bool(names)
+
+
+def _main(args: list[str]) -> bool:
+    from . import config  # noqa: F401  (reads server/.env)
+    try:
+        if not args:
+            return check()
+        if args[0] == "setup":
+            return setup()
+        if args[0] not in ACTIONS:
+            print(__doc__)
+            return False
+        print(controller.ability({"action": args[0], "app": " ".join(args[1:]), "steps": (args[1:] or [None])[0]}))
+        return True
+    except NotDone as e:
+        print(e)
+        return False
+
+
+if __name__ == "__main__":
+    sys.exit(0 if _main(sys.argv[1:]) else 1)

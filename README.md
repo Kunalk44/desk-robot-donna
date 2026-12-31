@@ -554,6 +554,28 @@ He does this only for people who live here: by voice, or with their face in
 view when they say his name. Heating commands go out over infrared, so he
 knows they were sent, not that the unit heard.
 
+### Your Apple TV
+
+"Turn on the TV", "open YouTube on the TV", "pause the TV", "TV a bit louder":
+he is a remote for the Apple TV, over your home WiFi, with the
+[pyatv](https://pyatv.dev) library. Pair once, while you can see the TV. In
+`server/`:
+
+    .venv/bin/pip install -r requirements.txt
+    .venv/bin/python -m brain.appletv setup
+
+The TV shows a code of four digits; type it, then restart the server. If no
+code comes, look on the Apple TV under Settings > AirPlay and HomeKit > Allow
+Access. The key it saves in `server/.env` lets this computer use your Apple TV,
+so keep it private; take the access back on the Apple TV under Settings >
+Remotes and Devices.
+
+He can open an app, but not pick a film or a song in it. Most commands go one
+way: he knows they were sent, not what came of them. Whether the TV set itself
+goes on, off and louder along with the Apple TV depends on the set. "Play some
+music" stays with the Sonos unless you say TV. `python -m brain.appletv` checks
+the connection without changing anything.
+
 ### Let him use your computer
 
 Off until you switch it on in Settings > Computer ("Let Rocky use my
@@ -1196,6 +1218,8 @@ Nothing is unlocked by voice; who may install an update still goes by face.
   With a Spotify key, "play ..." sends the search words to Spotify.
   With "make it cozy" set up, commands for your lights and heating go to
   Govee and SwitchBot, only when someone asks.
+  With an Apple TV paired, the names of its apps go to the language model
+  with each question.
   With a Sonos set up, the names of your Sonos Favorites go to the language
   model with each question, so he can pick one.
   **During a focus session or a "tell me when" watch**, a camera picture

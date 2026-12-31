@@ -47,7 +47,7 @@ import time
 import numpy as np
 import websockets
 
-from . import arrival, bodies, catchphrases, computer, config, days, decisions, drawing, faces, home, interrupt, mouth, music, \
+from . import appletv, arrival, bodies, catchphrases, computer, config, days, decisions, drawing, faces, home, interrupt, mouth, music, \
     neck, people, personality, pictionary, settings, updates, weather
 from . import focus as focus_mode
 from . import memory
@@ -1220,6 +1220,7 @@ ABILITIES = {
     # the computer abilities (computer.py) are plain functions: no event loop, nothing sent to the robot
     **{name: (lambda fn: lambda args: (fn(args), None))(fn) for name, fn in computer.ACTIONS.items()},
     **{name: (lambda fn: lambda args: (fn(args), None))(fn) for name, fn in music.ABILITIES.items()},
+    **{name: (lambda fn: lambda args: (fn(args), None))(fn) for name, fn in appletv.ABILITIES.items()},
     "home": lambda args: (lambda told, line: (told, None, False, line))(*home.controller.ability(args)),
 }
 
@@ -3633,8 +3634,8 @@ async def main() -> None:
         memory.store.seed(people.roster(), first_meetings())   # you, the household and family; who he has met
         print(f"long memory ({memory.MODE}): {len(memory.store.notes)} notes, {len(memory.store.summaries)} summaries")
     brain = RobotBrain(
-        ABILITIES, quick=computer.QUICK | music.QUICK,
-        extra_tools=lambda: [weather.tool(), days.TOOL] + music.tools() + home.tools() + music.beside(computer.tools(computer.controller)) + (
+        ABILITIES, quick=computer.QUICK | music.QUICK | appletv.QUICK,
+        extra_tools=lambda: [weather.tool(), days.TOOL] + music.tools() + appletv.tools() + home.tools() + music.beside(computer.tools(computer.controller)) + (
             [focus_mode.TOOL, watch_mode.TOOL] if decisions.available() else []) + (
             [people.TOOL] if people.recognizer.enabled else []) + (   # both need the Decisions API
             [memory.TOOL] if memory.ENABLED else []),
@@ -3692,6 +3693,7 @@ async def main() -> None:
     people.recognizer.start()
     voices.recognizer.start()
     music.controller.start()
+    appletv.controller.start()
     arrival.start()
     focus.frame = eyes.latest
     focus.busy = focus_busy
