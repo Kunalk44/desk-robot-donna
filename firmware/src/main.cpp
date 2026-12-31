@@ -157,6 +157,7 @@ void printHelp() {
   Serial.println(F("  center       head to center on both axes"));
   Serial.println(F("  assembly on|off  hold both servos at centre for fitting gears/horns (or BOOT within 5 s of power-up)"));
   Serial.println(F("  motion pan|tilt <speed> <accel>  tune head motion live (deg/s, deg/s^2; the brain sends it too)"));
+  Serial.println(F("  tiltgap <ms>  tilt signal off this long before he comes down from looking up (0 = off)"));
   Serial.println(F("  raw pan|tilt <deg>  calibration move to any head angle the servo can reach, ignoring the limits (watch it!)"));
   Serial.println(F("  blink        blink now"));
   Serial.println(F("  draw test|off  a test picture in place of the face for 5 s (as the brain's drawings), or the face back"));
@@ -402,6 +403,10 @@ static void runCommand(String line) {
     }
     Serial.printf("motion pan %.0f deg/s %.0f deg/s^2 | tilt %.0f deg/s %.0f deg/s^2\n",
                   panNeck.maxSpeed(), panNeck.accel(), tiltNeck.maxSpeed(), tiltNeck.accel());
+  } else if (cmd == "tiltgap") {
+    // tiltgap <ms>: pulses off this long before a tilt down from high up (config.h, TILT_RESTART; until reboot)
+    if (arg.length()) tiltNeck.setRestart(TILT_RESTART_FROM_DEG, constrain(arg.toInt(), 0L, static_cast<long>(TILT_RESTART_GAP_MAX_MS)));
+    Serial.printf("tilt gap: %u ms\n", static_cast<unsigned>(tiltNeck.restartGap()));
   } else if (cmd == "servo") {
     // PWM check: each servo's timer, and where in the period a start/stop would happen (must be 150-850)
     for (ServoNeck* n : {&panNeck, &tiltNeck}) {
@@ -677,6 +682,7 @@ void setup() {
                  TILT_RELAX_MS, TILT_TRIM_DEG, /*glanceRange=*/10.0f,
                  TILT_INVERT);
   tiltNeck.setRelaxRange(TILT_RELAX_MIN_DEG, TILT_RELAX_MAX_DEG);
+  tiltNeck.setRestart(TILT_RESTART_FROM_DEG, TILT_RESTART_GAP_MS);
   tiltNeck.setRefresh(TILT_REFRESH_MS, TILT_REFRESH_BURST_MS);
   panNeck.hold();
   delay(300);

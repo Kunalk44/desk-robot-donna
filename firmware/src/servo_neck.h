@@ -55,6 +55,10 @@ class ServoNeck {
   // While relaxed, drive the servo for burstMs every periodMs, so a head that
   // got knocked or slipped goes back where it belongs. 0 = never.
   void setRefresh(uint32_t periodMs, uint32_t burstMs) { refreshMs_ = periodMs; refreshBurstMs_ = burstMs; }
+  // A move down that starts at `fromDeg` or higher, at rest: stop the pulses for gapMs first (0 = off). Unpowered, the
+  // head may sag or tip back meanwhile; the servo then takes it from the angle it was told last.
+  void setRestart(float fromDeg, uint32_t gapMs) { restartFrom_ = fromDeg; restartGapMs_ = gapMs; }
+  uint32_t restartGap() const { return restartGapMs_; }
   bool powered() const { return attached_; }
   // Console `servo`: where in its 20 ms period this servo's PWM is right after waiting for the gap between pulses,
   // in thousandths (the pulse itself is the first 25-120). -1 if it isn't on MCPWM.
@@ -69,6 +73,7 @@ class ServoNeck {
   void attachIfNeeded();   // start the pulses (at the current angle), if they're off
   void relax(bool now = false);   // stop them: the pin held low, the servo goes quiet
   void waitForGap(bool afterPeriodStart);
+  bool inRestart();        // the pulses are off for setRestart()'s gap: leave them off
 
   Servo servo_;
   uint8_t pin_ = 0;
@@ -80,6 +85,9 @@ class ServoNeck {
   float relaxLo_ = -1000, relaxHi_ = 1000;   // relax anywhere unless set
   uint32_t refreshMs_ = 0, refreshBurstMs_ = 0;
   uint32_t relaxedSinceMs_ = 0;
+  float restartFrom_ = 1000;
+  uint32_t restartGapMs_ = 0;
+  bool restarting_ = false;
   float trimDeg_ = 0;
   float glanceRange_ = 25;
   bool invert_ = false;
