@@ -236,6 +236,16 @@ class SleepSticksTests(unittest.TestCase):
                 self.assertEqual(left > config.AWAKE_SECONDS - 2, stays, (name, how, in_talk))
                 self.assertLess(self.run_answer(main.fall_asleep, keep_up=False, spoken_at=at), 0)
 
+    def test_a_search_the_model_asked_for_comes_after_the_answer(self):
+        with mock.patch.object(main, "_search_next", None), mock.patch.object(main, "start_search") as start:
+            self.run_answer()
+            start.assert_not_called()
+
+            async def meanwhile():
+                main.search_after(follow=True)
+            self.run_answer(meanwhile)
+            start.assert_called_once_with(True)
+
     def test_put_to_sleep_during_an_answer(self):
         self.assertGreater(self.run_answer(), config.AWAKE_SECONDS - 2)
         self.assertLess(self.run_answer(main.fall_asleep), 0)
