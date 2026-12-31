@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import sys
 import threading
+import time
 from collections import deque
 
 import numpy as np
@@ -33,6 +34,9 @@ SEARCH = 4096            # how late his voice may reach the microphone after it 
 NEAR = 600               # his voice reaches the microphone as late as the last time, give or take this many samples
 TRUST_DB = 5.0           # less of his voice than this taken away: something is out of line, so believe nothing
 TAIL_DB, TAIL_S = 18.0, 0.5     # the room's share of his voice, once he is quiet: this much softer, and 60 dB down after TAIL_S
+JUMPS = 2                # messages in a row (0.18 s) that say the same new place, before he believes it
+WORDS_S = 4.0            # of what they said over him, at most this much goes to the ears
+ROOM_S = 180.0           # how long what his pauses sounded like counts
 SEEN_MS = 96             # a quiet moment shorter than this isn't worth a line in the log
 LEARN_S = 0.8            # nothing counts before he has talked this long: the echo is still being learned
 
@@ -48,6 +52,7 @@ class Echo:
         self.last = np.zeros(BLOCK, dtype=np.float32)
         self.delay: int | None = None    # how late his voice reached the microphone when that worked well ...
         self.good = self.w.copy()        # ... and the filter then
+        self.room: tuple[float, float] | None = None     # when his last pauses were, and how loud the room was in them
         self.gain = 4.0 / config.MIC_GAIN    # how loud his voice is at the microphone, against the sound sent to him
 
     def works(self, delay: int) -> None:
@@ -106,28 +111,30 @@ class Pauses:
     take his voice away yet. It only has to know when he is quiet: from what he was sent, how late that reaches the
     microphone, and how a room fades."""
 
-    def __init__(self, echo: Echo, vad, floor: float) -> None:
-        self.echo, self.vad, self.floor = echo, vad, floor
+    def __init__(self, echo: Echo, vad, floor: float, least: float = 0.0) -> None:
+        """floor: how loud talk has to be; least: ... however quiet the room turns out to be."""
+        self.echo, self.vad, self.floor, self.least = echo, vad, floor, least
         self.next: int | None = None      # where in his voice the next microphone sample belongs, as the robot counts it
         self.rest = np.zeros(0, dtype=np.float32)
         self.gains: deque[float] = deque(maxlen=int(3 * RATE / BLOCK))
         self.kept: list[np.ndarray] = []  # this pause, as heard
         self.run = self.longest = 0       # blocks of someone talking: now, and at most
         self.loudest = self.speech = self.needed = 0.0
+        self.levels: list[float] = []     # how loud it was in his pauses, block by block
+        self.shift = 0                    # how much further on the sound may be: the robot's last count says so
         self.before: tuple[int, int] = (-1 << 40, 0)    # the last pause: when it ended, and its longest run
+        self.talk_from: int | None = None
         self.talk_at: int | None = None   # when someone last seemed to talk in one
-        self.gaps = 0
         self.log: list[dict] = []
 
-    def hear(self, at: int, mic: np.ndarray, voice: np.ndarray, trusted: bool) -> bool:
-        """`at`: where in `voice` (what he was sent) `mic` was captured. True: someone is talking to him."""
+    def hear(self, at: int, mic: np.ndarray, voice: np.ndarray, trusted: bool, shift: int = 0) -> bool:
+        """`at`: where in `voice` (what he was sent) `mic` was captured, or `shift` samples from there: not known yet.
+        True: someone is talking to him."""
         if self.next is None or abs(at - self.next) > 1000:
-            if self.next is not None:
-                self.gaps += 1
-                self._over(trusted, "sound was lost")
             self.next, self.rest = at, self.rest[:0]
         elif abs(at - self.next) > 350:
             self.next = at
+        self.shift = shift
         self.rest = np.concatenate([self.rest, mic])
         self.next += len(mic)
         fired = False
@@ -155,7 +162,9 @@ class Pauses:
 
     def _block(self, at: int, mic: np.ndarray, voice: np.ndarray, trusted: bool) -> bool:
         his, level = self._his(at, voice), rms(mic)
-        if his > 0.05 and self.echo.delay is not None:
+        if self.shift:
+            his = max(his, self._his(at + self.shift, voice))
+        elif his > 0.05 and self.echo.delay is not None:
             self.gains.append(level / his)
             if len(self.gains) >= 10:
                 self.echo.gain = max(0.15, float(np.quantile(self.gains, 0.9)))
@@ -165,8 +174,9 @@ class Pauses:
             return False
         if not self.kept:
             self.vad.reset()
-        self.kept.append(mic)
         speech = self.vad(np.clip(mic * config.MIC_GAIN, -1, 1))
+        self.kept.append(mic)
+        self.levels.append(level)
         self.loudest, self.speech, self.needed = max(self.loudest, level), max(self.speech, speech), needed
         if level > needed and speech > config.VAD_THRESHOLD:
             self.run += 1
@@ -174,6 +184,8 @@ class Pauses:
             self.run = max(0, self.run - 1)
         self.longest = max(self.longest, self.run)
         if self.run >= 2:
+            if self.talk_from is None or at - self.talk_at > 2 * config.INTERRUPT_AGAIN_S * RATE:
+                self.talk_from = at
             self.talk_at = at
         enough = config.INTERRUPT_PAUSE_TALK_S * RATE
         ended, talked = self.before
@@ -190,11 +202,15 @@ class Pauses:
             if not why:
                 why = ("nothing loud enough" if self.loudest <= self.needed else
                        "not speech" if self.speech <= config.VAD_THRESHOLD else "too short")
-            self.log.append({"at_s": round(self.next / RATE, 1), "ms": len(self.kept) * BLOCK * 1000 // RATE,
+            self.log.append({"at_s": round((self.next - SEARCH - BLOCK) / RATE, 1), "ms": len(self.kept) * BLOCK * 1000 // RATE,
                              "loudest": round(self.loudest * config.MIC_GAIN, 4),
                              "needed": round(self.needed * config.MIC_GAIN, 4), "speech": round(self.speech, 2),
                              "talk_ms": self.longest * BLOCK * 1000 // RATE, "lined_up": bool(trusted), "why": why})
             self.before = (self.next, self.longest)
+            if len(self.levels) >= 10:       # what his pauses really sound like: the room, a TV too, but not his own tail
+                room = float(np.quantile(self.levels, 0.75))
+                self.echo.room = (time.time(), room)
+                self.floor = min(self.floor, max(config.INTERRUPT_OVER_ROOM * room, self.least))
         if why != "counted":
             self.kept = []
         self.run = self.longest = 0
@@ -210,11 +226,18 @@ class Listener:
         known). Both as the ears measure it: with the microphone's normal gain (config.MIC_GAIN)."""
         self.echo, self.vad = echo, vad
         echo.fresh()
+        # The room before he was asked may have had the end of his own voice in it, or theirs. His last pauses know better.
+        if echo.room is not None and time.time() - echo.room[0] < ROOM_S:
+            background = min(background, echo.room[1] * config.MIC_GAIN)
         self.room = background / config.MIC_GAIN
         self.floor = max(config.INTERRUPT_OVER_ROOM * background, 0.4 * caller, config.INTERRUPT_MIN) / config.MIC_GAIN
         self.pauses = Pauses(echo, pause_vad or vad,
                              max(config.INTERRUPT_OVER_ROOM * background, 0.35 * caller, config.INTERRUPT_PAUSE_MIN)
-                             / config.MIC_GAIN)
+                             / config.MIC_GAIN, max(0.35 * caller, config.INTERRUPT_PAUSE_MIN) / config.MIC_GAIN)
+        self.jumps: list[tuple[float, int, bool]] = []   # when the robot's count jumped, by how much, and if it stayed so
+        self.over_from: int | None = None                # block at which someone began to talk over him ...
+        self.over_at = 0                                 # ... and last did
+        self.stopped_at: float | None = None
         self.in_pause = False             # they were heard in a pause
         self.trusted = False
         self.voice = np.zeros(SEARCH + BLOCK, dtype=np.float32)       # his voice; it starts SEARCH + BLOCK in
@@ -229,7 +252,9 @@ class Listener:
         self.off: deque[int] = deque(maxlen=5)       # how far the last few messages were from where they should be
         self.taken: deque[tuple[float, float]] = deque(maxlen=int(1.2 * RATE / BLOCK))   # lately, while he's heard: mic, left
         self.fired = False
-        self.kept: deque[np.ndarray] = deque(maxlen=int(0.9 * RATE / BLOCK))   # what's left, lately: how their words began
+        self.amiss = 0                    # blocks lately in which taking his voice away didn't help
+        self.unsure = False               # the robot's count is off just now
+        self.kept: deque[tuple[np.ndarray, bool]] = deque(maxlen=int(WORDS_S * RATE / BLOCK))   # what's left, and if that's them
         self.seen: list[tuple[float, float, float, float]] = []   # per block: microphone, his voice, left, speech
         self.lock = threading.Lock()
 
@@ -246,23 +271,42 @@ class Listener:
             if self.start is None:
                 self.start = self.stamp = stamp
             self.off.append(stamp - self.stamp)
-            # His voice ran dry, or sound was lost on the way: line up again. (The positions jump about by a few
-            # hundred samples; a smaller gap shows when they stay off.)
-            if abs(stamp - self.stamp) > 1000 or (len(self.off) == 5 and abs(sorted(self.off)[2]) > 350):
-                self.mic = self.mic[:self.at]        # (what waited there belongs to before the gap)
-                self.start, self.stamp = stamp - self.at, stamp
-                self._line_up()
+            # The positions jump about by a few hundred samples, and when the robot is busy one or two messages can be
+            # far off with no sound missing. When his voice ran dry or sound was lost, they stay off: then move there.
+            lately = list(self.off)[-JUMPS:]
+            shift = 0
+            if abs(lately[-1]) > 1000:
+                shift = lately[-1]
+                if len(lately) == JUMPS and max(lately) - min(lately) < 700:
+                    self._move(int(np.median(lately)))
+                    shift = 0
+                elif len(lately) < 2 or abs(lately[-2]) <= 1000:
+                    self.jumps.append((round(self.stamp / RATE, 1), shift, False))
+            elif len(self.off) == 5 and abs(sorted(self.off)[2]) > 350:
+                self._move(sorted(self.off)[2])
+            last = list(self.off)[-2:]      # (a smaller step: out of line as well, and his leftovers sound like a person)
+            self.unsure = shift != 0 or (len(last) == 2 and (min(last) > 250 or max(last) < -250))
+            stamp = self.stamp
             self.stamp += len(got)
             self.mic = np.concatenate([self.mic, got])
             offset = SEARCH + BLOCK
-            if not self.fired and self.pauses.hear(stamp + offset, got, self.voice, self.trusted):
+            if not self.fired and self.pauses.hear(stamp + offset, got, self.voice, self.trusted, shift):
                 self.fired = self.in_pause = True
+                self.stopped_at = stamp / RATE
                 return True
             return self._work()
 
+    def _move(self, by: int) -> None:
+        """The sound belongs `by` samples further on than thought."""
+        if abs(by) > 1000 and self.jumps:
+            self.jumps[-1] = (*self.jumps[-1][:2], True)
+        self.start += by
+        self.stamp += by
+        self._line_up()
+
     def _line_up(self) -> None:
         self.delay = None
-        self.run = 0
+        self.run = self.amiss = 0
         self.trusted = False
         self.wait = int(LEARN_S * RATE / BLOCK)
         self.off.clear()
@@ -309,32 +353,57 @@ class Listener:
         return fired
 
     def _block(self, mic: np.ndarray, voice: np.ndarray) -> bool:
-        left, echo = self.echo.block(mic, voice, learn=self.run < 3)   # (someone talking over him isn't echo to learn)
-        self.kept.append(left)
+        left, echo = self.echo.block(mic, voice, learn=self.run < 3 and not self.unsure)   # (someone talking over him isn't echo to learn)
         speech = self.vad(np.clip(left * config.MIC_GAIN, -1, 1))
         l, e = rms(left), rms(echo)
         self.seen.append((rms(mic), e, l, speech))
         usual = float(np.median(self.ratios)) if len(self.ratios) >= 10 else 1.0
         expected = usual * e
-        over = l > config.INTERRUPT_OVER_SELF * expected and l > self.floor and speech > config.VAD_THRESHOLD
+        # Taking his voice away left as much as there was: that's not a person, it's his voice out of line.
+        m2, e2, l2 = (np.square(self.seen[-6:]).sum(axis=0))[:3]
+        amiss = e2 > 0.25 * m2 and l2 > 0.4 * m2 and m2 > (0.02 / config.MIC_GAIN) ** 2
+        self.amiss = self.amiss + 1 if amiss else max(0, self.amiss - 1)
+        over = not self.amiss and l > config.INTERRUPT_OVER_SELF * expected and l > self.floor and speech > config.VAD_THRESHOLD
         self.run = self.run + 1 if over else max(0, self.run - 1)
+        self.kept.append((left, over))
+        if self.run >= 2:
+            if self.over_from is None or len(self.seen) - self.over_at > RATE / BLOCK:
+                self.over_from = len(self.seen) - 2
+            self.over_at = len(self.seen)
         if not over and e > 1e-4:
             self.ratios.append(max(l * l - self.room ** 2, 0.0) ** 0.5 / e)    # (a TV's share isn't his)
         if rms(voice) > 0.02:
             self.taken.append((rms(mic), l))
         trusted = self.trusted = self._trusted()
+        if trusted and self.amiss * BLOCK > 0.25 * RATE:
+            self.echo.back()
+            self._line_up()
+            return False
         self.wait -= 1
-        if self.wait > 0:
+        if self.wait > 0 or self.unsure:
             self.run = 0
         if self.fired or not trusted or self.run * BLOCK < config.INTERRUPT_S * RATE:
             return False
         self.fired = True
+        self.stopped_at = (self.start + self.at) / RATE
         return True
 
     def words(self) -> np.ndarray:
         """What was said over him, his voice taken out, at the ears' usual level."""
-        kept = self.pauses.kept if self.in_pause else list(self.kept)    # (before that pause it's mostly his own voice)
+        if self.in_pause:
+            kept = self.pauses.kept      # (before that pause it's mostly his own voice)
+        else:
+            # From where they began, and a little before. Where it's mostly his leftovers, softly: or he hears himself.
+            got = list(self.kept)[-(len(self.seen) - (self.over_from or 0) + 8):]
+            kept = [left if any(them for _, them in got[max(0, i - 2):i + 3]) else 0.15 * left for i, (left, _) in enumerate(got)]
         return np.concatenate(kept) * config.MIC_GAIN if kept else np.zeros(0, dtype=np.float32)
+
+    def _talk_from(self) -> float | None:
+        """When someone first seemed to talk over him, in seconds of his answer."""
+        got = [x for x in ((self.pauses.talk_from - SEARCH - BLOCK) / RATE if self.pauses.talk_from is not None else None,
+                           ((self.start or 0) + self.over_from * BLOCK) / RATE if self.over_from is not None else None)
+               if x is not None]
+        return round(min(got), 1) if got else None
 
     def report(self) -> dict:
         """How well it went, in numbers only."""
@@ -349,7 +418,9 @@ class Listener:
                 "left_level": round(float(np.median(loud[:, 2])) * config.MIC_GAIN, 4),
                 "left_loudest": round(float(np.quantile(loud[:, 2], 0.95)) * config.MIC_GAIN, 4),
                 "removed_db": db(loud[:, 0], loud[:, 2]), "needed_level": round(self.floor * config.MIC_GAIN, 4),
-                "stopped": self.fired, "gaps": self.pauses.gaps, "pauses": self.pauses.log[-24:]}
+                "stopped": self.fired, "by": ("pause" if self.in_pause else "voice") if self.fired else None,
+                "stopped_at_s": self.stopped_at and round(self.stopped_at, 1), "talk_from_s": self._talk_from(),
+                "jumps": self.jumps[-24:], "pauses": self.pauses.log[-24:]}
 
 
 def main() -> None:
