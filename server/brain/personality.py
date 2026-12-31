@@ -208,6 +208,7 @@ STORY_CUT_LINE = "The rest, I tell another time."
 # recognizes it's track_on. {human}: whoever the owner is.
 FIND_LINES = {
     "someone": "I see a face. Not sure who. I look at you now.",
+    "far": "I see someone. Too far away to know who. I look at you now.",
     "you": "I see you! I look at you now.",
     "none": "I look all around. I not find you. Come in front of me, question?",
     "neck": "I want to look for you. My neck not turn now. Sorry.",
@@ -221,6 +222,7 @@ FIND_NAMED_LINES = {
     "found": "Found {name}! I see you, {name}!",
     "none": "I look around. I not find {name}.",
     "unsure": "I not find {name}. I see a face, but not sure who.",
+    "far": "I not find {name}. I see someone, but too far away to know who.",
     "neck": "I want to look for {name}. My neck not turn now. Sorry.",
     "busy": "I not can look for {name} right now.",
     "blind": "My camera show me nothing. I not can look for {name}.",

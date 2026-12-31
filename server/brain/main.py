@@ -60,7 +60,9 @@ from .turn import SileroVAD
 from .thinking import Interrupted, RobotBrain, from_us
 from .ears import Ears, almost_his_name, crowd_gate, like_his_name, normalize, strip_wake_word
 from .eyes import Eyes, rotate_jpeg
+from . import places
 from .finder import Finder
+from .places import Places
 from .first_hello import FirstHello
 from .loudness import loudness
 from .opener import LISTEN_S, OPEN_HOT_C, PEEK_FPS, Opener, at_night, name_at
@@ -291,6 +293,8 @@ async def handle_robot(websocket: websockets.ServerConnection) -> None:
         # A link lost mid-reply loses the end of it too: the robot would wait for more of its voice for good, and it
         # sends no mic sound while it talks, so he'd be deaf. Harmless when it isn't talking.
         await send_to_robot({"type": "speak_end"})
+    if finder is not None:
+        finder.memory.recheck()      # (unplugged and carried somewhere else?)
     pick_mic_source()
     await update_robot_mic()
     await send_camera_rate()
@@ -446,8 +450,8 @@ async def look(args: dict) -> tuple:
     tilt = tracker.tilt if tracker else 0.0
     move_pan = move_tilt = False
     d = args.get("direction")
-    if d == "person":
-        return search_after(False, str(args.get("name") or "").strip()[:40])
+    if d in ("person", "other_side"):
+        return search_after(False, str(args.get("name") or "").strip()[:40], other=d == "other_side")
     try:
         amount = abs(float(args["degrees"])) if args.get("degrees") is not None else None
     except (TypeError, ValueError):
@@ -730,10 +734,10 @@ def cannot_find(name: str) -> str:
     return "" if name in gallery.names else "unknown"
 
 
-async def find_them(follow: bool = False, who: str | None = None) -> tuple[str, str]:
+async def find_them(follow: bool = False, who: str | None = None, other: bool = False) -> tuple[str, str]:
     """"Look at me", "find me": search for whoever says it and face them, also with FACE_TALKER off and wherever he was
     told to look before. follow: then keep following ("follow me"). How it ended: Finder.look_for_them().
-    who: "find Sam": that person."""
+    who: "find Sam": that person. other: not where he's looking now ("no, turn around")."""
     global awake_until
     if who and (why := cannot_find(who)):
         print(f"(asked to find {who}: {why})")
@@ -748,8 +752,8 @@ async def find_them(follow: bool = False, who: str | None = None) -> tuple[str, 
     await set_head_held(False)
     if tracker.enabled:
         await set_tracking(False, announce=False)
-    how, name = await finder.look_for_them(who)
-    if follow and how in ("found", "someone"):
+    how, name = await finder.look_for_them(who, other)
+    if follow and how in ("found", "someone", "far"):
         await set_tracking(True)
     print(f"(asked to {'find ' + who if who else 'look at them'}: {how}{' ' + name if name else ''})")
     return how, name
@@ -761,18 +765,20 @@ def find_line(how: str, name: str, who: str | None = None) -> tuple[str, str]:
         return personality.FIND_NAMED_LINES[how].replace("{name}", who), "happy" if how == "found" else "sad"
     if how == "found":
         return personality.LINES["track_on"].replace(config.HUMAN_NAME, name), "happy"
-    if how == "someone" and tracker is not None and tracker.guess:
+    if how in ("someone", "far") and tracker is not None and tracker.guess:
         how = "you"          # a face he can't place, but he knows the voice
-    return personality.FIND_LINES[how], "happy" if how in ("someone", "you") else "sad"
+    return personality.FIND_LINES[how], "happy" if how in ("someone", "far", "you") else "sad"
 
 
 _search: asyncio.Task | None = None      # he was asked to look for them, and is at it
 _search_next: bool | None = None         # ... or will be, once he has said this answer (True: and keep following)
 _search_who: str | None = None           # ... for this person, not for whoever is talking
+_search_other = False                    # ... on the other side first
 _search_refused = False                  # ... or not: he doesn't know that face, and the model has been told
 
 
-def start_search(follow: bool = False, later: bool = False, who: str | None = None) -> None:
+def start_search(follow: bool = False, later: bool = False, who: str | None = None,
+                 other: bool = False) -> None:
     """Look for whoever asked, beside everything else, so he hears them meanwhile, and say how it went. What they say to
     him in that time ends it (stop_search)."""
     global _search, _reply_until
@@ -783,7 +789,7 @@ def start_search(follow: bool = False, later: bool = False, who: str | None = No
         global _search
         try:
             try:
-                how, name = await find_them(follow, who)
+                how, name = await find_them(follow, who, other)
             except websockets.ConnectionClosed:
                 raise
             except Exception as e:               # (he was asked, so he says something)
@@ -819,10 +825,10 @@ def stop_search() -> bool:
     return True
 
 
-def search_after(follow: bool, name: str = "") -> tuple:
+def search_after(follow: bool, name: str = "", other: bool = False) -> tuple:
     """The model wants to look for them: once he has said his line. He's deaf while a reply is going on."""
-    global _search_next, _search_who, _search_refused
-    _search_who = None
+    global _search_next, _search_who, _search_other, _search_refused
+    _search_who, _search_other = None, other
     if name and normalize(name) not in ("me", "us", "you", "human", "person"):
         who = wanted_person(name)
         why = cannot_find(who) if who else "unknown"
@@ -959,6 +965,8 @@ async def _level_asleep(before, start: float) -> None:
 
 async def wake_up() -> None:
     """Eyes open (the face replaces the clock screen)."""
+    if finder is not None:
+        finder.memory.recheck()      # (someone may have picked him up meanwhile)
     await send_to_robot({"type": "asleep", "on": False})
 
 
@@ -2668,8 +2676,8 @@ async def converse(question: str, ended_at: float | None = None, heard_at: float
     keep_up: he listens for AWAKE_SECONDS after it (unless he was put to sleep meanwhile).
     spoken_at: when the turn that asked began, so he can tell whose voice it was.
     hello: to someone who just came into view; anything you say goes first (_question_first)."""
-    global awake_until, _hello_reply, _search_next, _search_who, _search_refused
-    _search_next, _search_who, _search_refused = None, None, False
+    global awake_until, _hello_reply, _search_next, _search_who, _search_other, _search_refused
+    _search_next, _search_who, _search_other, _search_refused = None, None, False, False
     sleeps = times_put_to_sleep
     computer.controller.new_turn(question)
     loop = asyncio.get_running_loop()
@@ -2756,7 +2764,7 @@ async def converse(question: str, ended_at: float | None = None, heard_at: float
         print(f"  (he said he's looking for {sought or 'them'}, so he does)")
         _search_next, _search_who = False, sought or None
     if _search_next is not None and times_put_to_sleep == sleeps:
-        start_search(_search_next, who=_search_who)
+        start_search(_search_next, who=_search_who, other=_search_other)
     tl.report()
     return True
 
@@ -3569,6 +3577,24 @@ def look_for_talker(called: bool, question: str = "") -> bool:
     return finder.active
 
 
+OTHER_S = 60.0       # this long after a search "that's not me" is about it
+
+
+async def places_loop() -> None:
+    """Keeps where he sees people, and in time forgets those whose face he has forgotten."""
+    while True:
+        await asyncio.sleep(1.0)
+        if finder is None:
+            continue
+        try:
+            if people.recognizer.ready and people.recognizer.gallery is not None:
+                finder.memory.only(list(people.recognizer.gallery.names))
+            await finder.notice()
+        except Exception as e:           # a nice-to-have: never take the brain down
+            print(f"(places: {e})")
+            await asyncio.sleep(60)
+
+
 def _may_look_round() -> bool:
     return (robot_socket is not None and time.time() < awake_until and not watcher.active and not focus.active
             and not head_off() and not first_hello.armed and not first_hello.delivering
@@ -3577,7 +3603,7 @@ def _may_look_round() -> bool:
 
 async def say_found(how: str, name: str, later: bool = False, who: str | None = None) -> None:
     """He was asked to look at them, and did what he could. later: he'll look for them whenever they talk."""
-    line, face = find_line("later" if later and how not in ("found", "someone") else how, name, who)
+    line, face = find_line("later" if later and how not in ("found", "someone", "far") else how, name, who)
     print(f"{config.ROBOT_NAME} [{face}]: {line}")
     await send_to_robot({"type": "emotion", "name": face})
     await say(line)
@@ -3729,6 +3755,14 @@ async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
         await send_to_robot({"type": "emotion", "name": "curious"})
         start_search(follow)
         return
+    if re.fullmatch(config.FIND_OTHER, normalize(question)) or (
+            finder is not None and time.time() - finder.ended_at < OTHER_S
+            and re.fullmatch(config.FIND_OTHER_AFTER, normalize(question))):
+        if woke:
+            await wake_up()
+        await send_to_robot({"type": "emotion", "name": "curious"})
+        start_search(other=True)
+        return
     asked = re.fullmatch(config.FIND_WHO, normalize(question))
     if asked and (named := wanted_person(asked["who"])):
         if woke:
@@ -3876,6 +3910,7 @@ async def main() -> None:
     tracker.quiet = lambda: ears is not None and ears.hearing                 # (the servos hum)
     tracker.bodies = bodies.bodies.people
     finder = Finder(tracker, send_to_robot)
+    finder.memory = Places(places.FILE)
     finder.hold = lambda: body.hold(looked=False)   # (once he's found them, his head moves with what he says)
     finder.allowed = _may_look_round
     finder.speaker = voices.recognizer.speaking   # whose voice it is, once they've had him learn it
@@ -3942,6 +3977,7 @@ async def main() -> None:
         opener_task = asyncio.create_task(opener_loop())
         music_task = asyncio.create_task(music_loop())
         loudness_task = asyncio.create_task(loudness_loop())
+        places_task = asyncio.create_task(places_loop())
         hello_task = asyncio.create_task(first_hello_loop()) if first_hello.name else None
         memory_task = asyncio.create_task(memory_loop()) if memory.SUMMARIES else None   # not with MEMORY=asked
         if config.LISTEN_ON_START:
@@ -3957,6 +3993,7 @@ async def main() -> None:
             opener_task.cancel()
             music_task.cancel()
             loudness_task.cancel()
+            places_task.cancel()
             await asyncio.get_running_loop().run_in_executor(None, music.controller.unhush)
             if hello_task is not None:
                 hello_task.cancel()
