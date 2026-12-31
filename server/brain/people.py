@@ -64,6 +64,7 @@ LEARNED = "face-learned.npz"   # in a person's folder: face numbers from when th
 CACHE = ".faces.npz"   # in PEOPLE_DIR: each photo's face numbers, so photos aren't re-read every start
 
 MATCH = 0.40         # cosine similarity that counts as "same person" (SFace's own suggestion is 0.363; a bit stricter)
+MAYBE_THEM = 0.30    # less alike than this to the person seen just before: somebody else (a guess, not measured)
 LOOK_EVERY = 0.5     # s between looks at the camera to see who's there
 RECENT = 4.0         # s a sighting counts as "here now"
 MIN_FACE_PX = 40     # smaller faces (far away) aren't worth guessing at
@@ -381,7 +382,7 @@ class Recognizer:
         # (name, how alike, how alike to the next person he knows) per face (first_hello.py)
         self.hides: Callable[[str], bool] = lambda name: False   # who note() keeps quiet about (first_hello.py)
         self._last_look = 0.0
-        self.looks: deque[Look] = deque(maxlen=60)   # the last half minute or so
+        self.looks: deque[Look] = deque(maxlen=900)  # a minute, also while he looks at every picture (finder.py)
         self._examples_at: dict[str, float] = {}
         self._away_since: dict[str, float] = {}
         self._learned: dict[str, float] = {}    # name -> when he last saved a photo of them by himself
@@ -486,6 +487,26 @@ class Recognizer:
         looks = [k for k in list(self.looks) if start - 1.0 <= k.at <= end + 0.5]
         names = {f[0] for k in looks for f in k.faces if f[0]}
         return sorted(names), any(k.total > 1 and any(not f[0] for f in k.faces) for k in looks)
+
+    def lately(self, crew: set[str], start: float, end: float) -> tuple[str | None, float, str]:
+        """(who, when, "") of `crew` (names in lower case) he recognized last, between then and now, if no one else has
+        been in view since; else (None, 0, why not)."""
+        looks = [k for k in list(self.looks) if start <= k.at <= end]
+        last = next((i for i in reversed(range(len(looks))) if any(f[0] and f[0].lower() in crew for f in looks[i].faces)),
+                    None)
+        if last is None:
+            return None, 0.0, "none of the crew's faces lately"
+        ours = [f[0] for f in looks[last].faces if f[0] and f[0].lower() in crew]
+        for k in looks[last:]:
+            if any(f[0] and f[0].lower() not in crew for f in k.faces):
+                return None, 0.0, "a guest's face since"
+            if k.total > 1 and (k.total > len(k.faces) or any(not f[0] for f in k.faces)):
+                return None, 0.0, "a face he doesn't know, next to another"
+            # (one face alone, turned away or badly lit, is often still them: only one unlike them is someone else)
+            if any(not f[0] and max(self.gallery.like(n, f[4], "given", "auto", "learned") for n in ours) < MAYBE_THEM
+                   for f in k.faces):
+                return None, 0.0, "a face he doesn't know since"
+        return ours[0], looks[last].at, ""
 
     def alone(self, name: str, start: float, end: float) -> np.ndarray | None:
         """If `name` was the only one in view all that time, by at least two sure looks: the look at them that would

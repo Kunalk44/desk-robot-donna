@@ -568,8 +568,10 @@ brain.home cozy` (or `lights`, `climate`, `music`, `off`) does it now. The music
 is the Sonos Favorite matching `COZY_MUSIC` (default "jazz") at `COZY_VOLUME`
 (default 30).
 
-He does this only for people who live here: by voice, or with their face in
-view when they say his name. Heating commands go out over infrared, so he
+He does this only for people who live here: by voice, or when they say his name
+with their face in view. A face he recognized in the last 30 seconds counts too,
+if nobody else showed up since and the voice doesn't sound like someone else.
+Saying who you are doesn't count. Heating commands go out over infrared, so he
 knows they were sent, not that the unit heard.
 
 ### Your Apple TV

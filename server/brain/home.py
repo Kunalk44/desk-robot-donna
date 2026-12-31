@@ -19,7 +19,8 @@ Optional there: COZY_MUSIC (a Sonos favorite's name; default "jazz"), COZY_VOLUM
     python -m brain.home          what he can see and would use; changes nothing
     python -m brain.home cozy     do it now (also: lights, climate, music, off)
 
-Who may: someone who lives here, by voice, or with their face in view when they call him by name (main.py decides).
+Who may: someone who lives here, by voice; or, when they call him by name, with their face in view or seen just before
+(main.py decides).
 """
 
 from __future__ import annotations
@@ -252,6 +253,7 @@ class Home:
         self.sonos = sonos or music.controller
         self.lock = threading.Lock()
         self.may = False         # whether whoever is asking now may (main.py, with each question)
+        self.guest = False       # he knows who it is, and they don't live here
         self._used = True        # once per question: a model that repeats itself doesn't
         self._asks = dict.fromkeys(PARTS, 0)     # which request is the newest for each part: an older one that is
                                                  # still going (or its second infrared command) stops there
@@ -262,9 +264,9 @@ class Home:
     def has_lights(self) -> bool:
         return self.govee.ready() or lan_lights.enabled()
 
-    def new_turn(self, may: bool) -> None:
+    def new_turn(self, may: bool, guest: bool = False) -> None:
         with self.lock:
-            self.may, self._used = may, False
+            self.may, self.guest, self._used = may, guest, False
 
     def _ticket(self, part: str):
         """Take over that part: returns whether this is still the newest request for it."""
@@ -474,8 +476,7 @@ class Home:
         with self.lock:
             if not self.may:
                 return ("Nothing done: you only do this for the crew who live here, and you can't tell that this is one "
-                        "of them. Say that, short, and that they can come closer, look at you, and ask again starting "
-                        "with your name."), ""
+                        "of them."), LINES["guest" if self.guest else "who"]
             if self._used:
                 return "You did that already for this question. Just say your line.", ""
             self._used = True
@@ -537,7 +538,10 @@ def good_night(norm: str) -> bool:
 
 LINES = {
     "none": "Problem. Nothing turn off. Do it by hand, then sleep.",
-    "who": "I sleep. But I turn house off only for my crew.",
+    "who": "I not sure it is you. Look at me, say my name, ask again.",
+    "guest": "Sorry. House I change only for my crew.",
+    "who night": "I sleep. House stays on, I not sure it is you. Look at me, say it again.",
+    "guest night": "I sleep. House I turn off only for my crew.",
 }
 
 

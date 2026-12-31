@@ -48,6 +48,8 @@ class HeardTests(unittest.TestCase):
 
 @unittest.skipUnless(importlib.util.find_spec("pyatv"), "pyatv isn't installed")
 class StandInTests(unittest.TestCase):
+    wait_after = True
+
     def setUp(self):
         self.tv = StandIn()
         self.addCleanup(self.tv.stop)
@@ -83,7 +85,10 @@ class StandInTests(unittest.TestCase):
 
     def do(self, action, **args):
         with contextlib.redirect_stdout(io.StringIO()):
+            self.remote.after = None
             told, self.line = self.remote.ability({"action": action, **args})
+            if self.remote.after and self.wait_after:
+                self.remote.after.join(10)
             return told
 
     def paired(self):
@@ -164,6 +169,31 @@ class StandInTests(unittest.TestCase):
             with self.assertRaisesRegex(appletv.NotDone, "on already.*pause"):
                 self.do("on")                              # on already: they may have set it so
             self.assertEqual(self.tv.got, ["wake"])
+
+    def test_the_usual_volume_doesnt_hold_him_up(self):
+        self.paired()
+        self.wait_after, self.tv.state, self.tv.volume = False, 1, 0.6
+        with mock.patch.dict(os.environ, {"APPLE_TV_VOLUME": "35"}), mock.patch.object(appletv, "WAKE_S", 1.0):
+            began = time.monotonic()
+            told = self.do("on")
+            self.assertLess(time.monotonic() - began, 0.9)
+            self.assertIn("name no volume", told)
+            self.tv.state = 3
+            self.do("volume", level=20)                    # asked meanwhile: that's what stays
+            waking = [t for t in threading.enumerate() if t.name == "appletv-usual"]
+            for t in waking:
+                t.join(10)
+        self.assertEqual(self.tv.got, ["wake", "volume to 20"])
+
+    def test_a_volume_it_never_confirms_is_asked_for_again(self):
+        self.paired()
+        self.tv.volume, self.tv.mute_echo = 0.3, True
+        with mock.patch.object(appletv, "ECHO_S", 0.3):
+            self.do("volume", level=20)
+            self.assertEqual(self.line, "TV says 20 now.")
+            self.tv.stuck = True
+            self.do("volume", level=10)
+            self.assertEqual(self.line, "I ask for 10. TV says 20.")
 
     def test_whether_its_awake(self):
         self.assertIsNone(self.remote.awake())
@@ -448,7 +478,7 @@ class StandIn:
     def __init__(self):
         self.got, self.state, self.apps, self.gone, self.silent = [], 3, APPS, False, False
         self.loop, up = asyncio.new_event_loop(), threading.Event()
-        self.stuck = self.refuse = False
+        self.stuck = self.refuse = self.mute_echo = False
         self.links, self.talks, self.listening, self.volume = [], [], 0, None     # (volume: 0 to 1, or it has none)
 
         def run():
@@ -561,7 +591,8 @@ class StandIn:
                 elif what == "_mcc" and c["_mcc"] == 6:
                     tv.volume = tv.volume if tv.stuck else c["_vol"]
                     tv.got.append(f"volume to {round(c['_vol'] * 100)}")
-                    self.offers()
+                    if not tv.mute_echo:
+                        self.offers()
                 elif what == "_mcc":
                     tv.got.append(media[c["_mcc"]])
                 elif what == "_hidC" and c["_hBtS"] == 2:       # (let go of the button)
