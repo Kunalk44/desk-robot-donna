@@ -61,6 +61,10 @@ FIRST_HELLO_SIZE = "vga"    # bigger pictures than the everyday stream: he knows
 # LEARN_FACES=off in server/.env turns it off.
 LEARN_FACES = os.environ.get("LEARN_FACES", "on").strip().lower() not in ("off", "0", "false", "no")
 
+# A face he can't place (across the room it's only some 30 pixels) gets a sharp still, now and then, to tell who it is
+# (brain/closer.py). CLOSER_LOOKS=off in server/.env turns it off.
+CLOSER_LOOKS = os.environ.get("CLOSER_LOOKS", "on").strip().lower() not in ("off", "0", "false", "no")
+
 # Voice recognition (brain/voices.py): who is talking, for whoever recorded their voice ("hey Rocky, learn my voice").
 # All on this computer. VOICE_RECOGNITION=off in server/.env turns it off.
 VOICE_RECOGNITION = os.environ.get("VOICE_RECOGNITION", "on").strip().lower() not in ("off", "0", "false", "no")

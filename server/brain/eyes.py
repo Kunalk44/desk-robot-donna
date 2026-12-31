@@ -53,6 +53,11 @@ def rotate_jpeg(jpeg: bytes, deg: int, mirror: bool = False) -> bytes:
     return out.tobytes() if ok else jpeg
 
 
+def upright(jpeg: bytes) -> bytes:
+    """A picture as it came from the robot, turned the way the head is built."""
+    return rotate_jpeg(jpeg, config.CAMERA_ROTATE, config.CAMERA_MIRROR)
+
+
 class Eyes:
     def __init__(self) -> None:
         self.jpeg: bytes = b""          # newest raw frame from the robot
