@@ -2,10 +2,12 @@
 and whether the robot is told to stream its mic. No audio devices: a stand-in for Ears."""
 
 import asyncio
+import sys
+import types
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
-from brain import config, main, settings
+from brain import config, ears, main, settings
 
 
 class FakeEars:
@@ -71,6 +73,42 @@ class MicChoiceTests(unittest.TestCase):
         self.choose("computer"); main.pick_mic_source(); asyncio.run(main.update_robot_mic())
         self.choose("auto"); main.pick_mic_source(); asyncio.run(main.update_robot_mic())
         self.assertEqual(self.sent, [{"type": "mic", "on": False}, {"type": "mic", "on": True}])
+
+    def test_only_the_robot_never_opens_this_computers_mic(self):
+        opened, closed = [], []
+
+        class Stream:
+            device = 0
+
+            def __init__(self, device=None, **_):
+                if device == "Gone":
+                    raise ValueError("no such device")
+                opened.append(device)
+
+            def start(self): pass
+            def stop(self): pass
+            def close(self): closed.append(1)
+        sd = types.SimpleNamespace(InputStream=Stream, _terminate=lambda: None, _initialize=lambda: None,
+                                   query_devices=lambda *a: {"max_input_channels": 1, "name": "Desk mic"})
+        off = lambda *a, **k: MagicMock()
+        with patch.dict(sys.modules, sounddevice=sd), patch.multiple(ears, SileroVAD=off, SmartTurn=off, Segmenter=off,
+                                                                    Transcriber=off), \
+                patch.object(ears.Ears, "_start_worker", lambda self: None), patch.object(main, "Ears", ears.Ears), \
+                patch.object(main, "robot_socket", None):
+            self.choose("robot")
+            asyncio.run(main.start_listening())
+            e = main.ears
+            main.pick_mic_source()                      # (the robot is away: still not this computer's)
+            self.choose("robot", "Gone")
+            asyncio.run(main.switch_mic())
+            e.set_device("Gone")
+            self.assertEqual((opened, e.source, e.has_mac_mic, e.device_missing), ([], "robot", False, None))
+            self.choose("auto")                         # changed on the dashboard: opened, without a restart
+            asyncio.run(main.switch_mic())
+            self.assertEqual((opened, e.source, e.has_mac_mic), ([None], "mac", True))
+            self.choose("robot")                        # ... and back: closed
+            asyncio.run(main.switch_mic())
+            self.assertEqual((len(opened), len(closed), e.source, e.has_mac_mic), (1, 1, "robot", False))
 
 
 if __name__ == "__main__":

@@ -1,6 +1,7 @@
 """Closer looks: sharp stills for faces he can't place, and names that stay with a place. No camera, no robot."""
 
 import asyncio
+import time
 import unittest
 from unittest import mock
 
@@ -359,6 +360,57 @@ class LearnTests(unittest.TestCase):
         self.assertEqual(self.talk(words + " i'm sam", voices.Guess("Alex", 0.6, True)), ([], False, ["Sam"]))
         self.assertEqual(self.talk("learn my voice", sure), ([], False, ["Sam"]))
         main._naming = None
+
+
+class TurnEndTests(unittest.TestCase):
+    """The still he takes as someone stops talking (main.py)."""
+
+    def run_it(self, talk, awake=True, budget=3, answer=False):
+        """talk(tracker) on the event loop; how many stills the robot was asked for."""
+        sent, c = [], closer.Closer()
+        c.budget = lambda: budget
+
+        async def send(msg):
+            sent.append(msg["size"])
+            if answer:
+                main.on_snapshot(b"still")
+
+        async def go():
+            out = await talk()
+            await asyncio.sleep(0)
+            await asyncio.sleep(0)
+            return out
+        with mock.patch.multiple(main, send_to_robot=send, tracker=mock.Mock(closer=c), robot_socket=object(),
+                                 rotate_jpeg=lambda j, *a: j, snapshot=(b"", 0.0), snapshot_asked_at=0.0,
+                                 snapshot_arrived=asyncio.Event(),
+                                 awake_until=time.time() + (60 if awake else -60)), \
+                mock.patch.multiple(config, SNAPSHOT_SIZE="xga", SEND_CAMERA_TO_BRAIN=True):
+            return asyncio.run(go()), sent, c
+
+    async def sentences(self, n=18):
+        for _ in range(n):
+            main.turn_ended()
+            await asyncio.sleep(0)
+
+    def test_none_while_asleep(self):
+        self.assertEqual(self.run_it(self.sentences, awake=False)[1], [])
+
+    def test_a_minute_of_talk_leaves_one_for_faces(self):
+        """2026-12-31: 18 in a minute, one after every sentence."""
+        for budget, taken in ((3, 2), (1, 0), (0, 0)):
+            _, sent, c = self.run_it(self.sentences, budget=budget)
+            self.assertEqual((len(sent), c.lately(time.time())), (taken, taken), budget)
+
+    def test_a_question_about_seeing_still_gets_one(self):
+        """Asleep, warm, or with the minute's stills gone: it's asked for once the words are known, and counts."""
+        async def ask():
+            ended = time.time()
+            main.turn_ended()
+            await asyncio.sleep(0)
+            return await main.best_picture(since=ended)
+        for awake, budget in ((False, 3), (True, 0), (True, 3)):
+            out, sent, c = self.run_it(ask, awake, budget, answer=True)
+            self.assertEqual((out, len(sent), c.lately(time.time())), (b"still", 1, 1), (awake, budget))
 
 
 class RecognizerTests(unittest.TestCase):

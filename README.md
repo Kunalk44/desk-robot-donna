@@ -883,6 +883,8 @@ listening knobs and how long he stays awake, and a "He listens through" choice
 (Automatic, the robot's mic, or any input on this computer by name); changes
 apply immediately and are saved in `server/settings.json`, which overrides
 `config.py`. A chosen mic that's unplugged counts as Automatic until it's back.
+With "the robot's mic" this computer's microphone is never opened, also not while
+the robot is offline: then nothing listens.
 
 ### Only people nearby
 

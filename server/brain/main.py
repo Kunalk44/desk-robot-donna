@@ -1380,7 +1380,14 @@ async def reload_settings() -> None:
 async def switch_mic() -> None:
     """Open the computer input the settings name (if it changed), pick robot or computer, and tell the robot
     whether to stream its mic."""
-    if ears is not None and ears.device != config.MIC_DEVICE:
+    mac_mic = config.MIC_SOURCE != "robot"
+    if ears is not None and ears.mac_allowed != mac_mic:
+        ears.device = config.MIC_DEVICE
+        if not mac_mic:
+            pick_mic_source()       # (the robot's first, so nothing is missed)
+        await asyncio.get_running_loop().run_in_executor(None, ears.allow_mac, mac_mic)
+        print(f"computer mic: \"{ears.device_name}\"" if mac_mic else "computer mic: closed (he listens only through his own)")
+    elif ears is not None and ears.device != config.MIC_DEVICE:
         name = await asyncio.get_running_loop().run_in_executor(None, ears.set_device, config.MIC_DEVICE)
         print(f"computer mic: \"{name}\"" + (f" (\"{ears.device_missing}\" isn't plugged in: using the default "
                                               f"until it is)" if ears.device_missing else ""))
@@ -2001,6 +2008,8 @@ async def request_snapshot(force: bool = False) -> None:
         return
     snapshot_asked_at = time.time()
     snapshot_arrived.clear()
+    if tracker is not None:
+        tracker.closer.spent(snapshot_asked_at)
     await send_to_robot({"type": "snapshot", "size": config.SNAPSHOT_SIZE})
 
 
@@ -2097,8 +2106,12 @@ def speech_began() -> None:
 
 def turn_ended() -> None:
     """You stopped talking (the ears' callback, on the event loop): take a sharp still now, while your words are
-    turned into text, so a question about seeing has it at once, and it shows what you held up while asking."""
-    asyncio.ensure_future(request_snapshot(force=True))
+    turned into text, so a question about seeing has it at once, and it shows what you held up while asking. Only while
+    he's awake, and within the minute's few (closer.py): it warms him, and most of what he hears isn't about seeing.
+    Asleep, or without one to spare, a question about seeing asks for its own once the words are known (best_picture)."""
+    now = time.time()
+    if now < awake_until and not focus.active and tracker is not None and tracker.closer.spare(now):
+        asyncio.ensure_future(request_snapshot(force=True))
 
 
 def speaking_now() -> bool:
@@ -2763,7 +2776,8 @@ async def converse(question: str, ended_at: float | None = None, heard_at: float
     camera_wanted = config.SEND_CAMERA_TO_BRAIN and wants_camera(question)
     passive = False
     if camera_wanted:
-        jpeg = await best_picture(since=ended_at)   # the still taken as you stopped talking
+        # The still taken as you stopped talking. If none was (turn_ended), it's asked for now, and takes longer to come.
+        jpeg = await best_picture(since=ended_at, wait=1.0 if snapshot_asked_at >= (ended_at or 0.0) else 1.5)
     elif config.SEND_CAMERA_TO_BRAIN and config.VISION_EVERY_QUESTION:
         jpeg = eyes.latest()   # for context only: the live stream frame, no waiting, and lighter for the model
         passive = jpeg is not None
@@ -3244,6 +3258,7 @@ async def start_listening() -> None:
                 floor=nearby_floor,
                 on_name=lambda t0: loop.call_soon_threadsafe(name_heard, t0),
                 voices=voices.recognizer,
+                mac_allowed=config.MIC_SOURCE != "robot",
             ),
         )
         mic = await loop.run_in_executor(None, ears.start)
@@ -3254,7 +3269,9 @@ async def start_listening() -> None:
         print("  System Settings > Privacy & Security > Microphone)? MIC_DEVICE in server/.env?")
         return
     ears.on_missed = lambda sound: loop.call_soon_threadsafe(sound_missed, sound)
-    if ears.mac_error:
+    if not ears.mac_allowed:
+        print("listening only through the robot's own mic: this computer's is not opened")
+    elif ears.mac_error:
         print(f"(Mac mic unavailable: {ears.mac_error})")
         print("  the robot's mic still works; for a Mac fallback check MIC_DEVICE in server/.env,")
         print("  plug the interface in, or allow the Terminal to use the microphone")

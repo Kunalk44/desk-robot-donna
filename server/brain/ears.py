@@ -624,6 +624,7 @@ class Ears:
         floor: Callable[[], float] | None = None,
         on_name: Callable[[float], None] | None = None,
         voices=None,
+        mac_allowed: bool = True,
     ) -> None:
         self.on_utterance = on_utterance
         self.on_name = on_name              # his name, caught while the TV or music plays on: (the turn's started_at)
@@ -642,7 +643,8 @@ class Ears:
         self.mac_error: str | None = None  # why the Mac mic could not be opened, if it couldn't
         self.device_missing: str | None = None  # the input asked for, when it isn't there (the default is open instead)
         self.muted = threading.Event()  # set while Rocky is talking (no echo cancel)
-        self.source = "mac"             # "mac" or "robot": whose audio is live
+        self.mac_allowed = mac_allowed  # False: he listens only through the robot, and this computer's mic is never opened
+        self.source = "mac" if mac_allowed else "robot"     # whose audio is live
         self.level = 0.0                # RMS of the latest live block (for `mic`)
         self._blocks: queue.Queue[np.ndarray | None] = queue.Queue()
         self._shown = (0.0, 0.0)        # the turn last handed to `voices` unfinished, and how much speech it had
@@ -708,7 +710,8 @@ class Ears:
         mic from working: it only means there is no Mac fallback, so the
         failure is recorded in mac_error and start() still succeeds. If the
         input asked for isn't there, the system default opens instead and
-        device_missing says which one was wanted."""
+        device_missing says which one was wanted. With mac_allowed off the
+        Mac mic isn't touched at all."""
         self._start_worker()
         self._open_wanted()
         return self.device_name
@@ -739,6 +742,9 @@ class Ears:
         """Switch to another input on this computer (None = the system default), live."""
         self.device = device
         self._close()
+        if not self.mac_allowed:
+            self._open_wanted()     # (opens nothing)
+            return self.device_name
         try:
             import sounddevice as sd
             sd._terminate()   # PortAudio lists the devices once, when it starts: look again, for one plugged in since
@@ -748,8 +754,16 @@ class Ears:
         self._open_wanted()
         return self.device_name
 
+    def allow_mac(self, on: bool) -> None:
+        """Whether this computer's mic may be open at all. Off closes it at once; on opens the one asked for."""
+        self.mac_allowed = on
+        self.set_device(self.device)
+
     def _open_wanted(self) -> None:
-        self.device_missing = None
+        self.device_missing = self.mac_error = None
+        if not self.mac_allowed:
+            self.device_name = "no Mac mic"
+            return
         if not self._open(self.device) and self.device is not None:
             self.device_missing = str(self.device)
             self._open(None)

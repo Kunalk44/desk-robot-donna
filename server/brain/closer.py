@@ -9,7 +9,7 @@ follow get their name from that place, for as long as they stay there and he see
 A still pauses the stream for about a second and costs as much WiFi as ten small pictures, and it warms him, so there are
 only a few: two soon, then ever fewer while the answer stays "can't tell" (GAPS), also if the face is gone for a moment. The
 first few come sooner when the face turns toward him: the side of a face says little. main.py says how many a minute
-(budget()): fewer when he's warm, none when he's close to too warm.
+(budget()): fewer when he's warm, none when he's close to too warm. Stills taken for a question count too.
 
 Everything stays on this computer, and the stills aren't kept.
 """
@@ -73,6 +73,19 @@ class Closer:
         self._lock = threading.Lock()
 
     # ── the stills ──
+    def lately(self, now: float) -> int:
+        """How many stills the robot took in the last minute, whatever for (PER_MINUTE at most: it doesn't count further)."""
+        return sum(now - t < 60.0 for t in list(self._asks))    # (a copy: two threads use it)
+
+    def spent(self, now: float) -> None:
+        """The robot was asked for a still, here or for a question (main.py): it counts in the budget."""
+        self._asks.append(now)
+
+    def spare(self, now: float) -> bool:
+        """May he take one that may turn out not to be needed? Only if that leaves one this minute for a face he can't
+        place, and none is on its way."""
+        return self.lately(now) + 1 < self.budget() and not self.busy(now)
+
     def busy(self, now: float | None = None) -> bool:
         """A still is on its way: worth waiting for."""
         return self._still is not None or 0.0 <= (now or time.time()) - self._asked < WAIT_S
@@ -135,13 +148,13 @@ class Closer:
             if min(f.box[2:4]) < BIG_PX and self._due(s, facing, now):
                 wanted = True
         if wanted and still and not self.busy(now) and self.allowed() and \
-                sum(now - t < 60.0 for t in self._asks) < self.budget():
+                self.lately(now) < self.budget():
             if self._asked:             # (the last one never came)
                 self._missed += 1
                 if self._missed >= 2:
                     self._smaller_until, self._missed = now + SMALLER_S, 0
             self._asked = now
-            self._asks.append(now)
+            self.spent(now)
             self.ask(SMALLER if now < self._smaller_until else SIZE)
 
     def _due(self, s: Spot, facing: bool, now: float) -> bool:
