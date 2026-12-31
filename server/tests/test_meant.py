@@ -48,6 +48,7 @@ class MeantTests(unittest.TestCase):
                 (main, "ears", FakeEars()), (main, "tracker", self.tracker), (main, "finder", None),
                 (main, "awake_until", 0.0), (main, "_call_until", 0.0), (main, "_call_floor", 0.0),
                 (main, "_crowd_floor", 0.0), (main, "_called_at", 0.0), (main, "_reply_until", 0.0),
+                (main, "_stopped_him_at", 0.0),
                 (main, "_guessing", False), (main, "_named_turn", -1.0), (main, "drawing_until", 0.0),
                 (config, "NEARBY_LEVEL", 0.0), (config, "FOLLOW_UPS", "signs"),
                 (main.time, "time", lambda: self.now),
@@ -144,6 +145,42 @@ class MeantTests(unittest.TestCase):
         self.cut_off = [("and some blues", began, began + 1, began + 1, LEVEL)]
         self.hear("Hey Rocky, play some jazz")
         self.assertEqual(self.answered, ["play some jazz and some blues"])
+
+    def interrupt(self):
+        """Someone talks over him while he says something, with nobody in view: SpokenReply.stop_talking, for real."""
+        class Reply:
+            stopped, track, cancel, audio = False, mock.Mock(), mock.Mock(), mock.Mock()
+        with mock.patch.object(main, "brain", mock.Mock()), \
+                mock.patch.object(main.ears, "muted", mock.Mock(), create=True), \
+                mock.patch.object(main.ears, "push_words", mock.Mock(), create=True):
+            asyncio.run(main.SpokenReply.stop_talking(Reply(), np.zeros(0)))
+
+    def test_what_someone_says_over_him_is_for_him(self):
+        for guessing in (False, True):               # whatever he was saying
+            main.awake_until = self.now + 1
+            main._called_at = main._call_until = main._reply_until = 0.0
+            main._guessing = guessing
+            self.answered.clear()
+            self.interrupt()
+            self.assertEqual(main._reply_until, self.now + config.REPLY_S)      # from when he stopped
+            self.look(12)
+            stopped = self.now
+            self.now += 3
+            with mock.patch.object(main, "heard", None):                        # (they began before he stopped)
+                asyncio.run(main._handle_heard(("No, the other one.", stopped - 2, self.now, self.now, LEVEL)))
+            self.assertEqual(self.answered, ["No, the other one."])
+            self.now += 60
+
+    def test_and_so_is_the_rest_of_it_when_they_pause(self):
+        main.awake_until = self.now + 1
+        self.interrupt()
+        main._reply_until = 0.0
+        began = self.now + 5
+        self.cut_off = [("with the piano", began, began + 1, began + 1, LEVEL)]
+        for i in range(60):
+            self.view.append((self.now + i / 5, False, False))
+        self.hear("No, the other one")
+        self.assertEqual(self.answered, ["No, the other one with the piano"])
 
     # ── when he can't tell ──
     def test_without_a_camera_or_switched_off_everything_counts(self):

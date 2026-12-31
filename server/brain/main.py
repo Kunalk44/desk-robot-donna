@@ -1588,7 +1588,7 @@ class SpokenReply:
 
     async def stop_talking(self, words: np.ndarray) -> None:
         """Someone is talking over him, or held up a hand: quiet at once, and `words` (what they've said so far) go to the ears."""
-        global awake_until, _called_at, _stopped_him_at
+        global awake_until, _called_at, _stopped_him_at, _reply_until
         if self.stopped:
             return
         self.stopped = True
@@ -1604,6 +1604,7 @@ class SpokenReply:
             ears.push_words(words)
         # Whoever stops him is talking to him: no name needed.
         _called_at = _stopped_him_at = time.time()
+        _reply_until = time.time() + config.REPLY_S      # (also when what he was saying was a guess: _guessing)
         awake_until = max(awake_until, time.time() + CALLED_S)
 
     async def _play_robot(self, first: bytes) -> None:
@@ -3087,7 +3088,7 @@ def _meant(norm: str, started_at: float, ended_at: float) -> str:
     across the room is no louder than the kitchen)."""
     if config.FOLLOW_UPS == "any" or ears is None or ears.source != "robot":
         return "anything counts"
-    if started_at < _call_until:
+    if started_at < _call_until or started_at - _stopped_him_at < CALLED_S:     # (or just stopped him)
         return "just called"
     if _NAMED.fullmatch(norm) or any(p in norm for p in config.SLEEP_PHRASES):
         return "his name, or go to sleep"
