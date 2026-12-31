@@ -2,7 +2,7 @@
 
 // desk-robot firmware for the V2 robot: printed pan/tilt neck (38/30 geared pan), 2.42" SSD1309 face, camera on
 // its side in the head, Dayton CE32A-8 speaker. V1 (Adafruit bracket, 1.3" SH1106) is the v1.0 tag.
-#define FW_VERSION "0.4.8"
+#define FW_VERSION "0.4.7"
 
 // Turn the WiFi transmit power down to 11 dBm while the router is loud (less heat). Full power made no difference to
 // the 2026-10-23 slow link (that was the power supply), so it stays on.
@@ -100,13 +100,6 @@ constexpr float TILT_RELAX_MAX_DEG = 1.0f;
 // on the head board is the quiet fix; 30000 here is the fallback.
 constexpr uint32_t TILT_REFRESH_MS = 0;
 constexpr uint32_t TILT_REFRESH_BURST_MS = 300;
-// Looking up from TILT_RESTART_FROM_DEG or higher, the tilt servo sometimes ignores the way down until its pulses have
-// been off for a moment (seen three times on 2026-12-30; about 1 s was the shortest that was tried). This stops them
-// for that long just before such a move. 0 = off, until it's measured: `tiltgap <ms>`, or {"type":"tilt_gap","ms":300}
-// from the brain. The head is unpowered meanwhile and may tip further back, so have someone watch.
-constexpr float TILT_RESTART_FROM_DEG = 20.0f;
-constexpr uint32_t TILT_RESTART_GAP_MS = 0;
-constexpr uint32_t TILT_RESTART_GAP_MAX_MS = 1500;
 constexpr float TILT_MAX_SPEED = 160.0f;
 constexpr float TILT_ACCEL = 600.0f;
 constexpr float TILT_TRIM_DEG = 4.74f;  // tweak so the head sits level at 0

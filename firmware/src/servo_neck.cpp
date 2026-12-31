@@ -117,13 +117,7 @@ void ServoNeck::writeAngle(float deg) {
   servo_.writeMicroseconds(constrain(us, 500, 2400));
 }
 
-bool ServoNeck::inRestart() {
-  if (restarting_ && millis() - relaxedSinceMs_ >= restartGapMs_) restarting_ = false;
-  return restarting_;
-}
-
 void ServoNeck::setRaw(float deg) {
-  restarting_ = false;
   float reach = 90.0f * gearRatio_;   // the servo's whole travel, in head degrees
   deg = constrain(deg, -reach, reach);
   attachIfNeeded();
@@ -134,7 +128,6 @@ void ServoNeck::setRaw(float deg) {
 }
 
 void ServoNeck::hold() {
-  if (inRestart()) return;
   bool wasAttached = attached_;
   attachIfNeeded();
   if (!wasAttached) writeAngle(currentDeg_);  // put it back where it belongs
@@ -144,14 +137,6 @@ void ServoNeck::hold() {
 void ServoNeck::setTarget(float deg) {
   targetDeg_ = constrain(deg, minDeg_, maxDeg_);
   settledSinceMs_ = 0;
-  if (inRestart()) return;                    // (update() goes there when the gap is over)
-  if (restartGapMs_ > 0 && attached_ && currentDeg_ >= restartFrom_ && targetDeg_ < currentDeg_ - 1.0f &&
-      fabsf(velocity_) < 1.0f) {
-    relax();
-    velocity_ = 0;
-    restarting_ = true;
-    return;
-  }
   attachIfNeeded();
 }
 
@@ -159,7 +144,6 @@ void ServoNeck::update(uint32_t nowMs) {
   float dt = (nowMs - lastUpdateMs_) / 1000.0f;
   lastUpdateMs_ = nowMs;
   if (dt <= 0 || dt > 0.5f) dt = 0.02f;
-  if (inRestart()) return;
 
   if (idleGlances_ && nowMs >= nextGlanceMs_) {
     // Small wander, biased back toward center.

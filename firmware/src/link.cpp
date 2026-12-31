@@ -211,8 +211,6 @@ void Link::handleMessage(const char* json) {
     // {"type":"motion","axis":"pan","speed":450,"accel":4000}: the neck's speed limits (dances run it fast)
     cmd = String("motion ") + (doc["axis"] | "pan") + " " + String(doc["speed"] | 0.0f, 0) + " " +
           String(doc["accel"] | 0.0f, 0);
-  } else if (!strcmp(type, "tilt_gap")) {
-    cmd = String("tiltgap ") + String(doc["ms"] | 0);
   } else if (!strcmp(type, "snapshot")) {
     cmd = String("snapshot ") + (doc["size"] | "xga");
   } else if (!strcmp(type, "stream")) {

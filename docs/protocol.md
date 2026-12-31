@@ -67,7 +67,6 @@ Binary `0x03` frames: one sharp still (JPEG), the answer to a `snapshot` request
 {"type": "glance", "on": false}   // allow/forbid the firmware's idle head glances; the server sends off on connect and leaves them off
 {"type": "mic", "on": true, "talking": false}   // stream the microphone to the server; talking: also while the robot talks (0x04 frames)
 {"type": "stream", "on": true, "fps": 10, "size": "vga", "ages": true}   // start/stop the camera stream, set rate and size (qvga | vga); ages: 0x05 frames instead of 0x02
-{"type": "tilt_gap", "ms": 300}   // firmware 0.4.8: tilt servo signal off this long before he comes down from 20 up or higher; 0 = never (the default), max 1500
 {"type": "snapshot", "size": "xga"}   // one sharp still back as a 0x03 frame: vga svga xga sxga uxga
 {"type": "settings", "tz": "EST5EDT,M3.2.0,M11.1.0", "h24": false, "dmy": false, "wday": true,
  "wx": true, "lat": 40.71, "lon": -74.01, "unit": "f", "sun": false, "wxmin": 30,
