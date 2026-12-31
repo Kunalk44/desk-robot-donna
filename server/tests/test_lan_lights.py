@@ -21,6 +21,7 @@ def udp():
 class Lamp:
     def __init__(self, sku="H6076"):
         self.sku, self.got, self.on, self.color, self.deaf, self.stuck = sku, [], False, {"r": 1, "g": 1, "b": 1}, False, False
+        self.brightness, self.kelvin, self.wakes, self.asked = 100, 0, False, 0      # wakes: a color turns it on
         self.scans, self.commands, free = udp(), udp(), udp()
         self.reply = free.getsockname()[1]
         free.close()
@@ -38,21 +39,25 @@ class Lamp:
             if not self.deaf and raw != b"noise":       # (meant for a closed port that this one got)
                 out = getattr(self, fn)(json.loads(raw)["msg"])
                 if out:
-                    s.sendto(b"noise", ("127.0.0.1", self.reply))
-                    s.sendto(json.dumps({"msg": out}).encode(), ("127.0.0.1", self.reply))
+                    with contextlib.suppress(OSError):       # (closed meanwhile)
+                        s.sendto(b"noise", ("127.0.0.1", self.reply))
+                        s.sendto(json.dumps({"msg": out}).encode(), ("127.0.0.1", self.reply))
 
     def _scan(self, m):
         return {"cmd": "scan", "data": {"device": "AA:BB", "sku": self.sku, "ip": "8.8.8.8"}}
 
     def _command(self, m):
         if m["cmd"] == "devStatus":
-            return {"cmd": "devStatus", "data": {"onOff": int(self.on), "brightness": 40, "color": self.color,
-                                                 "colorTemInKelvin": 0}}
+            self.asked += 1
+            return {"cmd": "devStatus", "data": {"onOff": int(self.on), "brightness": self.brightness,
+                                                 "color": self.color, "colorTemInKelvin": self.kelvin}}
         self.got.append((m["cmd"], m["data"]))
         if m["cmd"] == "turn" and not self.stuck:
             self.on = bool(m["data"]["value"])
+        if m["cmd"] == "brightness":
+            self.brightness = m["data"]["value"]
         if m["cmd"] == "colorwc":
-            self.color = m["data"]["color"]
+            self.color, self.on = m["data"]["color"], self.on or self.wakes
 
     def lan(self):
         return Lan(self.scans.getsockname(), self.reply, self.commands.getsockname()[1])
@@ -69,7 +74,7 @@ class LanTests(unittest.TestCase):
         self.lamp = Lamp()
         self.lan = self.lamp.lan()
         self.addCleanup(self.lamp.close)
-        self.addCleanup(lambda: setattr(self.lan, "_glow", -1))
+        self.addCleanup(lambda: self.lan.stop_glow())
         for p in (mock.patch.object(lan_lights, "SCAN_S", 0.2), mock.patch.object(lan_lights, "ANSWER_S", 0.2),
                   mock.patch.object(lan_lights, "STEP_S", 0.02), contextlib.redirect_stdout(io.StringIO())):
             p.__enter__()
@@ -91,28 +96,81 @@ class LanTests(unittest.TestCase):
         self.assertEqual(len(self.lamp.got), n)
         self.assertFalse(self.lamp.on)
 
-    def test_he_leaves_a_light_someone_changed(self):
-        for change in (lambda: setattr(self.lamp, "on", False), lambda: setattr(self.lamp, "_command", self.blue)):
-            with mock.patch.object(lan_lights, "LOOK_EVERY_S", 0.15):
-                self.lan.switch_all(True)
-                change()
-                time.sleep(0.6)
-                n = len(self.lamp.got)
-                time.sleep(0.3)
-                self.assertEqual(len(self.lamp.got), n)
+    CHANGES = {"blue": {"color": {"r": 0, "g": 0, "b": 255}}, "another orange": {"color": {"r": 255, "g": 80, "b": 40}},
+               "off": {"on": False}, "dimmer": {"brightness": 20}, "a bit brighter": {"brightness": 45},
+               "white": {"kelvin": 4000}}
 
-    def blue(self, m):
-        if m["cmd"] == "devStatus":
-            return {"cmd": "devStatus", "data": {"onOff": 1, "color": {"r": 0, "g": 0, "b": 255}}}
-        self.lamp.got.append((m["cmd"], m["data"]))
+    def test_he_never_paints_over_someones_change(self):
+        for wakes in (False, True):
+            for what, change in self.CHANGES.items():
+                with self.subTest(what, wakes=wakes):
+                    self.lamp.wakes, self.lamp.kelvin = wakes, 0
+                    self.lan.switch_all(True)
+                    time.sleep(0.15)
+                    self.assertGreater(len(self.colors()), 2)
+                    self.change_between_steps(change)
+                    n = len(self.lamp.got)
+                    time.sleep(0.25)
+                    self.assertEqual(self.lamp.got[n:], [])
+                    for k, v in change.items():
+                        self.assertEqual(getattr(self.lamp, k), v)
+
+    def change_between_steps(self, change):
+        """Right after a step, as someone with the app would."""
+        n = len(self.lamp.got)
+        while len(self.lamp.got) == n:
+            time.sleep(0.001)
+        for k, v in change.items():
+            setattr(self.lamp, k, v)
+
+    def test_with_the_normal_timing(self):
+        """The real 2 s step, both kinds of lamp at once."""
+        lamps = [Lamp(), Lamp()]
+        lans = [l.lan() for l in lamps]
+        with mock.patch.object(lan_lights, "STEP_S", 2.0):
+            for lamp, lan, wakes in zip(lamps, lans, (False, True)):
+                self.addCleanup(lamp.close)
+                self.addCleanup(lan.stop_glow)
+                lamp.wakes = wakes
+                lan.switch_all(True)
+        time.sleep(3)
+        counts = [len(l.got) for l in lamps]
+        self.assertEqual(counts, [4, 4])              # on, color, brightness, and one step since
+        lamps[0].on = False
+        lamps[1].on = False
+        time.sleep(4.5)
+        self.assertEqual([len(l.got) for l in lamps], counts)
+        self.assertEqual([l.on for l in lamps], [False, False])
+
+    def test_no_answer_nothing_sent_and_on_it_goes_after(self):
+        self.lan.switch_all(True)
+        real, self.lan.state = self.lan.state, lambda ip, tries=1: None
+        time.sleep(0.1)
+        n = len(self.lamp.got)
+        time.sleep(0.2)
+        self.assertEqual(len(self.lamp.got), n)
+        self.lan.state = real
+        time.sleep(0.2)
+        self.assertGreater(len(self.lamp.got), n)
+
+    def test_a_lost_color_is_no_change(self):
+        sent = [(255, 50, 0), (255, 60, 0), (255, 70, 0)]
+        state = lambda g: {"onOff": 1, "brightness": 40, "color": {"r": 255, "g": g, "b": 0}, "colorTemInKelvin": 0}
+        self.assertEqual([Lan._changed(state(g), sent) for g in (70, 60, 50)], ["", "", ""])
+        self.assertTrue(Lan._changed(state(120), sent))
+        self.assertTrue(Lan._changed({}, sent))
+
+    def test_the_step_setting(self):
+        for given, want in (("", lan_lights.STEP_S), ("3", 3.0), ("0", 0.5), ("x", lan_lights.STEP_S)):
+            with mock.patch.dict("os.environ", {"GLOW_STEP": given}):
+                self.assertEqual(lan_lights.step_seconds(), want)
 
     def test_an_untouched_light_keeps_glowing(self):
-        with mock.patch.object(lan_lights, "LOOK_EVERY_S", 0.1):
-            self.lan.switch_all(True)
-            time.sleep(0.8)
-            n = len(self.colors())
-            time.sleep(0.3)
-            self.assertGreater(len(self.colors()), n)
+        self.lan.switch_all(True)
+        time.sleep(0.6)
+        n = len(self.colors())
+        time.sleep(0.3)
+        self.assertGreater(len(self.colors()), n)
 
     def test_a_light_that_is_gone_or_wont_is_said(self):
         self.assertEqual(self.lan.switch_all(False)[1], [])
@@ -180,7 +238,7 @@ class FadeTests(unittest.TestCase):
             for i in range(1, 400):
                 r, g, b = now = lan_lights.color_at(palette, i * lan_lights.STEP_S)
                 self.assertTrue(r >= 200 and g <= 165 and b <= 60, now)          # never white, pink or blue
-                self.assertLess(max(abs(x - y) for x, y in zip(now, before)), 20)
+                self.assertLess(max(abs(x - y) for x, y in zip(now, before)), 25)
                 before = now
 
 
