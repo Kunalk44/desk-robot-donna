@@ -215,6 +215,13 @@ class MeantTests(unittest.TestCase):
         self.assertEqual(main._meant("did you buy the onions", self.now, self.now + 2), "")
 
 
+    def test_the_log_says_what_he_went_by(self):
+        for i in range(4):
+            self.view.append((self.now + i / 5, True, i > 0, [0.5 - i / 10, 0.9]))
+        self.assertEqual(main._view_log(self.now, self.now + 1), "4 pictures, 4 with a face, 3 turned to him, at most 2 at "
+                         "once, squarest face off by 0.40 (middle), 0.50 (most); 1.0 s of talk")
+
+
 class TurnedTests(unittest.TestCase):
     def row(self, yaw, roll=0.0, size=15.0):
         """A face's landmarks as the detector gives them, for a head turned that far (degrees)."""

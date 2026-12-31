@@ -3232,6 +3232,16 @@ def _in_view(start: float, end: float) -> tuple[int, int, int]:
     return len(looks), sum(p[1] for p in looks), sum(p[2] for p in looks)
 
 
+def _view_log(start: float, end: float) -> str:
+    """What _meant went by, in numbers: whether its limits are right shows only over real sentences."""
+    looks = [p for p in list(tracker.turned) if start - 0.5 <= p[0] <= end + 0.5] if tracker is not None else []
+    faces = [p[3] for p in looks if len(p) > 3 and p[3]]
+    offs = sorted(min(f) for f in faces)
+    return (f"{len(looks)} pictures, {sum(p[1] for p in looks)} with a face, {sum(p[2] for p in looks)} turned to him"
+            + (f", at most {max(map(len, faces))} at once, squarest face off by {offs[len(offs) // 2]:.2f} (middle), "
+               f"{offs[-1]:.2f} (most)" if faces else "") + f"; {end - start:.1f} s of talk")
+
+
 def _meant(norm: str, started_at: float, ended_at: float) -> str:
     """Why a sentence without "hey Rocky" is for him, or "" if nothing says so: then it's people talking to each other,
     maybe in the next room. Their voices don't tell (it's the same people), nor does loudness (someone asking from
@@ -3369,9 +3379,10 @@ async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
         why = _meant(normalize(text), started_at, ended_at)
         if not why:
             watcher.heard()   # ("the water is boiling!" - "coming!" stops his reminders, whoever it was for)
+            print(f"  (nothing says it's for him: {_view_log(started_at, ended_at)})")
             _not_for_him()
             return
-        print(f"  (without his name: {why})")
+        print(f"  (without his name: {why}; {_view_log(started_at, ended_at)})")
         _guessing = why == "a reply"
         _in_talk = why not in ("anything counts", "he can't see")
     searching = stop_search()
