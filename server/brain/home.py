@@ -8,7 +8,8 @@ which one it was.
 - Heating and cooling: SwitchBot's cloud API runs the scenes made in the SwitchBot app, by name (SCENES). They go out
   over infrared, one way: SwitchBot says it sent them, nobody can say the unit heard. So each is sent twice.
 - Lights: Govee's cloud API can't run the app's Tap-to-Run ones. It can put a light on one of its saved DIY effects,
-  so each light gets the one named GOVEE_COZY..., or plain orange if it has none, at BRIGHTNESS %.
+  so each light gets the one named GOVEE_COZY..., or plain orange if it has none, at BRIGHTNESS %. Without a Govee key,
+  lan_lights.py does it with a shortcut or over the home WiFi instead.
 
 Off until its keys are in server/.env. `python -m brain.home setup` asks for them (nothing shows as you paste), tries
 them, and saves them:
@@ -41,7 +42,7 @@ import uuid
 from pathlib import Path
 from typing import NamedTuple
 
-from . import music, weather
+from . import lan_lights, music, weather
 
 ENV_FILE = Path(__file__).resolve().parent.parent / ".env"
 SWITCHBOT = "https://api.switch-bot.com/v1.1"
@@ -240,7 +241,9 @@ class Result(NamedTuple):
 
 
 class Home:
-    def __init__(self, switchbot: SwitchBot | None = None, govee: Govee | None = None, sonos=None) -> None:
+    def __init__(self, switchbot: SwitchBot | None = None, govee: Govee | None = None, sonos=None,
+                 nearby: lan_lights.Lights | None = None) -> None:
+        self.nearby = nearby or lan_lights.Lights()      # the lights without a key
         self.switchbot, self.govee = switchbot or SwitchBot(), govee or Govee()
         self.sonos = sonos or music.controller
         self.lock = threading.Lock()
@@ -251,6 +254,9 @@ class Home:
 
     def wanted(self) -> bool:
         return self.switchbot.ready() or self.govee.ready()
+
+    def has_lights(self) -> bool:
+        return self.govee.ready() or lan_lights.enabled()
 
     def new_turn(self, may: bool) -> None:
         with self.lock:
@@ -312,9 +318,14 @@ class Home:
             print(f"(home: the second {scene}: {e})")
 
     def lights(self, on: bool = True, newest=lambda: True) -> str:
-        if not self.govee.ready():
+        if self.govee.ready():
+            return self.govee.all(on, newest)
+        if not lan_lights.enabled():
             raise NotDone("Govee isn't set up")
-        return self.govee.all(on, newest)
+        try:
+            return self.nearby.all(on, newest)
+        except lan_lights.LanError as e:
+            raise NotDone(str(e)) from None
 
     def music(self) -> str:
         try:
@@ -374,7 +385,7 @@ class Home:
 
     def off(self, parts=PARTS) -> Result:
         jobs, newest = {}, {p: self._ticket(p) for p in parts}
-        if "lights" in parts and self.govee.ready():
+        if "lights" in parts and self.has_lights():
             jobs["lights"] = lambda: self.lights(False, newest["lights"])
         if "climate" in parts and self.switchbot.ready():
             jobs["heating"] = lambda: self.climate("off", newest["climate"])
@@ -497,6 +508,24 @@ def save_env(values: dict[str, str], file: Path = ENV_FILE) -> None:
     os.replace(part, file)
 
 
+def check_nearby(h: Home) -> bool:
+    """The lights without a Govee key."""
+    print("Govee: no key, so the lights go by shortcut, or else over the home WiFi (LAN Control)")
+    names = {on: h.nearby.shortcut(on) for on in (True, False)}
+    for on, name in names.items():
+        print(f"Shortcut {lan_lights.SHORTCUTS[on]}: {'found' if name else 'not there (optional)'}")
+    try:
+        found = h.nearby.lan.scan()
+    except lan_lights.LanError as e:
+        print(f"LAN Control: {e}")
+        return False
+    for light in found.values():
+        print(f"LAN Control: {h.nearby.lan.name(light)} ({light['sku']}) answers")
+    if not found and not all(names.values()):
+        print("LAN Control: no light answers. In the Govee app, open the light, tap the gear, switch LAN Control on.")
+    return bool(found) or all(names.values())
+
+
 def check() -> bool:
     """Print what he can see. Changes nothing at home."""
     h = controller
@@ -512,6 +541,8 @@ def check() -> bool:
     except NotDone as e:
         ok = False
         print(f"SwitchBot: {e}")
+    if not h.govee.ready() and lan_lights.enabled():
+        return check_nearby(h) and ok
     try:
         if not h.govee.ready():
             raise NotDone("no key yet")
@@ -533,7 +564,7 @@ def setup(ask=getpass.getpass, file: Path = ENV_FILE) -> bool:
     print("Paste each key and press Enter. Nothing shows while you paste; that's on purpose.\n"
           "Just press Enter to keep one you gave before.")
     given = {}
-    for key, label in zip(KEYS, ("SwitchBot token", "SwitchBot secret key", "Govee API key")):
+    for key, label in zip(KEYS, ("SwitchBot token", "SwitchBot secret key", "Govee API key (none? press Enter)")):
         value = ask(f"{label}: ").strip()
         if value and not re.fullmatch(r"[\x21-\x7e]{8,300}", value):
             print("That doesn't look like a key (it has a space in it, or it's too short). Nothing saved; start again.")
@@ -561,6 +592,9 @@ def _main(args: list[str]) -> None:
         parts = (what,) if what in PARTS else PARTS
         controller.off() if what == "off" else controller.cozy(parts)
         time.sleep(AGAIN_S + 2 * TIMEOUT_S if controller.switchbot.ready() and what not in ("lights", "music") else 0)
+        if "lights" in parts and what != "off" and not controller.govee.ready():
+            print("The slow fade runs for a minute here (Rocky himself keeps it going). Ctrl+C stops it.")
+            time.sleep(60)
     else:
         print(__doc__)
 

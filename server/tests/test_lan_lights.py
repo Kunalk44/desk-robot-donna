@@ -1,0 +1,188 @@
+"""The lights without a Govee key (brain/lan_lights.py): real UDP on this computer, to a made-up lamp."""
+import contextlib
+import io
+import json
+import socket
+import threading
+import time
+import unittest
+from unittest import mock
+
+from brain import lan_lights
+from brain.lan_lights import Lan, LanError, Lights
+
+
+def udp():
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.bind(("127.0.0.1", 0))
+    return s
+
+
+class Lamp:
+    def __init__(self, sku="H6076"):
+        self.sku, self.got, self.on, self.color, self.deaf, self.stuck = sku, [], False, {"r": 1, "g": 1, "b": 1}, False, False
+        self.scans, self.commands, free = udp(), udp(), udp()
+        self.reply = free.getsockname()[1]
+        free.close()
+        for s, fn in ((self.scans, "_scan"), (self.commands, "_command")):
+            threading.Thread(target=self._serve, args=(s, fn), daemon=True).start()
+
+    def _serve(self, s, fn):
+        while True:
+            try:
+                raw = s.recv(4096)
+            except OSError:
+                return
+            if not raw:
+                return                                  # (closed)
+            if not self.deaf and raw != b"noise":       # (meant for a closed port that this one got)
+                out = getattr(self, fn)(json.loads(raw)["msg"])
+                if out:
+                    s.sendto(b"noise", ("127.0.0.1", self.reply))
+                    s.sendto(json.dumps({"msg": out}).encode(), ("127.0.0.1", self.reply))
+
+    def _scan(self, m):
+        return {"cmd": "scan", "data": {"device": "AA:BB", "sku": self.sku, "ip": "8.8.8.8"}}
+
+    def _command(self, m):
+        if m["cmd"] == "devStatus":
+            return {"cmd": "devStatus", "data": {"onOff": int(self.on), "brightness": 40, "color": self.color,
+                                                 "colorTemInKelvin": 0}}
+        self.got.append((m["cmd"], m["data"]))
+        if m["cmd"] == "turn" and not self.stuck:
+            self.on = bool(m["data"]["value"])
+        if m["cmd"] == "colorwc":
+            self.color = m["data"]["color"]
+
+    def lan(self):
+        return Lan(self.scans.getsockname(), self.reply, self.commands.getsockname()[1])
+
+    def close(self):
+        for s in (self.scans, self.commands):
+            with contextlib.suppress(OSError):
+                s.shutdown(socket.SHUT_RDWR)
+            s.close()
+
+
+class LanTests(unittest.TestCase):
+    def setUp(self):
+        self.lamp = Lamp()
+        self.lan = self.lamp.lan()
+        self.addCleanup(self.lamp.close)
+        self.addCleanup(lambda: setattr(self.lan, "_glow", -1))
+        for p in (mock.patch.object(lan_lights, "SCAN_S", 0.2), mock.patch.object(lan_lights, "ANSWER_S", 0.2),
+                  mock.patch.object(lan_lights, "STEP_S", 0.02), contextlib.redirect_stdout(io.StringIO())):
+            p.__enter__()
+            self.addCleanup(p.__exit__, None, None, None)
+
+    def colors(self):
+        return [d["color"] for c, d in self.lamp.got if c == "colorwc"]
+
+    def test_on_glows_and_off_ends_it(self):
+        self.assertEqual(self.lan.switch_all(True), (["the lamp"], []))
+        self.assertTrue(self.lamp.on)
+        self.assertIn(("brightness", {"value": 40}), self.lamp.got)
+        time.sleep(0.4)
+        self.assertGreater(len(self.colors()), 3)
+        self.assertEqual(self.lan.switch_all(False), (["the lamp"], []))
+        time.sleep(0.1)
+        n = len(self.lamp.got)
+        time.sleep(0.3)
+        self.assertEqual(len(self.lamp.got), n)
+        self.assertFalse(self.lamp.on)
+
+    def test_he_leaves_a_light_someone_changed(self):
+        for change in (lambda: setattr(self.lamp, "on", False), lambda: setattr(self.lamp, "_command", self.blue)):
+            with mock.patch.object(lan_lights, "LOOK_EVERY_S", 0.15):
+                self.lan.switch_all(True)
+                change()
+                time.sleep(0.6)
+                n = len(self.lamp.got)
+                time.sleep(0.3)
+                self.assertEqual(len(self.lamp.got), n)
+
+    def blue(self, m):
+        if m["cmd"] == "devStatus":
+            return {"cmd": "devStatus", "data": {"onOff": 1, "color": {"r": 0, "g": 0, "b": 255}}}
+        self.lamp.got.append((m["cmd"], m["data"]))
+
+    def test_an_untouched_light_keeps_glowing(self):
+        with mock.patch.object(lan_lights, "LOOK_EVERY_S", 0.1):
+            self.lan.switch_all(True)
+            time.sleep(0.8)
+            n = len(self.colors())
+            time.sleep(0.3)
+            self.assertGreater(len(self.colors()), n)
+
+    def test_a_light_that_is_gone_or_wont_is_said(self):
+        self.assertEqual(self.lan.switch_all(False)[1], [])
+        self.lamp.stuck = True
+        self.assertEqual(self.lan.switch_all(True), ([], ["the lamp didn't turn on"]))
+        self.lamp.deaf = True
+        self.assertEqual(self.lan.switch_all(True), ([], ["the lamp didn't answer"]))
+
+    def test_nothing_answers(self):
+        self.lamp.deaf = True
+        with self.assertRaisesRegex(LanError, "LAN Control"):
+            Lights(self.lan, mac=False).all(True)
+
+    def test_the_port_is_taken(self):
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.bind(("", self.lamp.reply))
+            with self.assertRaisesRegex(LanError, "another program"):
+                self.lan.scan()
+
+    def shortcuts(self, *have, code=0, then=lambda: None):
+        self.ran = []
+
+        def run(argv, timeout):
+            if argv[1] == "list":
+                return 0, "\n".join(have), ""
+            self.ran.append(argv[2])
+            then()
+            return code, "", "no"
+        return Lights(self.lan, run, mac=True)
+
+    def test_the_shortcut_does_it_and_the_lamp_is_only_asked(self):
+        lights = self.shortcuts("Movie", "Rocky Lights Cozy", then=lambda: setattr(self.lamp, "on", True))
+        self.assertIn("the lamp is on", lights.all(True))
+        self.assertEqual(self.ran, ["Rocky Lights Cozy"])
+        self.assertEqual(self.lamp.got, [])               # its real effect isn't painted over
+
+    def test_the_shortcut_ran_and_nothing_happened(self):
+        with mock.patch.object(lan_lights, "WATCH_S", 0.3), self.assertRaisesRegex(LanError, "the lamp isn't on yet"):
+            self.shortcuts("Rocky Lights Cozy").all(True)
+
+    def test_the_shortcut_ends_his_own_fade(self):
+        self.lan.switch_all(True)
+        self.shortcuts("Rocky Lights Cozy").all(True)
+        time.sleep(0.1)
+        n = len(self.lamp.got)
+        time.sleep(0.2)
+        self.assertEqual(len(self.lamp.got), n)
+
+    def test_a_failed_or_missing_shortcut_falls_back_to_the_wifi(self):
+        self.assertIn("the lamp", self.shortcuts("Rocky Lights Cozy", code=1).all(True))
+        self.assertTrue(self.lamp.on)
+        self.assertEqual(self.shortcuts("Rocky Lights Cozy").all(False), "off: the lamp")
+        self.assertEqual(self.ran, [])
+
+    def test_both_when_asked_for(self):
+        with mock.patch.dict("os.environ", {"GOVEE_LAN": "on"}):
+            self.assertIn("the lamp", self.shortcuts("Rocky Lights Cozy").all(True))
+        self.assertTrue(self.ran and self.lamp.got)
+
+
+class FadeTests(unittest.TestCase):
+    def test_the_colors_stay_warm_and_move_slowly(self):
+        for palette in (lan_lights.LAMP, lan_lights.TV):
+            before = lan_lights.color_at(palette, 0)
+            for i in range(1, 400):
+                r, g, b = now = lan_lights.color_at(palette, i * lan_lights.STEP_S)
+                self.assertTrue(r >= 200 and g <= 165 and b <= 60, now)          # never white, pink or blue
+                self.assertLess(max(abs(x - y) for x, y in zip(now, before)), 20)
+                before = now
+
+
+if __name__ == "__main__":
+    unittest.main()

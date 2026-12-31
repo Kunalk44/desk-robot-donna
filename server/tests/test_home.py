@@ -86,7 +86,8 @@ class Sonos:
 class Base(unittest.TestCase):
     def setUp(self):
         self.cloud, self.sonos, self.outside = Cloud(), Sonos(), 40.0
-        self.home = home.Home(home.SwitchBot(self.cloud), home.Govee(self.cloud), self.sonos)
+        nearby = SimpleNamespace(all=mock.Mock(return_value="the lamp"), shortcut=lambda on: None)
+        self.home = home.Home(home.SwitchBot(self.cloud), home.Govee(self.cloud), self.sonos, nearby)
         self.home.govee.settle = 0
         self.log = io.StringIO()
         for p in (mock.patch.dict(os.environ, KEYS), mock.patch.object(home, "AGAIN_S", 0.05),
@@ -257,6 +258,18 @@ class HomeTests(Base):
         self.home.sonos = music.Sonos(discover=lambda: [den])
         self.assertIn("the music is paused", self.home.off(["music"]).good)
         self.assertEqual(paused, [1])
+
+    def test_without_a_govee_key_the_lights_go_over_the_wifi(self):
+        with mock.patch.dict(os.environ, {"GOVEE_API_KEY": ""}):
+            self.assertIn("the lamp", self.ask())
+            self.assertEqual(self.home.nearby.all.call_args[0][0], True)
+            self.assertEqual(self.cloud.set, [])
+            self.home.nearby.all.side_effect = home.lan_lights.LanError("no light answered")
+            self.assertIn("lights: no light answered", self.ask())
+            with mock.patch.dict(os.environ, {"GOVEE_LAN": "off"}):
+                self.assertIn("Govee isn't set up", self.ask())
+        self.ask()
+        self.assertTrue(self.cloud.set)
 
     def test_no_keys_no_ability(self):
         with mock.patch.dict(os.environ, {k: "" for k in home.KEYS}):
