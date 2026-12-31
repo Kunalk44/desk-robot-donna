@@ -41,7 +41,8 @@ AWAKE_S, AWAKE_WAIT_S = 10.0, 2.0     # awake(): an answer is good this long, an
 FLAGS_S = 0.6          # after connecting, how long it may take to say what it can do right now
 MAX_NAMES = 60
 LOOK_S = 10.0          # waiting for it to wake: a new connection this often, as an open one may not hear of it
-RETRY_S = 60.0         # ... or this long after it couldn't be reached
+RETRY_S = (3.0,) * 20 + (30.0,)     # ... or this long after it couldn't be reached: soon at first, as it refuses now
+                       # and then (going to sleep, maybe) and could wake up unseen; the last one from then on
 SAID = {"on": "The Apple TV was told to wake up.", "off": "The Apple TV was told to go to sleep.",
         "play": "Play was sent to the TV.", "pause": "Pause was sent to the TV.",
         "next": "Next was sent to the TV.", "previous": "Previous was sent to the TV.",
@@ -96,11 +97,10 @@ def pick(asked: str, names: list[str]) -> str | None:
 
 # "Pause the TV" as the speech recognizer writes it down: "paws for TV", "posta TV".
 _TV = r"(?:the |a |for |at |to |my |our |this )*(?:apple )?(?:tv|t v|tele|television)"
-# Any one word like that will do ("Paul the TV", "Boswell TV"), if it isn't another request, or something to open.
-_NOT_PAUSE = ("play|playing|put|previous|power|please|prime|peacock|pluto|paramount|plex|pbs|philo|buy|buying|big|bigger|back|"
-              "bring|best|be|been|better|both|broken|but|by|bbc|bet|bravo|britbox|black|blue|begin|press|pair|plug|point|"
-              "print|bedroom|pick|program|public|behind|below|beside|before|boot|brighter|problem|price|people|probably")
-_PAUSE = re.compile(rf"(?:please |can you |could you )*(?:pause it|(?!(?:{_NOT_PAUSE})\b)[pb]\w{{2,8}})(?: s)? ?{_TV}(?: please| now)*")
+# Any one word that sounds like it will do ("Paul the TV", "Boswell TV"): p or b, a dark vowel, then an s or "ul".
+_NOT_PAUSE = ("basketball|baseball|basement|basic|basically|busy|bus|business|boost|bose|buys|past|password|possible|possibly|"
+              "public|pull|bull|full|because")
+_PAUSE = re.compile(rf"(?:please |can you |could you )*(?:pause it|pause|(?!(?:{_NOT_PAUSE})\b)[pb][aou]\w{{0,3}}(?:s|z|ce|ul)\w{{0,5}})(?: s)? ?{_TV}(?: please| now)*")
 # "Hey Rocky" written down as "here are Rocky's": what comes after it, if that is plainly for the TV.
 _HEY = r"(?:(?:hey|he|her|hi|here|hear|are|a|ok|okay|eh|hay|the) ){0,3}rocky ?s? "     # (not "did Rocky ...")
 _AFTER_NAME = re.compile(rf"{_HEY}((?:please )?(?:(?:turn|switch) (?:on|off) {_TV}|(?:turn|switch) {_TV} (?:on|off))"
@@ -220,18 +220,20 @@ class AppleTV:
 
     async def _next_wake(self, going) -> bool:
         from pyatv.const import PowerState
-        slept, told = False, False
+        slept, failed = False, 0
         while going():
             try:
                 tv = await asyncio.wait_for(self._connect(), ENOUGH_S)
             except (NotDone, TimeoutError) as e:
-                if not told:
+                if failed == 2:          # (once or twice is nothing)
                     print(f"(Apple TV: can't see if it wakes, still trying: {e or 'no answer'})")
-                told = True
                 self._at = None
-                await asyncio.sleep(RETRY_S)
+                await asyncio.sleep(RETRY_S[min(failed, len(RETRY_S) - 1)])
+                failed += 1
                 continue
-            told = False
+            if failed > 2:
+                print("(Apple TV: it answers again)")
+            failed = 0
             ears = _Ears()
             try:
                 tv.listener = tv.power.listener = ears      # (kept only weakly there)
@@ -489,7 +491,8 @@ class AppleTV:
                 raise NotDone("the Apple TV doesn't accept this computer any more. Say it has to be paired again: "
                               "python -m brain.appletv setup") from None
             except Exception as e:      # (pyatv has no error of its own that covers the others)
-                print(f"(Apple TV: connecting: {type(e).__name__})")
+                why = f": {e}" if isinstance(e, exceptions.ProtocolError) else ""     # (names the step, never the key)
+                print(f"(Apple TV: connecting: {type(e).__name__}{why})")
         self._at = None
         raise NotDone("the Apple TV didn't let you connect. Say that, short")
 

@@ -35,13 +35,13 @@ class PickTests(unittest.TestCase):
 class HeardTests(unittest.TestCase):
     def test_misheard_requests(self):
         with mock.patch.dict(os.environ, {"APPLE_TV_ID": "x", "APPLE_TV_KEY": "y"}):
-            for said in ("posta TV", "Paws for TV.", "Pause the T.V.", "pose the TV please", "Paul the TV", "Paul's the TV", "Boswell TV", "Here are Rocky's paws the TV"):
+            for said in ("posta TV", "Paws for TV.", "Pause the T.V.", "pose the TV please", "Paul the TV", "Paul's the TV", "Boswell TV", "Pause it TV", "Paused the TV", "Balls TV", "Pores the TV", "Here are Rocky's paws the TV"):
                 self.assertEqual(appletv.heard(said), "Pause the TV.", said)
             self.assertEqual(appletv.heard("Here are Rocky's turn on the TV."), "Turn on the tv.")
             self.assertEqual(appletv.heard("He Rocky switch the TV off"), "Switch the tv off.")
             for said in ("Don't pause the TV", "Why did you pause the TV?", "What is a paws?", "Post a letter",
                          "Did Rocky turn on the TV", "Alex asked Rocky to turn on the TV", "Turn on the TV",
-                         "Is there a post about TV?", "I paused the TV", "Play the TV", "Prime TV", "Put the TV on", "Open Pluto TV", "Pluto TV", "What about TV", ""):
+                         "Is there a post about TV?", "I paused the TV", "Play the TV", "Prime TV", "Bye TV", "Buy a TV", "Big TV", "Better TV", "Basketball TV", "Basement TV", "Pay TV", "Party TV", "Pull the TV", "Put the TV on", "Open Pluto TV", "Pluto TV", "What about TV", ""):
                 self.assertEqual(appletv.heard(said), said)
         self.assertEqual(appletv.heard("posta TV"), "posta TV")       # no Apple TV here
 
@@ -321,6 +321,19 @@ class StandInTests(unittest.TestCase):
         self.tv.cut(3)
         self.assertTrue(woke.wait(4))
 
+    def test_refused_while_it_falls_asleep(self):
+        self.paired()
+        with mock.patch.object(appletv, "RETRY_S", (0.05,)), mock.patch.object(appletv, "LOOK_S", 0.05):
+            woke = self.wait()
+            self.until(lambda: self.tv.listening)
+            self.tv.refuse, self.tv.state = True, 1
+            self.assertFalse(woke.wait(0.5))
+            links = self.tv.listening
+            self.tv.refuse = False
+            self.until(lambda: self.tv.listening > links)
+            self.tv.state = 3
+            self.assertTrue(woke.wait(4))
+
     def test_nothing_happens_once_something_else_was_asked(self):
         self.paired()
         self.tv.state = 1
@@ -435,7 +448,7 @@ class StandIn:
     def __init__(self):
         self.got, self.state, self.apps, self.gone, self.silent = [], 3, APPS, False, False
         self.loop, up = asyncio.new_event_loop(), threading.Event()
-        self.stuck = False
+        self.stuck = self.refuse = False
         self.links, self.talks, self.listening, self.volume = [], [], 0, None     # (volume: 0 to 1, or it has none)
 
         def run():
@@ -492,6 +505,9 @@ class StandIn:
                 self.buffer, self.box = b"", None
 
             def connection_made(self, transport):
+                if tv.refuse:
+                    self.transport = transport
+                    return transport.abort()
                 self.transport = transport
                 tv.links.append(transport)
                 tv.talks.append(self)
