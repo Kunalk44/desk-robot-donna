@@ -228,9 +228,15 @@ class LanTests(unittest.TestCase):
         time.sleep(0.2)
         self.assertEqual(len(self.lamp.got), n)
 
-    def test_a_failed_or_missing_shortcut_falls_back_to_the_wifi(self):
-        self.assertIn("the lamp", self.shortcuts("Rocky Lights Cozy", code=1).all(True))
-        self.assertTrue(self.lamp.on)
+    def test_a_failed_shortcut_is_said_and_the_wifi_does_what_it_can(self):
+        for lan in ("", "on"):
+            self.lamp.on = False
+            with mock.patch.dict("os.environ", {"GOVEE_LAN": lan}), \
+                    self.assertRaisesRegex(LanError, r"Cozy failed \(.*the lamp.* worked\)"):
+                self.shortcuts("Rocky Lights Cozy", code=1).all(True)
+            self.assertTrue(self.lamp.on)
+
+    def test_a_missing_shortcut_falls_back_to_the_wifi(self):
         self.assertEqual(self.shortcuts("Rocky Lights Cozy").all(False), "off: the lamp")
         self.assertEqual(self.ran, [])
 
