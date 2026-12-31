@@ -2310,10 +2310,15 @@ def home_allowed(spoken_at: float | None, question: str) -> bool:
             and time.time() - _home_ok_at < HOME_YES_S and len(question.split()) <= 4)
 
 
+HOME_SEEN_S = 30.0       # s that a face of the crew still counts when he can't place the voice
+HOME_VOICE = 0.20        # and the voice must be at least this much like one of theirs (one of them, from the
+                         # sofa with the TV on, was 0.27 to 0.60; how strangers score there hasn't been measured)
+
+
 def home_known(spoken_at: float | None, question: str) -> bool:
     """Whether whoever asked may change things at home (home.py): someone who lives here, by their voice; or, when he
-    can't place the voice, one of them in view and his name said. Saying "I'm Alex" isn't enough, and neither is his name
-    alone while he can't tell people apart (right after a start). Typed on this
+    can't place the voice, his name said, and one of them in view or seen just before (home_seen()). Saying "I'm Alex"
+    isn't enough, and neither is his name alone while he can't tell people apart (right after a start). Typed on this
     computer: yes; a note from the brain itself, that nobody asked: no."""
     if spoken_at is None:
         return not from_us(question)
@@ -2324,14 +2329,42 @@ def home_known(spoken_at: float | None, question: str) -> bool:
     if spoken_at >= _call_until:
         return False         # (without his name, a voice he can't place could be the TV)
     view, _ = people.recognizer.during(spoken_at, time.time())
-    return any(n.lower() in crew for n in view)
+    return any(n.lower() in crew for n in view) or home_seen(spoken_at, crew, s)
+
+
+def home_seen(spoken_at: float, crew: set[str], s: who.Speaker | None) -> bool:
+    """One of the crew was recognized in the last HOME_SEEN_S, no one else since, and the voice doesn't say otherwise."""
+    if s is None or s.started_at != spoken_at:
+        why = "no word on the voice"
+    elif s.how.startswith("said") and (s.name or "").lower() not in crew:
+        why = "they say they're someone else"
+    elif s.guess.name and s.guess.name.lower() not in crew:
+        why = "sounds more like a guest"
+    elif s.guess.name and s.guess.score < HOME_VOICE:
+        why = f"sounds like none of the crew ({s.guess.score:.2f})"
+    else:
+        name, at, why = people.recognizer.lately(crew, spoken_at - HOME_SEEN_S, time.time())
+        if name:
+            print(f"  (home: counts as {name}, recognized {max(0.0, spoken_at - at):.0f} s before)")
+            return True
+    print(f"  (home: not sure it's one of the crew: {why})")
+    return False
+
+
+def home_guest(spoken_at: float | None) -> bool:
+    """He knows the voice, and they don't live here."""
+    s = who.asker.current()
+    if s is None or s.started_at != spoken_at or not s.name or s.how.startswith("said"):
+        return False
+    p = people.roster().get(s.name.lower())
+    return not (p and p["home"])
 
 
 async def home_good_night(started_at: float, norm: str) -> str:
     """"Good night, Rocky": the lights, heating and music off. Returns what he says about it."""
     who.asker.hear(await voice_turn(started_at), norm, started_at)
     if not home_allowed(started_at, norm):
-        return home.LINES["who"]
+        return home.LINES["guest night" if home_guest(started_at) else "who night"]
     return home.night_line(await asyncio.get_running_loop().run_in_executor(None, home.controller.off))
 
 
@@ -2602,7 +2635,7 @@ async def converse(question: str, ended_at: float | None = None, heard_at: float
         print(f"  (who: {speaker.name or 'not sure'}, {speaker.confidence:.0%}"
               f"{f', maybe {speaker.maybe}' if speaker.maybe else ''}; {speaker.how or 'nothing to go by'})")
         who.asker.learn(turn, speaker)
-    home.controller.new_turn(home_allowed(spoken_at, question))
+    home.controller.new_turn(home_allowed(spoken_at, question), home_guest(spoken_at))
     asked_by = sure_speaker(spoken_at)      # a name only when he's sure, else None (typed: always None)
     memory.context.speaker = asked_by       # whose memories he may use in this reply
     memory.context.in_view = [n for n in people.recognizer.here() if not people.recognizer.hides(n)]
