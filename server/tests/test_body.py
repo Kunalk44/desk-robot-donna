@@ -17,6 +17,7 @@ class FakeTracker:
                        "tilt": Motion(config.TRACK_TILT_SPEED, config.TRACK_TILT_ACCEL)}
         self.enabled = self.attending = self.tilt_locked = False
         self._move = self._rescue = self._top = None
+        self.stuck_until = 0.0
         self.view, self.offset = View(), (0.0, 0.0)
 
     def may_tilt(self, to=None):
@@ -207,7 +208,7 @@ class BodyTests(unittest.TestCase):
         self.assertEqual(robot.last("tilt"), 0.0)
 
     def test_stays_inside_the_neck_limits(self):
-        robot, _, b = self.make(pan=config.TRACK_PAN_LIMIT, tilt=config.TRACK_TILT_MAX)
+        robot, _, b = self.make(pan=config.TRACK_PAN_MAX, tilt=config.TRACK_TILT_MAX)
 
         async def go():
             b.speaking("excited")
@@ -217,7 +218,7 @@ class BodyTests(unittest.TestCase):
         run(go())
         for axis, deg in robot.sent:
             if axis == "pan":
-                self.assertLessEqual(abs(deg), config.TRACK_PAN_LIMIT)
+                self.assertLessEqual(abs(deg), config.TRACK_PAN_MAX)
             else:
                 self.assertLessEqual(deg, config.TRACK_TILT_MAX)
 

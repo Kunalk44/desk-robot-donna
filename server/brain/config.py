@@ -449,7 +449,9 @@ TRACK_PAN_SIGN = 1         # flip to -1 if the head turns AWAY from you
 TRACK_TILT_SIGN = 1        # flip to -1 if it nods the wrong way
 # The head's range, used everywhere the brain moves it (tracking, `look`, the dashboard's sliders, what the model
 # is told it can do).
-TRACK_PAN_LIMIT = 95.0     # must match PAN_MIN/MAX_DEG in firmware config.h
+PAN_REACH = 95.0           # all the neck can do: must match PAN_MIN/MAX_DEG in firmware config.h
+# How far he turns to his left (-) and right, whoever moves the head. Set in Settings > Vision (vision.pan_left, pan_right).
+TRACK_PAN_MIN, TRACK_PAN_MAX = -PAN_REACH, PAN_REACH
 # Tilt: the lowest and highest he looks, whoever moves the head. Set in Settings > Vision (vision.tilt_down, tilt_up);
 # the firmware's own limit is 85 each way (TILT_MIN/MAX_DEG), and by design the head clears 94 down and 99 up.
 # neck.measure_tilt() finds how far it really goes and still comes back. These are the settings' defaults: as far as
@@ -473,15 +475,23 @@ TILT_REST_S = 5.0          # the head didn't tilt when told to: no tilt is sent 
 TRACK_LATENCY_S = 0.4      # camera -> brain delay plus servo lag, seconds (measured 0.18-0.38)
 TRACK_PAN_SPEED, TRACK_PAN_ACCEL = 150.0, 450.0     # = PAN_MAX_SPEED, PAN_ACCEL
 TRACK_TILT_SPEED, TRACK_TILT_ACCEL = 160.0, 600.0   # = TILT_MAX_SPEED, TILT_ACCEL
-NECK_REST_S = 600.0        # the neck failed to turn three times in a row: leave it alone this long (tracker.RESTS)
+NECK_REST_S = 30.0         # the neck failed to turn three times in a row: only one try this often (tracker.RESTS)
+PAN_JAM_FROM = 40.0        # it failed to turn from this far out or further: that side ends ...
+PAN_JAM_LESS = 20.0        # ... this many deg before that spot ...
+PAN_JAM_S = 1800.0         # ... for this long
 
 # Facing whoever talks to him (finder.py): spoken to and no one he knows in view, he looks round until he finds them,
 # then stays on them. Off until switched on: Settings > Vision, or "look at us when we talk".
 FACE_TALKER = False
 FACE_TALKER_ON_PHRASES = ["look at me when i talk", "look at us when we talk", "look at whoever"]
 FIND_MAX_S = 15.0          # the longest he looks round, once per time he's spoken to
-FIND_AGAIN_S = 20.0        # found no one: not again for this long, unless you say his name
+FIND_AGAIN_S = 8.0         # found no one: not again for this long, unless you say his name
 FIND_TILT = 15.0           # looks a little up: he sits on a desk, faces are above him
+
+def pan_in(deg: float) -> float:
+    """A pan command, kept inside how far he may turn."""
+    return max(TRACK_PAN_MIN, min(TRACK_PAN_MAX, deg))
+
 
 # How many conversation turns to remember before forgetting the oldest.
 MAX_HISTORY_TURNS = 20

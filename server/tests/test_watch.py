@@ -268,7 +268,7 @@ class HeadTests(unittest.TestCase):
 
     def test_never_past_the_limits(self):
         self.assertEqual(self.look("down", 500)[1], config.TRACK_TILT_MIN)
-        self.assertEqual(self.look("right", 500)[0], config.TRACK_PAN_LIMIT)
+        self.assertEqual(self.look("right", 500)[0], config.TRACK_PAN_MAX)
 
     def test_the_watch_follows_where_you_point_him(self):
         main.watch_pose = (0.0, 0.0)

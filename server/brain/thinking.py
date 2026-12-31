@@ -140,7 +140,7 @@ TOOLS = [
                 "is and whether it is at a limit. With see true you get a fresh camera image "
                 "afterwards; describe only what that image shows. With see false there is "
                 "no picture: just say where your head went, nothing about the room. Your neck turns up "
-                f"to {config.TRACK_PAN_LIMIT:.0f} degrees left or right and tilts up to "
+                f"to {config.PAN_REACH:.0f} degrees left or right and tilts up to "
                 f"{config.TRACK_TILT_MAX:.0f} degrees up or {-config.TRACK_TILT_MIN:.0f} down. "
                 "When a person asks you to look at them or find them, use direction person: you search all round "
                 "for them, right after your line, and tell them then whether you found them. So only say that you will "

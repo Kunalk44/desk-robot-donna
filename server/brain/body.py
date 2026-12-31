@@ -234,7 +234,7 @@ class Body:
                 return True              # skipped: he's turning after the person he's talking to
             pan, tilt = pose
         else:
-            pan = round(max(-config.TRACK_PAN_LIMIT, min(config.TRACK_PAN_LIMIT, rp + dpan)), 1)
+            pan = round(config.pan_in(rp + dpan), 1)
             tilt = round(max(config.TRACK_TILT_MIN, min(config.TRACK_TILT_MAX, rt + dtilt)), 1)
         if pan != last[0]:
             await self.send({"type": "pan", "deg": pan})

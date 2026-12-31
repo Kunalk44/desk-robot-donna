@@ -69,6 +69,8 @@ SCHEMA: dict[str, dict[str, tuple]] = {
         "perception":       (True, "bool", None),        # local detectors: faces, and hands for a wave
         "gestures":         (True, "bool", None),        # a wave wakes him
         "face_talker":      (False, "bool", None),       # turns to whoever talks to him (finder.py)
+        "pan_left":         (75.0, "float", (20.0, 95.0)),    # how far he turns to his left and right, whoever moves his
+        "pan_right":        (75.0, "float", (20.0, 95.0)),    # head (config.TRACK_PAN_MIN, _MAX). 95 is all there is
         "tilt_up":          (40.0, "float", (15.0, 85.0)),    # how far his head tilts up and down, in degrees,
         "tilt_down":        (57.0, "float", (15.0, 85.0)),    # whoever moves it (config.TRACK_TILT_MAX, _MIN)
         "stream":           ("vga", "choice", ("qvga", "vga")),   # the camera stream: 320x240 or 640x480

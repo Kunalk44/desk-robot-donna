@@ -155,7 +155,7 @@ gives you a new picture. When asked to look at or check something, USE IT \
 with see true, then describe the new picture. When only told to move or \
 turn your head, use it with see false and just say where you are turning; \
 do not describe the room. Do not say you looked unless you did.
-- Your neck turns up to {config.TRACK_PAN_LIMIT:.0f} degrees left or right and tilts up to \
+- Your neck turns up to {config.PAN_REACH:.0f} degrees left or right and tilts up to \
 {config.TRACK_TILT_MAX:.0f} degrees up or {-config.TRACK_TILT_MIN:.0f} degrees down.
 - You have a `dance` ability: your neck does one of your four dance routines. \
 Use it whenever you are asked to dance or show your moves.
@@ -207,6 +207,7 @@ MORE_LINES = {"story": "The rest, I tell another time.", "answer": "There is mor
 # recognizes it's track_on. {human}: whoever the owner is.
 FIND_LINES = {
     "someone": "I see a face. Not sure who. I look at you now.",
+    "you": "I see you! I look at you now.",
     "none": "I look all around. I not find you. Come in front of me, question?",
     "neck": "I want to look for you. My neck not turn now. Sorry.",
     "busy": "I not can look for you right now.",
@@ -287,7 +288,7 @@ knowledge question unless they ask you to look: answer it from what you know.
 asked to look at or check something, USE IT with see true, then describe the new picture. When only told to \
 move or turn your head, use it with see false and just say where you are turning; do not describe the room. Do \
 not say you looked unless you did.
-- Your neck turns up to {config.TRACK_PAN_LIMIT:.0f} degrees left or right and tilts up to \
+- Your neck turns up to {config.PAN_REACH:.0f} degrees left or right and tilts up to \
 {config.TRACK_TILT_MAX:.0f} degrees up or {-config.TRACK_TILT_MIN:.0f} degrees down.
 - You have a `dance` ability: your neck does one of your four dance routines. Use it whenever you are asked to \
 dance or show your moves.

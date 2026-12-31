@@ -145,7 +145,7 @@ def _safe_move(payload: dict) -> dict | None:
             tracker.tilt_locked or (axis == "tilt" and not tracker.may_tilt(deg))):
         return None
     lo, hi = (config.TRACK_TILT_MIN, config.TRACK_TILT_MAX) if axis == "tilt" else (
-        -config.TRACK_PAN_LIMIT, config.TRACK_PAN_LIMIT)
+        config.TRACK_PAN_MIN, config.TRACK_PAN_MAX)
     return {**payload, "deg": max(lo, min(hi, deg))}
 
 
@@ -472,7 +472,7 @@ async def look(args: dict) -> tuple:
         return ("Say where to look: left, right, up, down, level, or center.", None)
     if head_off() or (move_tilt and tracker is not None and not tracker.may_tilt(tilt)):
         return (f"The head did not move: {head_off() or 'it is resting for a few seconds'}. Say so.", None)
-    pan = max(-config.TRACK_PAN_LIMIT, min(config.TRACK_PAN_LIMIT, pan))
+    pan = config.pan_in(pan)
     tilt = max(config.TRACK_TILT_MIN, min(config.TRACK_TILT_MAX, tilt))
 
     let_go()
@@ -692,7 +692,9 @@ def find_line(how: str, name: str) -> tuple[str, str]:
     """What he says about it, and with which face."""
     if how == "found":
         return personality.LINES["track_on"].replace(config.HUMAN_NAME, name), "happy"
-    return personality.FIND_LINES[how], "happy" if how == "someone" else "sad"
+    if how == "someone" and tracker is not None and tracker.guess:
+        how = "you"          # a face he can't place, but he knows the voice
+    return personality.FIND_LINES[how], "happy" if how in ("someone", "you") else "sad"
 
 
 _search: asyncio.Task | None = None      # he was asked to look for them, and is at it
@@ -1166,6 +1168,7 @@ def apply_settings(s: dict) -> None:
     config.OPENERS, config.OPENERS_ASLEEP = r["openers"], r["openers_asleep"]
     v = s["vision"]
     config.TRACK_TILT_MAX, config.TRACK_TILT_MIN = v["tilt_up"], -v["tilt_down"]
+    config.TRACK_PAN_MIN, config.TRACK_PAN_MAX = -v["pan_left"], v["pan_right"]
     config.VISION_EVERY_QUESTION = v["every_question"]
     config.SNAPSHOT_SIZE = "" if v["snapshot"] == "off" else v["snapshot"]
     config.PERCEPTION = v["perception"]
@@ -2667,7 +2670,7 @@ def console_state() -> dict:
         "loudness": {"db": round(loudness.db, 1), "meters": loudness.meters and round(loudness.meters, 1)},
         "speaker_out": speaker_out,
         "camera_rotate": config.CAMERA_ROTATE,
-        "limits": {"pan": config.TRACK_PAN_LIMIT, "tilt": [config.TRACK_TILT_MIN, config.TRACK_TILT_MAX]},
+        "limits": {"pan": [config.TRACK_PAN_MIN, config.TRACK_PAN_MAX], "tilt": [config.TRACK_TILT_MIN, config.TRACK_TILT_MAX]},
         "tuning": {k: getattr(config, k) for k in TUNABLE},
         "speech": speech_now.snapshot() if speech_now is not None else None,   # his words as he says them
         "computer": computer.controller.status(),
@@ -2724,7 +2727,7 @@ async def _console_command(action: str, payload: dict) -> dict:
     elif action == "face_restore":
         await send_face_pack()
     elif action == "head":
-        pan = _number(payload, "pan", -config.TRACK_PAN_LIMIT, config.TRACK_PAN_LIMIT)
+        pan = _number(payload, "pan", config.TRACK_PAN_MIN, config.TRACK_PAN_MAX)
         tilt = _number(payload, "tilt", config.TRACK_TILT_MIN, config.TRACK_TILT_MAX)
         if head_off():
             raise ValueError(head_off())
@@ -2809,7 +2812,7 @@ async def _console_command(action: str, payload: dict) -> dict:
         # {"reach": 20}: measure how far the head really turns, up to that many degrees each way (neck.py). The answer
         # is in the log and in /status (neck_check). {"axis": "tilt", "reach": 30}: the same up and down; reach 85
         # finds how far he can go and still come back ("up", "down" in the answer), as far as the two settings allow
-        reach = _number(payload, "reach", 15, config.TRACK_PAN_LIMIT)
+        reach = _number(payload, "reach", 15, min(-config.TRACK_PAN_MIN, config.TRACK_PAN_MAX))
         if robot_socket is None or tracker is None:
             raise ValueError("the robot isn't connected")
         tilting = payload.get("axis") == "tilt"
@@ -3002,6 +3005,8 @@ async def head_loop() -> None:
         if tracking != was_tracking:
             print("tracking: face found — head follows" if tracking else "tracking: face lost — head stays put")
             was_tracking = tracking
+            if not tracking and finder is not None and config.FACE_TALKER and not head_held:
+                finder.lost()            # not far, probably
         if pan is not None:
             await send_to_robot({"type": "pan", "deg": pan})
         if tilt is not None:
@@ -3260,9 +3265,8 @@ def look_for_talker(called: bool, question: str = "") -> bool:
     told where to look. True if his head is on its way, or on someone already."""
     if finder is None or not config.FACE_TALKER or head_held or (question and wants_camera(question)):
         return False
-    if finder.active or ((tracker.attending or tracker.enabled) and time.time() - tracker.last_seen < 1.5
-                         and finder.speaker() in (None, tracker.who)):
-        return True          # looking already, or facing them
+    if finder.facing():
+        return True
     finder.spoken_to(called)
     return finder.active
 

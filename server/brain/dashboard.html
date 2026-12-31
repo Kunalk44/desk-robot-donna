@@ -750,6 +750,11 @@
           <div class="set"><label class="check"><input type="checkbox" name="vision.perception" aria-describedby="vphint"> Notice faces and waves</label>
             <p class="hint" id="vphint">Two small models on this computer (nothing leaves it): faces (smiling, looking at him, how far; a one-line note next to the picture when you ask what he sees) and hands, for a wave. Objects and what you hold he reads from the picture itself.</p>
             <label class="check"><input type="checkbox" name="vision.gestures"> A wave wakes him</label></div>
+          <div class="set"><label for="panleft">Furthest he turns to his left</label>
+            <div class="slide"><input type="range" id="panleft" name="vision.pan_left" min="20" max="95" step="1"><output for="panleft" data-unit="°"></output></div>
+            <label for="panright">Furthest he turns to his right</label>
+            <div class="slide"><input type="range" id="panright" name="vision.pan_right" min="20" max="95" step="1" aria-describedby="panhint"><output for="panright" data-unit="°"></output></div>
+            <p class="hint" id="panhint">For every move of his head, from the next one on. 95° is all his neck can do.</p></div>
           <div class="set"><label for="tiltup">Highest he looks up</label>
             <div class="slide"><input type="range" id="tiltup" name="vision.tilt_up" min="15" max="85" step="1"><output for="tiltup" data-unit="°"></output></div>
             <label for="tiltdown">Lowest he looks down</label>
@@ -1856,11 +1861,11 @@ const FaceKit = (() => {
     if (!dragging.has("pan")) { $("pan").value = Math.round(pan); $("panv").textContent = Math.round(pan) + "°"; }
     if (!dragging.has("tilt")) { $("tilt").value = Math.round(tilt); $("tiltv").textContent = Math.round(tilt) + "°"; }
     if (s.camera_rotate != null) $("rotv").textContent = s.camera_rotate + "°";
-    if (s.limits) { $("pan").min = -s.limits.pan; $("pan").max = s.limits.pan; $("tilt").min = s.limits.tilt[0]; $("tilt").max = s.limits.tilt[1]; }
+    if (s.limits) { $("pan").min = s.limits.pan[0]; $("pan").max = s.limits.pan[1]; $("tilt").min = s.limits.tilt[0]; $("tilt").max = s.limits.tilt[1]; }
     paintRange($("pan")); paintRange($("tilt"));
     // the camera HUD: pan along the bottom, tilt up the side, the reticle locks on a face
-    const pl = s.limits?.pan || 95, [t0, t1] = s.limits?.tilt || [-85, 85];
-    $("pangauge").style.left = Math.min(100, Math.max(0, (pan + pl) / (2 * pl) * 100)) + "%";
+    const [p0, p1] = s.limits?.pan || [-95, 95], [t0, t1] = s.limits?.tilt || [-85, 85];
+    $("pangauge").style.left = Math.min(100, Math.max(0, (pan - p0) / (p1 - p0) * 100)) + "%";
     $("tiltgauge").style.top = Math.min(100, Math.max(0, (t1 - tilt) / (t1 - t0 || 1) * 100)) + "%";
     $("viewport").classList.toggle("locked", !!s.tracking);
     $("hudfps").textContent = fresh ? s.fps + " fps" : "";

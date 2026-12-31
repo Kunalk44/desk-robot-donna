@@ -166,16 +166,132 @@ class FindTests(unittest.TestCase):
         self.assertEqual(found, "Alex")
         self.assertLess(took, 2.0)
 
-    def test_passes_a_stranger_by_but_comes_back_if_no_one_else(self):
-        sim = Sim([Person(None, 20), Person("Alex", -90)])
+    def test_stays_with_a_face_he_can_not_place(self):
+        """2026-12-30, in dim light: he had found them, couldn't tell who it was, and went on to the far left."""
+        for where in (20, -60, 95):
+            for voice in (None, "Alex"):
+                sim = Sim([Person(None, where)])
+                sim.finder.speaker = lambda: voice
+                sim.run(1)
+                found, took = sim.find()
+                self.assertEqual((found, sim.tracker.guess, sim.tracker.who), ("", voice, None))
+                self.assertLess(took, 8)
+                self.assertLess(abs(sim.head() - where), 17)
+                self.assertTrue(sim.finder.facing())
+                n = len(sim.moves())
+                for _ in range(5):               # they go on talking: he doesn't look for anyone else
+                    sim.run(6)
+                    self.assertTrue(sim.finder.facing())
+                self.assertLessEqual(len(sim.moves()) - n, 1)
+
+    def test_someone_he_knows_is_not_taken_for_another(self):
+        sim = Sim([Person("Sam", 20), Person(None, -60)])
+        sim.finder.speaker = lambda: "Alex"
         sim.run(1)
-        self.assertEqual(sim.find()[0], "Alex")
-        sim = Sim([Person(None, 20)])
+        self.assertEqual(sim.find()[0], "")
+        self.assertLess(abs(sim.head() + 60), 17)
+
+    def test_he_can_tell_later_who_it_is(self):
+        sim = Sim([Person("Alex", 20, clear=0.0)])
+        sim.finder.speaker = lambda: "Alex"
         sim.run(1)
+        self.assertEqual(sim.find()[0], "")
+        sim.people[0].clear = 1.0                # the light goes on
+        sim.run(1)
+        self.assertEqual((sim.tracker.who, sim.tracker.guess), ("Alex", None))
+
+    def test_starts_where_he_last_saw_a_face_known_or_not(self):
+        """2026-12-30: he had lost them at 95 right, and began in the middle, then went to the left."""
+        sim = Sim([Person(None, 90)])
+        sim.run(1)
+        sim.find()
+        sim.finder.stop()
+        for m, t in ((sim.real["pan"], sim.now), (sim.tracker.motion["pan"], sim.now)):
+            m.set_target(0, t)
+        sim.tracker.pan = 0.0
+        sim.run(60)
+        n = len(sim.moves())
         found, took = sim.find()
         self.assertEqual(found, "")
-        self.assertLess(took, config.FIND_MAX_S + 2)
-        self.assertLess(abs(sim.head() - 20), 17)
+        self.assertLess(took, 3)
+        self.assertTrue(all(d > 0 for _, _, d in sim.moves()[n:]))
+
+    def test_one_sweep_and_quick(self):
+        """All round in under 8 seconds, from the nearer end across to the other."""
+        for reach in (75.0, 95.0):
+            for start in (0, 40, -70):
+                with mock.patch.multiple(config, TRACK_PAN_MIN=-reach, TRACK_PAN_MAX=reach):
+                    sim = Sim([], fps=5.5, lag=0.35)
+                    sim.finder.places["Alex"] = (start, 15, sim.now)
+                    sim.run(1)
+                    seen, there = [], sim.finder._next
+
+                    def note(*a):
+                        seen.append((sim.now, there(*a)))
+                        return seen[-1][1]
+                    sim.finder._next, began = note, sim.now
+                    sim.find()
+                    first = next(i for i, (_, p) in enumerate(seen) if p is None or sim.finder._empty_looks > 1 and i and
+                                 seen[i - 1][1] is None)
+                    self.assertLess(seen[first][0] - began, 8.0, (reach, start))
+                    pans = [start] + [p[0] for _, p in seen[:first]]
+                    ways = [b > a for a, b in zip(pans, pans[1:])]
+                    self.assertLessEqual(sum(a != b for a, b in zip(ways, ways[1:])), 1, pans)
+                    self.assertLessEqual(max(abs(p) for p in pans), reach)
+
+    def test_gone_for_a_moment_he_stays_then_looks_nearby(self):
+        sim = Sim([Person("Alex", 10)])
+        sim.run(1)
+        sim.find()
+        alex, sim.people = sim.people, []
+        sim.run(2.5)
+        self.assertTrue(sim.finder.facing())     # (a hand before the face, a look down)
+        sim.run(3)
+        self.assertFalse(sim.finder.facing())
+        n = len(sim.moves())
+
+        async def lost():
+            sim.finder.lost()
+            await sim.finder._task
+        asyncio.run(lost())
+        pans = [d for _, _, d in sim.moves()[n:]]
+        self.assertLess(max(map(abs, pans)), 80)
+        self.assertGreater(max(pans), 40)
+        self.assertLess(min(pans), -25)
+        self.assertLess(abs(sim.tracker.pan - 10), 12)       # nothing: back, and still theirs if they turn up
+        self.assertTrue(sim.tracker.attending)
+        sim.people = alex
+        sim.run(3)
+        self.assertTrue(sim.finder.facing())
+
+    def test_the_two_limits(self):
+        with mock.patch.multiple(config, TRACK_PAN_MIN=-40.0, TRACK_PAN_MAX=70.0):
+            sim = Sim([])
+            sim.run(1)
+            sim.find()
+            self.assertEqual(min(d for _, _, d in sim.moves()), -40)
+            self.assertTrue(50 < max(d for _, _, d in sim.moves()) <= 70)
+
+    def test_a_neck_that_sticks_far_out_is_kept_from_there(self):
+        """2026-12-30: at the far left his neck didn't come back, five times."""
+        sim = Sim([Person("Alex", 40)], play=8)
+        sim.finder.places["Alex"] = (-94, 15, sim.now)
+        sim.run(1)
+        turn, tries = sim.turn, []
+
+        def jam(kind, deg):
+            if kind == "pan" and sim.head() < -85 and deg > -80 and not tries:
+                tries.append(sim.now)            # one move gets lost
+                sim.sent.append((sim.now, kind, deg))
+                return
+            turn(kind, deg)
+        sim.turn = jam
+        found, took = sim.find()
+        self.assertEqual(found, "Alex")          # he went on
+        self.assertGreaterEqual(sim.tracker.reach()[0], -80)
+        self.assertEqual(sim.tracker.reach()[1], config.TRACK_PAN_MAX)
+        self.assertLess(abs(sim.head() - 40), 17)
+        self.assertTrue(tries)
 
     def test_recognized_in_only_some_pictures(self):
         for seed in range(8):
@@ -223,7 +339,7 @@ class FindTests(unittest.TestCase):
         self.assertLess(took, config.FIND_MAX_S + 2)
         self.assertLess(abs(sim.head()), 10)
         self.assertFalse(sim.tracker.attending)
-        self.assertLessEqual(max(abs(d) for _, _, d in sim.moves()), config.TRACK_PAN_LIMIT)
+        self.assertLessEqual(max(abs(d) for _, _, d in sim.moves()), config.PAN_REACH)
         self.assertGreater(max(d for _, _, d in sim.moves()), 90)          # he used his whole reach
         self.assertLess(min(d for _, _, d in sim.moves()), -90)
 
@@ -254,8 +370,8 @@ class FindTests(unittest.TestCase):
         sim.tracker.attending = True
         sim.run(20)
         sim.run(200)
-        self.assertLessEqual(len(sim.sent) - n, 3)  # one more try later, then it's left alone
-        self.assertGreater(sim.tracker.stuck_until, sim.now + 300)
+        self.assertLessEqual(len(sim.sent) - n, 3 * 220 / 30 + 3)      # a try now and then, no more
+        self.assertGreaterEqual(len(sim.tracker.fails), 3)
 
 
 class FollowTests(unittest.TestCase):
@@ -281,8 +397,8 @@ class FollowTests(unittest.TestCase):
             sim = self.follow(Sim([Person("Alex", 5 + off)], stuck_at=5.0))
             sim.run(130)
             self.assertLess(max(abs(d) for _, _, d in sim.moves()), 60, (off, sim.moves()))
-            self.assertGreater(sim.tracker.stuck_until, sim.now)
-            self.assertLessEqual(len(sim.moves()), 12, (off, sim.moves()))
+            self.assertGreaterEqual(len(sim.tracker.fails), 3)
+            self.assertLessEqual(len(sim.moves()), 18, (off, sim.moves()))
 
     def test_late_pictures_do_not_turn_him_away(self):
         """2026-12-30: he found someone, then turned 57 degrees away from them, and locked his neck."""
