@@ -108,6 +108,10 @@ PORT = 8765
 #   REPLY_MAX_SENTENCES
 #                 the prompt asks for at most this many, and the server cuts
 #                 anything past it before it's spoken (keeps voice cost down).
+#   REPLY_FULL_WORDS
+#                 fewer words than this in those sentences ("Wrong. Was kite.
+#                 Two of five.") and he may go on, to twice as many sentences.
+#                 A story or a long answer: in proportion to its own limit.
 #   TTS_LEVEL     loudness the voice is held to (RMS, 0..1; see TTS_MAX_GAIN).
 #   TTS_HIGHPASS_HZ
 #                 bass cut before the speaker (24 dB/octave), 0 = off. Set for
@@ -126,6 +130,7 @@ TTS_ACTING = False  # the voice model performs [directions] and <whisper>...</wh
 TTS_TEMPERATURE = 0.4
 TTS_TOP_P = 0.6
 REPLY_MAX_SENTENCES = 3
+REPLY_FULL_WORDS = 30
 REPLY_STORY_SENTENCES = 8    # when they ask for a story
 REPLY_LONG_SENTENCES = 12    # when they ask for a long one ("tell me a long story", "in detail")
 TTS_LEVEL = 0.12

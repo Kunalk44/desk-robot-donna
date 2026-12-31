@@ -21,6 +21,7 @@ our port 4002.
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import ipaddress
 import json
@@ -29,10 +30,14 @@ import socket
 import sys
 import threading
 import time
+from pathlib import Path
 
 BRIGHTNESS = 40
 SCAN_TO, REPLY_PORT, COMMAND_PORT = ("239.255.255.250", 4001), 4002, 4003
-SCAN_S = 1.5
+SCAN_S = 0.75            # for answers to one look; two looks, and
+LOOKS = 4                # up to this many while a light he knows (or any light at all) is missing
+KNOWN_FILE = Path(__file__).resolve().parent.parent / "lights.local.json"    # where each light last was (git ignores it)
+FORGET_S = 30 * 86400    # a light not seen for this long is gone
 ANSWER_S = 1.0           # to be asked how it is
 STEP_S = 2.0             # between two steps of the fade, unless GLOW_STEP says otherwise
 SAME_COLOR = 12          # of 255, and
@@ -73,11 +78,31 @@ def color_at(palette: tuple, seconds: float) -> tuple[int, int, int]:
 
 
 class Lan:
-    def __init__(self, scan_to=SCAN_TO, reply_port: int = REPLY_PORT, command_port: int = COMMAND_PORT) -> None:
+    def __init__(self, scan_to=SCAN_TO, reply_port: int = REPLY_PORT, command_port: int = COMMAND_PORT,
+                 file: Path | None = None) -> None:
         self.scan_to, self.reply_port, self.command_port = scan_to, reply_port, command_port
         self.lock = threading.Lock()                # one at a time has the reply port
-        self.known: dict[str, dict] = {}            # device id -> {ip, sku}: every light that ever answered
+        self.file = file
+        self.known: dict[str, dict] = self._load()  # device id -> {ip, sku, seen}: every light that ever answered
         self._glow = 0                              # which glow is the newest: older ones stop
+
+    def _load(self) -> dict[str, dict]:
+        """The lights from before a restart."""
+        try:
+            return {str(k): {"ip": str(ipaddress.ip_address(l["ip"])), "sku": str(l["sku"]), "seen": float(l["seen"])}
+                    for k, l in json.loads(self.file.read_text()).items() if time.time() - float(l["seen"]) < FORGET_S}
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return {}
+
+    def _save(self) -> None:
+        if self.file is None:
+            return
+        try:
+            part = self.file.with_name(self.file.name + ".part")
+            part.write_text(json.dumps(self.known))
+            os.replace(part, self.file)
+        except OSError as e:
+            print(f"(home: couldn't keep where the lights are: {e})")
 
     # ── the wire ──
     def _open(self) -> socket.socket:
@@ -104,15 +129,15 @@ class Lan:
             raise LanError("the home network didn't take the message") from e
 
     @staticmethod
-    def _answers(s: socket.socket, cmd: str, seconds: float):
-        """(sender's address, data) of each answer to `cmd` until time is up. Anything else on that port is skipped."""
+    def _answers(s: socket.socket, cmds: tuple[str, ...], seconds: float):
+        """(sender's address, data) of each answer to one of `cmds` until time is up. Anything else on that port is skipped."""
         end = time.monotonic() + seconds
         while (left := end - time.monotonic()) > 0:
             s.settimeout(left)
             try:
                 raw, (ip, _) = s.recvfrom(4096)
                 msg = json.loads(raw)["msg"]
-                if msg["cmd"] == cmd and isinstance(msg["data"], dict) and ipaddress.ip_address(ip).is_private:
+                if msg["cmd"] in cmds and isinstance(msg["data"], dict) and ipaddress.ip_address(ip).is_private:
                     yield ip, msg["data"]
             except TimeoutError:
                 return
@@ -120,15 +145,32 @@ class Lan:
                 continue
 
     def scan(self) -> dict[str, dict]:
-        """The lights that answer now: {id: {ip, sku}}."""
-        found = {}
+        """The lights that answer now: {id: {ip, sku, seen}}. A lost message is just gone, and the call to every light at
+        once (multicast) is the kind WiFi loses most: so he looks again while one is missing, and also asks each light he
+        knows at its last address."""
+        found, there = {}, set()        # (there: addresses where something answered like a light)
+        missing = lambda: {k: l for k, l in self.known.items() if k not in found and l["ip"] not in there}
         with self.lock, self._open() as s:
-            for _ in range(2):          # (a lost message is just gone)
+            for look in range(LOOKS):
+                if look >= 2 and (found or there) and not missing():
+                    break
                 self._send(s, self.scan_to, "scan", {"account_topic": "reserve"})
-                for ip, d in self._answers(s, "scan", SCAN_S / 2):
+                for light in missing().values():
+                    with contextlib.suppress(LanError):     # (nobody there: it may have a new address)
+                        self._send(s, (light["ip"], self.command_port), "devStatus", {})
+                for ip, d in self._answers(s, ("scan", "devStatus"), SCAN_S):
                     if d.get("device"):
-                        found[str(d["device"])] = {"ip": ip, "sku": str(d.get("sku") or "?")[:12]}
-        self.known.update(found)
+                        found[str(d["device"])] = {"ip": ip, "sku": str(d.get("sku") or "?")[:12], "seen": time.time()}
+                    else:
+                        there.add(ip)
+        taken = {l["ip"] for l in found.values()}
+        for device, light in self.known.items():
+            if device not in found and light["ip"] in there - taken:
+                print(f"home: {self.name(light)} only answered at its last address")
+                found[device] = {**light, "seen": time.time()}
+        if found:
+            self.known.update(found)
+            self._save()
         return found
 
     def state(self, ip: str, tries: int = 2) -> dict | None:
@@ -136,7 +178,7 @@ class Lan:
         with self.lock, self._open() as s:
             for _ in range(tries):
                 self._send(s, (ip, self.command_port), "devStatus", {})
-                for sender, d in self._answers(s, "devStatus", ANSWER_S):
+                for sender, d in self._answers(s, ("devStatus",), ANSWER_S):
                     if sender == ip:
                         return d
         return None
@@ -183,9 +225,9 @@ class Lan:
         for device, light in self.known.items():
             if not newest():
                 raise LanError("they asked for something else meanwhile")
-            if device not in here:
+            if device not in here and any(light["ip"] == l["ip"] for l in here.values()):
                 bad.append(f"{self.name(light)} didn't answer")
-                continue
+                continue            # (another light has its address now; without an answer he still sends it there)
             try:
                 self._switch(light, on)
                 good.append(self.name(light))
@@ -252,7 +294,7 @@ class Lights:
     """Both ways together."""
 
     def __init__(self, lan: Lan | None = None, run=None, mac: bool = sys.platform == "darwin") -> None:
-        self.lan, self.run, self.mac = lan or Lan(), run or _run, mac
+        self.lan, self.run, self.mac = lan or Lan(file=KNOWN_FILE), run or _run, mac
 
     def shortcut(self, on: bool) -> str | None:
         """That shortcut's name, if this Mac has it."""
@@ -286,6 +328,9 @@ class Lights:
         good, bad = self.lan.switch_all(on, newest)
         if not good and not bad:
             bad.append("no light answered on the WiFi; each needs LAN Control switched on in the Govee app")
+        if ran and all(b.startswith("no light answered") or b.endswith("didn't answer") for b in bad) and bad:
+            # Nothing says it failed, and nothing says it worked: "sent" is what he knows.
+            return f"the shortcut to turn the lights {'on' if on else 'off'} ran, but this can't be checked: {'; '.join(bad)}"
         good = [ran] * bool(ran) + good
         bad = [stuck] * bool(stuck) + bad
         if bad:
