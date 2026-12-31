@@ -4,9 +4,10 @@ Two ways:
 
 - Govee's LAN Control: small UDP messages on the home WiFi, no key, no account. Each light needs its "LAN Control"
   switch on in the Govee app (the light > the gear). It knows on/off, brightness and one color for the whole light, not
-  the app's effects, so he draws a slow fade himself (Glow): two messages a second to each light, about 100 bytes each.
-  He stops when someone turns a light off or gives it another color, after GLOW_HOURS, or when he restarts (the light
-  then stays on the color it had).
+  the app's effects, so he draws a slow fade himself, a small step every GLOW_STEP seconds (server/.env; default 2).
+  Right before each step he asks the light how it is, and leaves it alone for good if it's off, or its color or brightness
+  isn't what he last gave it: someone changed it. No answer: he sends nothing. The fade also ends after GLOW_HOURS, or
+  when he restarts (the light then stays on the color it had).
 - Two Apple Shortcuts on this Mac, if they exist: "Rocky Lights Cozy" and "Rocky Lights Off". What they do is up to
   you: send the message that makes your iPhone run the Govee app's own scene (its Shortcuts automation), or set lights in
   Apple Home. If there is one, it does the lights alone, and LAN Control is only used to look whether they're on.
@@ -33,16 +34,17 @@ BRIGHTNESS = 40
 SCAN_TO, REPLY_PORT, COMMAND_PORT = ("239.255.255.250", 4001), 4002, 4003
 SCAN_S = 1.5
 ANSWER_S = 1.0           # to be asked how it is
-STEP_S = 0.5
-LOOK_EVERY_S = 20.0      # how often the glow checks that nobody changed the light
+STEP_S = 2.0             # between two steps of the fade, unless GLOW_STEP says otherwise
+SAME_COLOR = 12          # of 255, and
+SAME_BRIGHTNESS = 2      # of 100: closer than this to what he sent is what he sent
 GLOW_HOURS = 8
 WATCH_S = 6.0            # for the lights to follow the shortcut
 SHORTCUTS = {True: "Rocky Lights Cozy", False: "Rocky Lights Off"}
 
 RED, ORANGE, EMBER, AMBER = (255, 20, 0), (255, 90, 0), (255, 50, 0), (255, 125, 0)
 GOLD, CRIMSON, ROSE = (255, 160, 10), (200, 0, 20), (215, 0, 55)
-LAMP = ((RED, ORANGE, EMBER, AMBER, ORANGE, EMBER, GOLD, AMBER), 12.0)       # the colors, and seconds for each
-TV = ((RED, ORANGE, CRIMSON, AMBER, EMBER, GOLD, ROSE), 7.0)
+LAMP = ((RED, ORANGE, EMBER, AMBER, ORANGE, EMBER, GOLD, AMBER), 20.0)       # the colors, and seconds for each
+TV = ((RED, ORANGE, AMBER, GOLD, ORANGE, EMBER, CRIMSON, ROSE), 14.0)       # neighbors stay close: no jumps
 
 
 class LanError(Exception):
@@ -51,6 +53,13 @@ class LanError(Exception):
 
 def enabled() -> bool:
     return os.environ.get("GOVEE_LAN", "").strip().lower() not in ("off", "0", "false", "no")
+
+
+def step_seconds() -> float:
+    try:
+        return min(30.0, max(0.5, float(os.environ.get("GLOW_STEP", ""))))
+    except ValueError:
+        return STEP_S
 
 
 def color_at(palette: tuple, seconds: float) -> tuple[int, int, int]:
@@ -187,45 +196,50 @@ class Lan:
         return good, bad
 
     def _glowing(self, lights: list[dict], mine: int, newest) -> None:
-        start = looked = time.monotonic()
-        lights, sent = list(lights), {l["ip"]: [] for l in lights}
-        while lights and self._glow == mine and newest() and time.monotonic() - start < GLOW_HOURS * 3600:
-            now = time.monotonic()
-            look = now - looked >= LOOK_EVERY_S
+        start, step = time.monotonic(), step_seconds()
+        # What each light may show: the last colors he sent (the newest can get lost on the way).
+        sent = {l["ip"]: [color_at(self._palette(l), 0)] for l in lights}
+        lights = list(lights)
+        going = lambda: self._glow == mine and newest() and time.monotonic() - start < GLOW_HOURS * 3600
+        while lights and going():
+            time.sleep(step)
             for light in list(lights):
                 ip = light["ip"]
+                if not going():
+                    return
                 try:
-                    if look and self._changed(ip, sent[ip]):
-                        print(f"home: someone changed {self.name(light)}, so its glow stops")
+                    now = self.state(ip, tries=1)
+                    if now is None:
+                        continue         # he can't know what it shows, so he doesn't touch it
+                    if why := self._changed(now, sent[ip]):
+                        print(f"home: someone changed {self.name(light)} ({why}), so its fade stops")
                         lights.remove(light)
                         continue
-                    if self._glow != mine:
+                    if not going():      # (asking can take a second)
                         return
-                    c = color_at(self._palette(light), now - start)
+                    c = color_at(self._palette(light), time.monotonic() - start)
+                    sent[ip] = [*sent[ip][-2:], c]
                     self.tell(ip, ("colorwc", {"color": dict(zip("rgb", c)), "colorTemInKelvin": 0}))
-                    sent[ip] = [*sent[ip][-20:], c]
                 except LanError as e:
-                    if look:        # (the WiFi can hiccup: the next step tries again)
-                        print(f"(home: glow: {e})")
-            if look:
-                looked = time.monotonic()
-            time.sleep(STEP_S)
+                    print(f"(home: fade: {e})")
 
-    def _changed(self, ip: str, sent: list) -> bool:
-        """Someone turned it off, or it shows a color he didn't send in the last seconds."""
-        s = self.state(ip, tries=1)
-        if s is None:
-            return False
-        if s.get("onOff") == 0 or s.get("colorTemInKelvin"):
-            return True
-        c = s.get("color")
-        if not isinstance(c, dict) or not sent:
-            return False
+    @staticmethod
+    def _changed(now: dict, sent: list) -> str:
+        """What about the light isn't his doing ("" = nothing)."""
         try:
-            seen = [int(c[k]) for k in "rgb"]
+            if int(now.get("onOff") or 0) != 1:
+                return "it's off"
+            if int(now.get("colorTemInKelvin") or 0):
+                return "it's on white"
+            level = int(now.get("brightness", BRIGHTNESS))
+            if abs(level - BRIGHTNESS) > SAME_BRIGHTNESS:
+                return f"brightness {level}"
+            seen = tuple(int(now["color"][k]) for k in "rgb")
         except (KeyError, TypeError, ValueError):
-            return False
-        return all(max(abs(x - y) for x, y in zip(seen, was)) > 60 for was in sent)
+            return "it doesn't say its color"
+        if any(max(abs(x - y) for x, y in zip(seen, was)) <= SAME_COLOR for was in sent):
+            return ""
+        return f"color {seen}, not {sent[-1]}"
 
 
 def _run(argv: list[str], timeout: float) -> tuple[int | None, str, str]:
