@@ -25,6 +25,7 @@ import sys
 import threading
 import time
 import warnings
+from pathlib import Path
 
 from . import music
 
@@ -57,6 +58,18 @@ def _env(name: str) -> str:
 
 def wanted() -> bool:
     return bool(_env("APPLE_TV_ID") and _env("APPLE_TV_KEY"))
+
+
+def _number(given: object) -> int | None:
+    try:
+        return max(0, min(100, round(float(given))))
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def usual_volume() -> int | None:
+    """The number the TV shows when it's comfortable to listen to."""
+    return _number(_env("APPLE_TV_VOLUME"))
 
 
 def pick(asked: str, names: list[str]) -> str | None:
@@ -142,7 +155,8 @@ class _Ears:
 
 
 class AppleTV:
-    def __init__(self, scan=None) -> None:
+    def __init__(self, scan=None, count_file: Path | None = None) -> None:
+        self.count, self.count_file = None, count_file
         self.scan = scan or _scan        # Tests swap it.
         self.lock = threading.Lock()     # one request at a time
         self.apps: dict[str, str] = {}   # name -> bundle id
@@ -168,18 +182,14 @@ class AppleTV:
         app = _clean(args.get("app") or "")
         if action == "open" and not app:
             raise NotDone("say which app to open")
-        level = 0
-        if action == "volume":
-            try:
-                level = round(float(args.get("level")))
-            except (TypeError, ValueError, OverflowError):
-                raise NotDone("give a level from 0 to 100") from None
-            level = max(0, min(100, level))
+        level, now = _number(args.get("level")), _number(args.get("now"))
+        if action == "volume" and level is None and now is None:
+            raise NotDone("give a level from 0 to 100")
         try:
             steps = max(1, min(MAX_STEPS.get(action, 1), round(float(args.get("steps") or STEPS))))
         except (TypeError, ValueError, OverflowError):
             steps = STEPS
-        return self._ask(lambda tv: self._do(tv, action, app, steps, level))
+        return self._ask(lambda tv: self._do(tv, action, app, steps, level, now))
 
     def read_apps(self) -> list[str]:
         self._ask(self._read_apps)
@@ -252,11 +262,13 @@ class AppleTV:
         if left := tv.close():
             await asyncio.wait(left, timeout=2)
 
-    async def _do(self, tv, action: str, app: str, steps: int, level: int) -> str:
+    async def _do(self, tv, action: str, app: str, steps: int, level: int | None, now: int | None) -> str:
         from pyatv.const import PowerState
         asleep = tv.power.power_state == PowerState.Off       # (some versions don't say: then it's Unknown)
         if action == "on":
             await tv.power.turn_on()
+            if asleep:
+                await self._woken(tv)
         elif action == "off":
             await tv.power.turn_off()
         elif action == "open":
@@ -264,15 +276,9 @@ class AppleTV:
         elif asleep:
             raise NotDone("the Apple TV is asleep, so there was nothing to do that to. Say that, and offer to wake it")
         elif action == "volume":
-            return await self._volume(tv, level)
+            return await self._volume(tv, level, now)
         elif action in ("louder", "quieter"):
-            press = tv.remote_control.volume_up if action == "louder" else tv.remote_control.volume_down
-            for i in range(steps):
-                if i:
-                    await asyncio.sleep(PRESS_S)
-                # (the newer volume calls wait for the new level, which a TV set never tells)
-                with warnings.catch_warnings(record=True):      # (which it complains about, in the log, each time)
-                    await press()
+            await self._press(tv, steps if action == "louder" else -steps)
             return f"The TV was told to go {steps} step{'s' * (steps > 1)} {action}."
         elif action in ("play", "pause"):
             # The remote's one play/pause button, as apps like YouTube ignore the separate "pause". Which of the two it
@@ -296,24 +302,78 @@ class AppleTV:
                 return can
             await asyncio.sleep(0.05)
 
-    async def _volume(self, tv, level: int) -> str:
-        """To an exact level. The Apple TV only does that for speakers it controls itself; a TV set takes just louder
-        and quieter."""
-        if "volume" not in await self._can(tv):
+    async def _press(self, tv, steps: int) -> None:
+        """Louder (or quieter, below 0) that many times, and count along."""
+        press = tv.remote_control.volume_up if steps > 0 else tv.remote_control.volume_down
+        for i in range(abs(steps)):
+            if i:
+                await asyncio.sleep(PRESS_S)
+            # (the newer volume calls wait for the new level, which a TV set never tells)
+            with warnings.catch_warnings(record=True):      # (which it complains about, in the log, each time)
+                await press()
+            if (at := self._count()) is not None:
+                self._keep(max(0, min(100, at + (1 if steps > 0 else -1))))
+
+    def _count(self) -> int | None:
+        """The number the TV shows, as far as he knows: the last one someone told him (or its usual one), and his own
+        steps since. Someone who used the remote makes it wrong."""
+        if self.count is None and self.count_file is not None:
+            try:
+                self.count = _number(self.count_file.read_text())
+            except (OSError, ValueError):
+                pass
+        return usual_volume() if self.count is None else self.count
+
+    def _keep(self, count: int) -> None:
+        self.count = count
+        if self.count_file is not None:
+            try:
+                self.count_file.parent.mkdir(parents=True, exist_ok=True)
+                self.count_file.write_text(str(count))
+            except OSError as e:
+                print(f"(Apple TV: {e})")
+
+    async def _volume(self, tv, level: int | None, now: int | None) -> str:
+        """To a number. The Apple TV only does that for speakers it controls itself; a TV set takes just louder and
+        quieter, so there he counts."""
+        if now is not None:
+            self._keep(now)
+        if level is None:
+            return f"You know now that the TV shows {now}."
+        if "volume" in await self._can(tv):
+            return await self._exactly(tv, level)
+        at = self._count()
+        if at is None:
             raise NotDone("this TV only takes louder and quieter, not a number, and you can't see its number. Say that, "
-                          "and ask which number it shows now: when they tell you, go louder or quieter by the difference")
+                          "and ask which number it shows now")
+        steps = max(-MAX_STEPS["quieter"], min(MAX_STEPS["louder"], level - at))
+        await self._press(tv, steps)
+        return (f"The TV was told to go from {at} to {at + steps}, by your own count. You can't see its number: if it "
+                "shows another, they can tell you which."
+                + (" That's as far as you go in one step: say so." if at + steps != level else ""))
+
+    async def _exactly(self, tv, level: int, most: int = MAX_STEPS["louder"]) -> str:
         now, end = tv.audio.volume, time.monotonic() + FLAGS_S
         while not now and time.monotonic() < end:       # (it's asked for as soon as it offers volume)
             await asyncio.sleep(0.05)
             now = tv.audio.volume
-        to = min(level, round(now) + MAX_STEPS["louder"])
+        to = min(level, round(now) + most)
         if to != round(now):
             try:
                 await tv.audio.set_volume(to)
             except TimeoutError:            # sent, but it never said the new level
-                return f"The TV was told to go to {to}."
+                pass
         return f"The TV was told to go to {to}." + (
             f" It was at {round(now)}, and that's as far up as you go in one step: say so" if to < level else "")
+
+    async def _woken(self, tv) -> None:
+        """He just woke it: to its usual volume, if it takes a number. If not, it's left as it is: a TV set comes on as
+        loud as it went off, and steps by count could make it loud all of a sudden."""
+        if (usual := usual_volume()) is None:
+            return
+        await asyncio.sleep(WAKE_S)
+        if "volume" in await self._can(tv):
+            await self._exactly(tv, usual, 100)
 
     async def _open(self, tv, app: str, asleep: bool) -> str:
         name = pick(app, list(self.apps))
@@ -327,6 +387,7 @@ class AppleTV:
         await tv.power.turn_on()      # (harmless when it's awake)
         if asleep:
             await asyncio.sleep(WAKE_S)
+            await self._woken(tv)
         await tv.apps.launch_app(self.apps[name])
         return f"The TV was told to open {name}. What plays in it, they pick themselves."
 
@@ -390,7 +451,8 @@ class AppleTV:
         raise NotDone("the Apple TV isn't on the home WiFi right now, or this computer isn't. Say that")
 
 
-controller = AppleTV()
+controller = AppleTV(count_file=Path(os.environ.get("DESK_ROBOT_CACHE", Path.home() / ".cache" / "desk-robot"))
+                     / "tv-volume")
 ABILITIES = {"apple_tv": controller.ability}
 
 
@@ -422,7 +484,9 @@ def tools(c: AppleTV | None = None) -> list[dict]:
                       f"plain: leave out ({STEPS}), \"a lot\": 12, \"10 louder\": 10. At most {MAX_STEPS['louder']} up and "
                       f"{MAX_STEPS['quieter']} down at once"},
             "level": {"type": "number", "description": "with volume, when they name the number it should be at: 0-100. "
-                      "If they also say what it's at now, use louder or quieter with the difference instead"}},
+                      "If only the number it shows now, leave this out"},
+            "now": {"type": "number", "description": "with volume, only when they tell you the number the TV shows right "
+                    "now (\"the TV is at 12\")"}},
             "required": ["action"]}}}]
 
 

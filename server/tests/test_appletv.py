@@ -56,11 +56,11 @@ class StandInTests(unittest.TestCase):
         self.addCleanup(self.dir.cleanup)
         self.env = Path(self.dir.name) / ".env"
         self.env.write_text("OTHER=kept\n")
-        for p in (mock.patch.dict(os.environ, {"APPLE_TV_ID": "", "APPLE_TV_KEY": ""}),
+        for p in (mock.patch.dict(os.environ, {"APPLE_TV_ID": "", "APPLE_TV_KEY": "", "APPLE_TV_VOLUME": ""}),
                   mock.patch.object(appletv, "PRESS_S", 0), mock.patch.object(appletv, "FLAGS_S", 0.3), mock.patch.object(appletv, "WAKE_S", 0)):
             p.start()
             self.addCleanup(p.stop)
-        self.remote = appletv.AppleTV(self.scan)
+        self.remote = appletv.AppleTV(self.scan, Path(self.dir.name) / "count")
         p = mock.patch.object(appletv, "controller", self.remote)
         p.start()
         self.addCleanup(p.stop)
@@ -128,6 +128,38 @@ class StandInTests(unittest.TestCase):
         with self.assertRaisesRegex(appletv.NotDone, "ask which number it shows now"):
             self.do("volume", level=20)
         self.assertEqual(self.tv.got, [])
+
+    def test_counting_from_a_number_they_told_him(self):
+        self.paired()
+        self.assertIn("from 12 to 20", self.do("volume", level=20, now=12))
+        self.assertEqual(self.tv.got, ["volume up"] * 8)
+        self.do("quieter", steps=3)
+        self.remote = appletv.AppleTV(self.scan, self.remote.count_file)      # a restart
+        self.tv.got.clear()
+        self.assertIn("from 17 to 10", self.do("volume", level=10))
+        self.assertEqual(self.tv.got, ["volume down"] * 7)
+        self.assertIn("from 10 to 25", said := self.do("volume", level=90))   # never far up at once
+        self.assertIn("as far as you go", said)
+        self.tv.got.clear()
+        self.assertIn("shows 40", self.do("volume", now=40))
+        self.assertEqual(self.tv.got, [])
+
+    def test_the_usual_volume(self):
+        self.paired()
+        with mock.patch.dict(os.environ, {"APPLE_TV_VOLUME": "35"}):
+            self.assertIn("from 35 to 30", self.do("volume", level=30))
+            self.tv.got.clear()
+            self.tv.state = 1
+            self.do("on")                                  # takes no number: no blind steps
+            self.assertEqual(self.tv.got, ["wake"])
+            self.tv.got.clear()
+            self.tv.volume = 0.6
+            self.do("on")
+            self.assertEqual(self.tv.got, ["wake", "volume to 35"])
+            self.tv.got.clear()
+            self.tv.state, self.tv.volume = 3, 0.2
+            self.do("on")                                  # on already: they may have set it so
+            self.assertEqual(self.tv.got, ["wake"])
 
     def test_a_number_where_it_can(self):
         self.paired()

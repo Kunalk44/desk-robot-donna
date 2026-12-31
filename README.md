@@ -591,8 +591,12 @@ Remotes and Devices.
 He can open an app, but not pick a film or a song in it. Most commands go one
 way: he knows they were sent, not what came of them. Whether the TV set itself
 goes on, off and louder along with the Apple TV depends on the set. Most sets
-take only louder and quieter, not a number: tell him which number it shows
-("the TV is at 12, put it at 20") and he goes there. At most 15 up at once. "Play some
+take only louder and quieter, not a number. "TV volume to 20" then goes by his
+own count: from the last number you told him ("the TV is at 12"), or the usual
+one in `APPLE_TV_VOLUME`, plus his own steps. Using the remote makes that count
+wrong until you tell him the number again. At most 15 up at once. When he turns
+the TV on he sets the usual volume only if the Apple TV takes a number; if not,
+the set comes on as loud as it went off. "Play some
 music" stays with the Sonos unless you say TV. `python -m brain.appletv` checks
 the connection without changing anything.
 
