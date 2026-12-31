@@ -148,9 +148,10 @@ class MeantTests(Listening):
     def test_his_name_without_the_hey(self):
         self.hear("Hey Rocky, hello.")
         self.hear("Rocky, turn your head left.", wait=30)
-        self.assertEqual(self.answered[-1], "Rocky, turn your head left.")
+        self.assertEqual(self.answered[-1], "turn your head left.")
         self.assertTrue(main._meant("what do you think rocky", self.now, self.now))
         with mock.patch.object(main, "_reply_until", 0.0):
+            self.now += 20
             self.look(5)
             self.assertFalse(main._meant("they say rocky roads are fun", self.now + 1, self.now + 3))
 
@@ -271,7 +272,7 @@ class OverAShowTests(Listening):
         self.assertEqual(self.answered, asked)
         self.assertNotIn("Paris", " ".join(self.printed))
         self.say("Rocky, turn it down again.", 0.0215)
-        self.assertEqual(self.answered[-1], "Rocky, turn it down again.")
+        self.assertEqual(self.answered[-1], "turn it down again.")
         self.say("Rocky, go to sleep.", 0.0215)
         self.assertEqual(main.awake_until, 0.0)
 

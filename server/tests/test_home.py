@@ -488,10 +488,11 @@ class WhoTests(Base):
         self.hear("Rocky, I'm home, can we make it nice and cozy?")
         self.model.assert_called_once()
 
-    def test_he_sleeps_on_without_keys(self):
+    def test_without_keys_he_only_answers(self):
         with mock.patch.dict(os.environ, {k: "" for k in home.KEYS}):
             self.hear("Rocky, I'm home!")
-        self.model.assert_not_called()
+        self.model.assert_called_once()
+        self.assertEqual(self.cloud.ran, [])
 
     def test_good_night(self):
         self.sounds = "Alex"
