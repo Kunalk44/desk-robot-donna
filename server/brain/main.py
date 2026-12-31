@@ -47,7 +47,7 @@ import time
 import numpy as np
 import websockets
 
-from . import arrival, bodies, catchphrases, computer, config, days, decisions, drawing, faces, interrupt, mouth, music, \
+from . import arrival, bodies, catchphrases, computer, config, days, decisions, drawing, faces, home, interrupt, mouth, music, \
     neck, people, personality, pictionary, settings, updates, weather
 from . import focus as focus_mode
 from . import memory
@@ -56,7 +56,7 @@ from . import watch as watch_mode
 from .body import Body
 from .dance import Dancer, length as dance_length
 from .turn import SileroVAD
-from .thinking import Interrupted, RobotBrain
+from .thinking import Interrupted, RobotBrain, from_us
 from .ears import Ears, crowd_gate, normalize, strip_wake_word
 from .eyes import Eyes, rotate_jpeg
 from .finder import Finder
@@ -1051,6 +1051,7 @@ ABILITIES = {
     # the computer abilities (computer.py) are plain functions: no event loop, nothing sent to the robot
     **{name: (lambda fn: lambda args: (fn(args), None))(fn) for name, fn in computer.ACTIONS.items()},
     **{name: (lambda fn: lambda args: (fn(args), None))(fn) for name, fn in music.ABILITIES.items()},
+    "home": lambda args: (home.controller.ability(args), None),
 }
 
 
@@ -2112,6 +2113,49 @@ def sure_speaker(spoken_at: float | None) -> str | None:
     return None if people.recognizer.hides(s.name) else s.name
 
 
+HOME_YES_S = 45.0    # s after one of the crew asked him something that a short "yes" is still theirs
+_home_ok_at = -math.inf
+
+
+def home_allowed(spoken_at: float | None, question: str) -> bool:
+    """home_known(), or a word too short to tell whose ("yes", to "make it cozy, question?") right after a sentence
+    that passed."""
+    global _home_ok_at
+    if home_known(spoken_at, question):
+        if spoken_at is not None:
+            _home_ok_at = time.time()
+        return True
+    s = who.asker.current()
+    return (spoken_at is not None and s is not None and s.started_at == spoken_at and s.how in ("face", "just spoke")
+            and time.time() - _home_ok_at < HOME_YES_S and len(question.split()) <= 4)
+
+
+def home_known(spoken_at: float | None, question: str) -> bool:
+    """Whether whoever asked may change things at home (home.py): someone who lives here, by their voice; or, when he
+    can't place the voice, one of them in view and his name said. Saying "I'm Alex" isn't enough. Typed on this
+    computer: yes; a note from the brain itself, that nobody asked: no."""
+    if spoken_at is None:
+        return not from_us(question)
+    crew = {n for n, p in people.roster().items() if p["home"]}
+    s = who.asker.current()
+    if s is not None and s.started_at == spoken_at and s.name and not s.how.startswith("said"):
+        return s.name.lower() in crew
+    if spoken_at >= _call_until:
+        return False         # (without his name, a voice he can't place could be the TV)
+    if not voices.recognizer.voices.prints and not people.recognizer.ready:
+        return True          # he can't tell anyone apart: his name has to do
+    view, _ = people.recognizer.during(spoken_at, time.time())
+    return any(n.lower() in crew for n in view)
+
+
+async def home_good_night(started_at: float, norm: str) -> str:
+    """"Good night, Rocky": the lights, heating and music off. Returns what he says about it."""
+    who.asker.hear(await voice_turn(started_at), norm, started_at)
+    if not home_allowed(started_at, norm):
+        return home.LINES["who"]
+    return home.night_line(*await asyncio.get_running_loop().run_in_executor(None, home.controller.off))
+
+
 def _ask_for_summary(prompt: str) -> str:
     """One plain call to the model, for memory.py's summary of a conversation (on a worker thread)."""
     out = brain.client.chat.completions.create(model=config.MODEL, max_tokens=700, extra_body=brain._extra,
@@ -2378,6 +2422,7 @@ async def converse(question: str, ended_at: float | None = None, heard_at: float
         print(f"  (who: {speaker.name or 'not sure'}, {speaker.confidence:.0%}"
               f"{f', maybe {speaker.maybe}' if speaker.maybe else ''}; {speaker.how or 'nothing to go by'})")
         who.asker.learn(turn, speaker)
+    home.controller.new_turn(home_allowed(spoken_at, question))
     asked_by = sure_speaker(spoken_at)      # a name only when he's sure, else None (typed: always None)
     memory.context.speaker = asked_by       # whose memories he may use in this reply
     memory.context.in_view = [n for n in people.recognizer.here() if not people.recognizer.hides(n)]
@@ -3083,6 +3128,8 @@ async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
     woke, question = strip_wake_word(text)
     if not woke and started_at == _named_turn:
         woke = True     # the ears caught his name in it, though the whole of it reads differently
+    if not woke and home.controller.wanted() and home.calls_him(normalize(text)):
+        woke = True     # "Rocky, I'm home", without the "hey"
     if _dropped_as_faraway(item, woke):
         if started_at < awake_until:
             watcher.heard()   # ("the water is boiling!" - "coming!" from the kitchen still stops his reminders)
@@ -3190,7 +3237,11 @@ async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
         if tracker is not None and tracker.enabled:
             await set_tracking(False)   # stop following now, not after the goodnight line
         await send_to_robot({"type": "emotion", "name": "sleepy"})
-        await say(lines["sleep"])
+        line = lines["sleep"]
+        if woke and home.controller.wanted() and home.good_night(normalize(question)):
+            line = await home_good_night(started_at, normalize(question))
+            print(f"{config.ROBOT_NAME} [sleepy]: {line}")
+        await say(line)
         await fall_asleep()
         awake_until = 0.0  # say() doesn't touch it, but be explicit
         return
@@ -3280,7 +3331,7 @@ async def main() -> None:
         print(f"long memory ({memory.MODE}): {len(memory.store.notes)} notes, {len(memory.store.summaries)} summaries")
     brain = RobotBrain(
         ABILITIES, quick=computer.QUICK | music.QUICK,
-        extra_tools=lambda: [weather.tool(), days.TOOL] + music.tools() + music.beside(computer.tools(computer.controller)) + (
+        extra_tools=lambda: [weather.tool(), days.TOOL] + music.tools() + home.tools() + music.beside(computer.tools(computer.controller)) + (
             [focus_mode.TOOL, watch_mode.TOOL] if decisions.available() else []) + (
             [people.TOOL] if people.recognizer.enabled else []) + (   # both need the Decisions API
             [memory.TOOL] if memory.ENABLED else []),

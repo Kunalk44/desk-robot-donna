@@ -507,6 +507,39 @@ encrypted, so someone already on your WiFi who records the traffic could see
 the token, and start your music with it. `python -m brain.arrival token --new`
 replaces it.
 
+### Make it cozy
+
+"Rocky, I'm home, can we make it nice and cozy?", in any words: he sets the
+lights, turns on the heating or cooling if it's cold or hot outside, and
+starts a jazz favorite on the Sonos at a medium volume. Music that's already
+playing is left alone. "Just the lights" or "just the heat" works too. "Good
+night, Rocky" turns the lights, heating and music off, and he goes to sleep.
+If a part fails, the others still happen and he says which one didn't.
+
+It uses SwitchBot's and Govee's cloud services. In the SwitchBot app, make
+manual scenes called **Rocky Heat Boost** (used below freezing), **Rocky
+Heat** (up to 60 F), **Rocky Cool** (above 78 F) and **Rocky All Off**. In the
+Govee app, save a DIY effect whose name starts with **Cozy embers** for each
+light (`GOVEE_COZY` in `server/.env` changes the name); a light without one
+turns plain orange. Then, in `server/`:
+
+    .venv/bin/python -m brain.home setup
+
+It asks for the three keys (nothing shows as you paste), tries them, saves
+them in `server/.env` and lists what it found. Restart the server after it.
+- SwitchBot token and secret: the app's Profile > Preferences > About, tap App
+  Version ten times, then Developer Options.
+- Govee key: the app's Settings > Apply for API Key.
+
+`python -m brain.home` checks again without changing anything, and `python -m
+brain.home cozy` (or `lights`, `climate`, `music`, `off`) does it now. The music
+is the Sonos Favorite matching `COZY_MUSIC` (default "jazz") at `COZY_VOLUME`
+(default 30).
+
+He does this only for people who live here: by voice, or with their face in
+view when they say his name. Heating commands go out over infrared, so he
+knows they were sent, not that the unit heard.
+
 ### Let him use your computer
 
 Off until you switch it on in Settings > Computer ("Let Rocky use my
@@ -1101,7 +1134,9 @@ Nothing is unlocked by voice; who may install an update still goes by face.
 - **Voice is unauthenticated by design.** Anyone in earshot can say "hey
   Rocky". All he can do is move his head and spend a fraction of a cent,
   plus, if you switch on computer control, open the sites, apps, music and
-  Shortcuts on your lists (no typing, clicking or buying). A Shortcut only
+  Shortcuts on your lists (no typing, clicking or buying). The lights and
+  heating, if set up, he changes only for people who live here; it's a
+  best guess from voice and face, not a lock. A Shortcut only
   runs after he asks and the next thing said to him starts with a yes. With
   an OpenAI key, anyone can also start a focus session or a "tell me when"
   watch, which sends camera pictures to OpenAI until it ends (at most 3
@@ -1121,6 +1156,8 @@ Nothing is unlocked by voice; who may install an update still goes by face.
   Open-Meteo for the weather at the location you set (rounded to about
   1 km); the dashboard's town search sends what you type to Open-Meteo.
   With a Spotify key, "play ..." sends the search words to Spotify.
+  With "make it cozy" set up, commands for your lights and heating go to
+  Govee and SwitchBot, only when someone asks.
   With a Sonos set up, the names of your Sonos Favorites go to the language
   model with each question, so he can pick one.
   **During a focus session or a "tell me when" watch**, a camera picture
