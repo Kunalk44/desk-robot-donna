@@ -127,7 +127,7 @@ class StandInTests(unittest.TestCase):
 
     def test_a_number_on_a_tv_that_takes_none(self):
         self.paired()
-        with self.assertRaisesRegex(appletv.NotDone, "ask which number it shows now"):
+        with self.assertRaisesRegex(appletv.NotDone, "the number it shows now"):
             self.do("volume", level=20)
         self.assertEqual(self.tv.got, [])
 

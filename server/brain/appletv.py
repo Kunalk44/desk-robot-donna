@@ -300,7 +300,8 @@ class AppleTV:
             await tv.power.turn_on()
             if tv.power.power_state == PowerState.On and not asleep:
                 raise NotDone("the Apple TV says it was on already (it was told to wake up anyway). If they didn't clearly "
-                              "say to turn it on, they may have said pause: ask that, in a word or two")
+                              "say to turn it on, they may have said pause: tell them to say \"Rocky, pause TV\" (with the "
+                              "TV on, you only hear answers with your name in them)")
             await self._woken(tv)
         elif action == "off":
             await tv.power.turn_off()
@@ -380,12 +381,12 @@ class AppleTV:
         at = self._count()
         if at is None:
             raise NotDone("this TV only takes louder and quieter, not a number, and you can't see its number. Say that, "
-                          "and ask which number it shows now")
+                          "and that they can say \"Rocky, the TV is at\" and the number it shows now")
         steps = max(-MAX_STEPS["quieter"], min(MAX_STEPS["louder"], level - at))
         await self._press(tv, steps)
         return (f"The TV was told to go from {at} to {at + steps}, by your own count.",
                 f"I count TV at {at + steps}." + (" That is as far as I go in one step." if at + steps != level else "")
-                + " Other number on screen, tell me.")
+                + " Other number on screen, say: Rocky, TV is at, and number.")
 
     async def _exactly(self, tv, level: int, most: int = MAX_STEPS["louder"]) -> tuple[str, str]:
         """Set it, and tell only what it says afterwards."""
