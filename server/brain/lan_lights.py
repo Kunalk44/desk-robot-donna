@@ -280,8 +280,9 @@ class Lights:
                 if os.environ.get("GOVEE_LAN", "").strip().lower() != "on":
                     return self._watch(on)
                 ran = "the shortcut's lights"
-            else:
-                print(f"(home: shortcut {shortcut}: {err.strip()[:120]})")
+            else:       # (the WiFi may reach only some of its lights: the rest isn't done)
+                stuck = f"the shortcut {shortcut} failed"
+                print(f"(home: {stuck}: {err.strip()[:120]})")
         good, bad = self.lan.switch_all(on, newest)
         if not good and not bad:
             bad.append("no light answered on the WiFi; each needs LAN Control switched on in the Govee app")
