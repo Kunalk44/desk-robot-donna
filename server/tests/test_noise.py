@@ -301,7 +301,7 @@ class SleepSticksTests(unittest.TestCase):
             async def meanwhile():
                 main.search_after(follow=True)
             self.run_answer(meanwhile)
-            start.assert_called_once_with(True)
+            start.assert_called_once_with(True, who=None)
 
     def test_put_to_sleep_during_an_answer(self):
         self.assertGreater(self.run_answer(), config.AWAKE_SECONDS - 2)
