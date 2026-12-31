@@ -188,18 +188,6 @@ def frames(strokes: list[dict], count: int | None = None) -> list[np.ndarray]:
     return out
 
 
-def listening() -> np.ndarray:
-    """What he shows after "hey Rocky": two big open eyes, and the word."""
-    img = np.zeros((H, W), np.uint8)
-    for x in (36, 92):
-        cv2.ellipse(img, (x, 22), (18, 20), 0, 0, 360, 255, -1)
-        cv2.circle(img, (x, 22), 8, 0, -1)
-        cv2.circle(img, (x + 3, 19), 2, 255, -1)
-    (w, _), _ = cv2.getTextSize("listening", cv2.FONT_HERSHEY_DUPLEX, 0.6, 1)
-    cv2.putText(img, "listening", ((W - w) // 2, 58), cv2.FONT_HERSHEY_DUPLEX, 0.6, 255, 1)
-    return img
-
-
 def xbm(img: np.ndarray) -> str:
     """A picture as the robot takes it: 1 bit a pixel, rows top to bottom, the leftmost pixel in each byte's lowest
     bit (XBM), base64."""

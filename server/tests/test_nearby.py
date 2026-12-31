@@ -81,14 +81,6 @@ class ConversationTests(unittest.TestCase):
                            ("what time is it", False), ("thank you", False)):
             self.assertEqual(main._just_his_name(said), just, said)
 
-    def test_the_screen_says_listening_until_the_question(self):
-        with mock.patch.object(main, "robot_fw", "0.4.7"), mock.patch.object(main, "drawing_until", 0.0):
-            self.hear("Hey Rocky.", NEAR)
-            shown = [m for m in self.sent if m["type"] == "drawing"]
-            self.assertEqual((len(shown), shown[0]["ms"]), (1, 12000))
-            self.hear("What time is it?", NEAR, later=3)
-            self.assertEqual([m for m in self.sent if m["type"] == "drawing"][-1], {"type": "drawing", "ms": 0})
-
     def test_his_name_works_from_far_away(self):
         self.hear("Hey Rocky, what time is it?", FAR)
         self.assertEqual(self.asked(), ["what time is it?"])
@@ -139,38 +131,6 @@ class ConversationTests(unittest.TestCase):
             self.assertEqual(main.nearby_floor(), 0.0)
         main.ears.source = "mac"
         self.assertEqual(main.nearby_floor(), 0.0)
-
-
-class ListeningBeepTests(unittest.TestCase):
-    def beep(self, speaking=False, done=True):
-        sent = []
-
-        class Socket:
-            async def send(self, data):
-                sent.append(data)
-
-        async def send(msg):
-            sent.append(msg["type"])
-            if msg["type"] == "speak_end" and done:
-                main.robot_speak_done.set()
-        e = Ears.__new__(Ears)
-        e.source, e.recent = "robot", lambda seconds: (0.0, 0.0, speaking)
-
-        async def go():
-            await main.listening_beep()
-            await main.listening_beep()          # (his name caught at the pause, then the whole turn: once is enough)
-        with mock.patch.multiple(main, ears=e, robot_socket=Socket(), speaker_out="robot", send_to_robot=send, _beeped_at=0.0,
-                                 robot_speak_done=asyncio.Event()):
-            asyncio.run(go())
-        return sent
-
-    def test_one_very_short_beep(self):
-        sent = self.beep()
-        self.assertEqual((sent[0], sent[-1], sent.count("speak_begin")), ("speak_begin", "speak_end", 1))
-        self.assertEqual(sum(len(d) - 1 for d in sent if isinstance(d, bytes)), 3200)      # 0.1 s
-
-    def test_never_over_someone_speaking(self):
-        self.assertEqual(self.beep(speaking=True), [])
 
 
 class SegmenterTests(unittest.TestCase):

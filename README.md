@@ -357,7 +357,7 @@ away from the computer.
 
 | Say | What happens |
 | --- | --- |
-| "hey Rocky" | He wakes, and his screen shows big open eyes over the word "listening" (and he plays two very short notes) until you ask, for up to 12 seconds. The next thing you say in that time is your question, however softly you say it. He says nothing: he can't hear while he talks. Works from across the room. His name alone, without "hey", does not wake him. |
+| "hey Rocky" | He wakes, looks up with wide eyes, and just listens, for 12 seconds. The next thing you say in that time is your question, however softly you say it. He says nothing: he can't hear while he talks. Works from across the room. His name alone, without "hey", does not wake him. |
 | anything, while he is awake | He answers if you look at him or reply right after he spoke. That lasts about a minute after the last time you said his name; talk without it doesn't add to that minute, so a TV can't keep him up. Other talk he takes as [people talking to each other](#only-people-nearby). |
 | "Rocky, turn your head left" / "look up" | He turns his head and says so. Nothing about the room unless you ask. |
 | "Rocky, look at the door" / "what's over there?" | He turns his head, takes a fresh picture, and tells you what he sees. |

@@ -250,8 +250,6 @@ CANCEL_MIN_SPEECH = 0.3
 NEARBY_LEVEL = 0.0
 CALLED_S = 12.0
 CALLED_VAD = 0.25        # in that time speech begins at this score already, not VAD_THRESHOLD: a very soft question counts
-LISTEN_BEEP = True       # "hey Rocky" alone: two short notes (0.1 s) say he's listening. His mic misses about 0.3 s with
-                         # them, so they're left out while someone is speaking
 # While he's awake, a sentence without his name is for him only if something says so (main.py, _meant): it follows
 # what he said himself, or someone in view is turned to him while it's said. The rest is people talking to each other:
 # dropped like faraway talk. FOLLOW_UPS=any in server/.env: he answers everything he hears while awake.
