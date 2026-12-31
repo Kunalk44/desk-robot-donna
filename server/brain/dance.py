@@ -30,7 +30,9 @@ from . import config
 
 # (pan, tilt, beats, face or None). Kept well inside the neck's range: the dance is a lot of quick moves.
 Move = tuple[float, float, float, str | None]
-PAN_MAX, TILT_MIN, TILT_MAX = 60.0, -20.0, 28.0
+# Up: below config.TILT_HIGH (the routines ask for up to 26, and get this). From there up his head sometimes stays up,
+# and the check for that needs him at rest, which he isn't in a dance.
+PAN_MAX, TILT_MIN, TILT_MAX = 60.0, -20.0, 15.0
 DANCE_SPEED, DANCE_ACCEL = 450.0, 4000.0      # head deg/s, deg/s^2 for both axes: the servos' own top speed rules
 
 

@@ -32,6 +32,7 @@ def play(name=None, tempo=40.0, ready=lambda: True):
 class DanceTests(unittest.TestCase):
     def test_four_routines_of_about_fifteen_seconds(self):
         self.assertEqual(sorted(DANCES), ["disco", "groove", "robot", "sprinkler"])
+        self.assertLess(dance.TILT_MAX, dance.config.TILT_HIGH)      # (from there up his head may stay up)
         for name in DANCES:
             self.assertTrue(8 <= dance.length(name) <= 20, (name, dance.length(name)))
 
