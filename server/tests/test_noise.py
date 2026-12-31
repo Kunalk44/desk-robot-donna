@@ -13,7 +13,7 @@ from unittest import mock
 import numpy as np
 
 from brain import config, ears, main
-from brain.ears import CHUNK_SECONDS, Ears, Segmenter, called_by_name, crowd_gate
+from brain.ears import CHUNK_SECONDS, Ears, Segmenter, almost_his_name, called_by_name, crowd_gate, like_his_name
 from brain.music import Sonos
 from brain.turn import VAD_CHUNK
 from tests.test_nearby import ConversationTests as Conversation
@@ -33,7 +33,7 @@ class NameInNoiseTests(unittest.TestCase):
         self.names, self.turns, self.starts = [], [], []
         e.on_name, e.on_turn_end, e.transcribing, e._look_at, e._maybe = self.names.append, None, False, 0.0, False
         e._paused_in = e._named_in = 0.0
-        e._rooms, e.voices = ears.deque(maxlen=8), None
+        e._rooms, e._talk, e.voices, e.on_missed = ears.deque(maxlen=8), ears.deque(maxlen=8), None, None
         e.on_utterance = lambda text, t0, t1, level: self.turns.append((text, t0, level))
         e._blocks = ears.queue.Queue()
         e._segmenter = Segmenter(lambda c: 0.9 if c.any() else 0.0, None, lambda: self.starts.append(1))
@@ -121,6 +121,25 @@ class NameInNoiseTests(unittest.TestCase):
                             ("hey rocket man", False), ("the Rocky movies", False)):
             self.assertEqual(called_by_name(text), is_it, text)
 
+    def test_his_name_written_down_as_something_else(self):
+        for text, almost, like in (("K. Rocky.", True, True), ("They're Rocky.", True, True), ("They Rocky", True, True), ("Aroccis.", True, False),
+                                   ("A rockie", True, True), ("Hierarchy.", True, True), ("He's Rockywood.", False, True),
+                                   ("They rock.", False, True), ("Rocky is a robot.", False, True),
+                                   ("Hey.", False, False), ("Sorry?", False, False), ("Hey honey!", False, False),
+                                   ("the rocky road we took last year", False, False), ("Very pretty.", False, False)):
+            self.assertEqual((almost_his_name(text), like_his_name(text)), (almost, like), text)
+
+    def test_sounds_that_stood_out_are_noted(self):
+        scores = iter([0.05] * 1000)
+        seg = Segmenter(lambda c: next(scores), None)
+        for chunk in sound(0.01, 5) + sound(0.04, 0.6) + sound(0.01, 1) + sound(0.012, 0.6) + sound(0.01, 1):
+            self.assertIsNone(seg.push(chunk))
+        (seconds, level, background, score), = seg.missed
+        self.assertAlmostEqual(seconds, 0.6, delta=0.05)
+        self.assertAlmostEqual(level, 0.04, places=3)
+        self.assertAlmostEqual(background, 0.01, places=3)
+        self.assertEqual(score, 0.05)
+
     def test_gate(self):
         self.assertEqual(crowd_gate(0.05, 0.001), 0.0)                       # quiet: anything goes, as before
         self.assertTrue(0.015 < crowd_gate(0.05, 0.015) < 0.05)
@@ -171,6 +190,44 @@ class StayingUpTests(Conversation):
             c.hushed = True
             self.hear("And what year?", THEM, later=21)
         self.assertEqual(self.asked()[-1], "And what year?")
+
+    def over_music(self, *said, seconds=0.6, tv=False):
+        """Sentences, 3 s apart or (sentence, when), over his music while he's asleep: what the music did."""
+        c = mock.Mock(hushed=False, used_at=0.0, is_playing=lambda: True, wanted=lambda: "auto")
+        c.hush = mock.Mock(side_effect=lambda: setattr(c, "hushed", True) or True)
+        fake = Ears.__new__(Ears)
+        fake._segmenter = mock.Mock()
+        fake.talk, fake.background, fake.source = lambda t: (seconds, 0.9), lambda t: TV, "robot"
+        start = time.time()
+        with mock.patch.multiple(main, ears=fake, _checking_until=0.0, _check_after=0.0, _checks=0, awake_until=0.0,
+                                 _over_show=tv, look_at_tv=mock.AsyncMock(return_value=tv)), \
+                mock.patch.object(main.music, "controller", c), mock.patch("builtins.print") as log:
+            for i, (text, at) in enumerate((x if isinstance(x, tuple) else (x, 3 * i)) for i, x in enumerate(said)):
+                if at > 9:
+                    c.hushed = False
+                with mock.patch.object(main.time, "time", return_value=start + at):
+                    asyncio.run(main._handle_heard((text, start + at, start + at + 0.6, start + at + 1, THEM)))
+            awake = main.awake_until > start
+        self.log = " ".join(str(a) for call in log.call_args_list for a in call.args)
+        return c.hush.call_count, awake
+
+    def test_something_like_his_name_turns_the_music_down(self):
+        self.assertEqual(self.over_music("They rock."), (1, False))
+        self.assertIn("near miss, asleep", self.log)
+        self.assertEqual(self.over_music("They rock.", "Hey Rocky."), (2, True))
+        self.assertEqual(self.over_music("They rock.", "He's Rockywood."), (2, True))     # twice in a row: it is his name
+        self.assertEqual(self.over_music("They rock.", ("They rock.", 20), ("They rock.", 40)), (2, False))   # (not all the time)
+        many = [("They rock.", 40 * i) for i in range(12)]
+        self.assertEqual(self.over_music(*many), (3, False))                              # after three for nothing, a long rest
+
+    def test_singing_and_talk_leave_the_music_alone(self):
+        self.assertEqual(self.over_music("Pass me the salt.", "Hey.", "I love this song."), (0, False))
+        self.assertEqual(self.over_music("They rock.", seconds=4.0), (0, False))
+        self.assertEqual(self.over_music("They rock.", "K. Rocky.", tv=True), (0, False))    # a show: only his name counts
+
+    def test_a_misheard_call_counts(self):
+        self.assertEqual(self.over_music("K. Rocky."), (1, True))
+        self.assertEqual(self.over_music("K. Rocky.", seconds=4.0), (0, False))
 
     def test_go_to_sleep_while_he_thinks(self):
         async def go():

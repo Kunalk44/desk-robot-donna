@@ -57,7 +57,7 @@ from .body import Body
 from .dance import Dancer, length as dance_length
 from .turn import SileroVAD
 from .thinking import Interrupted, RobotBrain, from_us
-from .ears import Ears, crowd_gate, normalize, strip_wake_word
+from .ears import Ears, almost_his_name, crowd_gate, like_his_name, normalize, strip_wake_word
 from .eyes import Eyes, rotate_jpeg
 from .finder import Finder
 from .first_hello import FirstHello
@@ -3057,6 +3057,7 @@ async def start_listening() -> None:
         print("  check: mic plugged in? Is your terminal allowed to use the microphone (macOS:")
         print("  System Settings > Privacy & Security > Microphone)? MIC_DEVICE in server/.env?")
         return
+    ears.on_missed = lambda sound: loop.call_soon_threadsafe(sound_missed, sound)
     if ears.mac_error:
         print(f"(Mac mic unavailable: {ears.mac_error})")
         print("  the robot's mic still works; for a Mac fallback check MIC_DEVICE in server/.env,")
@@ -3274,11 +3275,70 @@ async def music_loop() -> None:
             await asyncio.sleep(5)
 
 
+CALL_S = 1.6                 # a call by itself has at most this much speech in it
+CHECK_S = 6.0                # the music stays down this long to hear whether that was a call ...
+CHECK_REST_S = 30.0          # ... and not again for this long, or CHECK_LONG_REST_S after three in a row for nothing
+CHECK_LONG_REST_S = 600.0
+_checking_until = 0.0        # the music is down only to listen: words without his name still aren't for him
+_check_after = 0.0           # no such check before then
+_checks = 0                  # how many in a row were for nothing
+
+
+def _log_missed(sound: tuple[float, float, float, float], what: str) -> None:
+    """Something that may have been "hey Rocky" and didn't count: in numbers, never words."""
+    seconds, level, background, score = sound
+    print(f"  (near miss, {'awake' if time.time() < awake_until else 'asleep'}: {what}; {seconds:.1f} s, level {level:.4f}, "
+          f"background {background:.4f}, speech score {score:.2f}{', music down' if music.controller.hushed else ''})")
+
+
+_missed_at = 0.0
+_missed_more = 0
+
+
+def sound_missed(sound: tuple[float, float, float, float]) -> None:
+    """The ears: a sound that stood out, but wasn't words. (Drums do that all the time: a line every 5 s at most.)"""
+    global _missed_at, _missed_more
+    if time.time() - _missed_at < 5:
+        _missed_more += 1
+        return
+    _log_missed(sound, "a sound, not taken for speech" + (f" (and {_missed_more} more since the last)" if _missed_more else ""))
+    _missed_at, _missed_more = time.time(), 0
+
+
+def _in_check(started_at: float) -> bool:
+    return started_at < _checking_until + 2
+
+
+async def _maybe_a_call(text: str, started_at: float, level: float) -> None:
+    """A sentence without his name that isn't for him. Over his own music it may have been "hey Rocky", misheard: if it was
+    short and reads a good deal like it, the music goes down for a moment, without a sign, so the next try gets through.
+    (Not for anything short and loud: that's most of what people say to each other.)"""
+    global _checking_until, _check_after, _checks
+    seconds, score = ears.talk(started_at) if isinstance(ears, Ears) else (0.0, 0.0)
+    if not 0 < seconds <= CALL_S:
+        return
+    background, now = _background(started_at), time.time()
+    like = like_his_name(text)
+    _log_missed((seconds, level, background, score), "words, a bit like his name" if like else "words, nothing like his name")
+    if (not like or now < _check_after or music.controller.hushed or not music.controller.wanted() or _over_show
+            or _in_check(started_at)):
+        return
+    if not await asyncio.get_running_loop().run_in_executor(None, music.controller.is_playing):
+        return
+    _checks += 1
+    _check_after = now + (CHECK_LONG_REST_S if _checks % 3 == 0 else CHECK_REST_S)
+    _checking_until = now + CHECK_S
+    print("  (that may have been his name: the music goes down for a moment)")
+    await music_down(CHECK_S)
+
+
 async def _music_talking(woke: bool, called: bool) -> bool:
     """Words without his name while the music plays at its normal volume: likely the song. While it's down for a
     conversation, they count."""
-    if woke or called or music.controller.hushed or not music.controller.wanted():
+    if woke or called or not music.controller.wanted():
         return False
+    if music.controller.hushed:
+        return time.time() < _checking_until + 17    # (down only to hear whether that was his name; 17 s: see music_loop)
     return await asyncio.get_running_loop().run_in_executor(None, music.controller.is_playing)
 
 
@@ -3433,7 +3493,7 @@ async def voice_loop() -> None:
 
 
 async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
-    global awake_until, _called_at, _music_down_until, _guessing, _in_talk
+    global awake_until, _called_at, _music_down_until, _guessing, _in_talk, _checking_until, _checks
     _guessing = _in_talk = False
     text, started_at, ended_at, heard_at, level = item
     opener.sound(ended_at)   # people are talking, to him or not
@@ -3443,6 +3503,10 @@ async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
         woke = True     # the ears caught his name in it, though the whole of it reads differently
     if not woke and home.controller.wanted() and home.calls_him(normalize(text)):
         woke = True     # "Rocky, I'm home", without the "hey"
+    if (not woke and (almost_his_name(text) or (_in_check(started_at) and like_his_name(text)))
+            and isinstance(ears, Ears) and ears.talk(started_at)[0] <= CALL_S and not await look_at_tv(0.5)):
+        woke, question = True, ""
+        print("  (written down as something else, but it sounds like \"hey Rocky\")")
     if _dropped_as_faraway(item, woke or (started_at < awake_until and _NAMED.fullmatch(normalize(text)) is not None)):
         if started_at < awake_until:
             watcher.heard()   # ("the water is boiling!" - "coming!" from the kitchen still stops his reminders)
@@ -3467,6 +3531,7 @@ async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
     # the transcript arrived — long sentences shouldn't time out.
     if not woke and started_at >= awake_until:
         print(f"(heard, ignoring: {text})")
+        await _maybe_a_call(text, started_at, level)
         return
     # "Hey Rocky." and then the rest often arrive as two sentences: just called counts as called.
     called = woke or started_at - _called_at < CALLED_S
@@ -3476,6 +3541,7 @@ async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
         return
     if await _music_talking(woke, called):
         print("(heard words over the music without his name: ignored)")
+        await _maybe_a_call(text, started_at, level)
         return
     if called and _just_his_name(question):
         question = ""
@@ -3490,6 +3556,7 @@ async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
                 watcher.heard()   # ("the water is boiling!" - "coming!" stops his reminders, whoever it was for)
             print(f"  (nothing says it's for him: {_view_log(started_at, ended_at)})")
             _not_for_him()
+            await _maybe_a_call(text, started_at, level)
             return
         print(f"  (without his name: {why}; {_view_log(started_at, ended_at)})")
         _guessing = why == "a reply"
@@ -3503,6 +3570,8 @@ async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
     # hears in that time he answers, but it doesn't buy more: a TV used to keep him up, and answering it, for as long as it was on.
     if called or answer or game.playing:
         awake_until = max(awake_until, time.time() + config.AWAKE_SECONDS)
+    if called:
+        _checking_until, _checks = 0.0, 0
     if woke:
         background = _background(started_at)
         _called(level, background)

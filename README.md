@@ -800,7 +800,8 @@ said out loud by name.
 Update `WAKE_PHRASES` in the same file with the ways speech-to-text tends
 to mishear the new name (run `python -m brain.main` in a terminal, say it
 a few times, and watch the `heard, ignoring` lines; the dashboard's Log tab
-hides their words). The
+hides their words; `near miss` lines give, in numbers only, the short
+sentences and sounds that may have been a call). The
 character file still introduces itself as Rocky, so edit
 `server/brain/personality.py` too, or you have a robot called Bolt who
 insists he is Rocky.
