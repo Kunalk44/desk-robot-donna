@@ -211,7 +211,20 @@ FIND_LINES = {
     "none": "I look all around. I not find you. Come in front of me, question?",
     "neck": "I want to look for you. My neck not turn now. Sorry.",
     "busy": "I not can look for you right now.",
+    "blind": "My camera show me nothing. I not can look for you.",
     "later": "Okay. When you talk, I look for you. Right now I not see you.",
+}
+
+# "Find Sam": the same for one person. {name}: whom he was asked to find.
+FIND_NAMED_LINES = {
+    "found": "Found {name}! I see you, {name}!",
+    "none": "I look around. I not find {name}.",
+    "unsure": "I not find {name}. I see a face, but not sure who.",
+    "neck": "I want to look for {name}. My neck not turn now. Sorry.",
+    "busy": "I not can look for {name} right now.",
+    "blind": "My camera show me nothing. I not can look for {name}.",
+    "unknown": "I not know the face of {name}. So I not can find {name}.",
+    "off": "I not can tell faces apart now. So I not can find {name}.",
 }
 
 # "Stop starting conversations", and "you can start conversations" (opener.py).

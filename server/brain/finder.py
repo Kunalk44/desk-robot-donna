@@ -14,6 +14,10 @@ gets away, he looks nearby by himself (lost()).
 If the voice says who it is (speaker(), optional), he looks for that person, and passes over anyone else he recognizes.
 A face he can't place is then taken to be theirs (tracker.guess), but he never says or learns a name from that.
 
+Asked to find someone ("find Sam"), he looks for that one person: only their recognized face ends it. A face he can't
+place gets its moment and is passed over (`unsure` remembers there was one), and if they aren't found he goes back to
+where he was.
+
 It's kept short, since the camera's full rate heats him: FIND_MAX_S at most, not again for FIND_AGAIN_S unless he hears
 his name, and when he's hot only the place he last saw someone. If the camera shows that the head didn't turn when told
 to (tracker.stuck_until), he waits a moment and tries that turn once more, and stops if it fails again.
@@ -69,6 +73,10 @@ class Finder:
         self._waited = 0.0
         self._asked = False                  # they asked him to look for them: everywhere, even when he's hot
         self._near = False                   # they got away just now: only look nearby
+        self._for: str | None = None         # the one person he was asked to find
+        self._passed: list[tuple[float, float]] = []       # faces he couldn't place, looking for that person
+        self.unsure = False                  # there was one of those
+        self.blind = self.broke = False      # the last look round got no pictures, or an error ended it
         self._start = 0.0                    # the direction this look round began with
         self._empty_looks = EMPTY_LOOKS
         self._bodies: list[tuple[float, float]] = []       # someone's head should be there, but he saw no face
@@ -120,26 +128,34 @@ class Finder:
         self._asked, self._waited, self._near = False, 0.0, True
         self._task = asyncio.ensure_future(self._go())
 
-    async def look_for_them(self) -> tuple[str, str]:
+    async def look_for_them(self, name: str | None = None) -> tuple[str, str]:
         """"Look at me", "find me": look now, all round if need be, whatever FACE_TALKER says. How it ended: ("found",
-        their name), ("someone", "") for a face he can't place, "none", "neck" (it doesn't turn), "busy", or "stopped". It
-        keeps still for a moment while someone speaks: the motor hums."""
+        their name), ("someone", "") for a face he can't place, "none", "neck" (it doesn't turn), "blind" (no pictures),
+        "busy", or "stopped". It keeps still for a moment while someone speaks: the motor hums.
+        name: "find Sam": that person, whoever is talking. "unsure": not found, but there was a face he couldn't place."""
         t = self.tracker
+        if name and self.active:             # (he was looking for whoever is talking)
+            old, self._task = self._task, None
+            old.cancel()
+            await asyncio.wait({old})
         if not self.active:
             if not self.allowed():
                 return "busy", ""
-            if t.walking and t.attending and t.who:
+            if t.walking and t.attending and t.who and name in (None, t.who):
                 return "found", t.who                # he's on them, and they're walking
             if self.clock() < t.stuck_until and not t.called():
                 return "neck", ""
-            self._asked, self._waited, self._near = True, 0.0, False
+            self._asked, self._waited, self._near, self._for = True, 0.0, False, name
             self._task = asyncio.ensure_future(self._go())
         task = self._task
         await asyncio.wait({task})
         if task.cancelled():
             return "stopped", ""
-        name = task.result()
-        return ("found", name) if name else ("someone", "") if name == "" else ("neck" if self.neck_failed else "none", "")
+        found = task.result()
+        if found is not None:
+            return ("found", found) if found else ("someone", "")
+        return ("busy" if self.broke else "neck" if self.neck_failed else "blind" if self.blind else
+                "unsure" if name and self.unsure else "none"), ""
 
     def stop(self) -> None:
         """Something else has the head now (a look, a dance, sleep): stop looking round, and stop staying on anyone."""
@@ -152,20 +168,27 @@ class Finder:
     # ── looking round ───────────────────────────────────────────────────────
 
     async def _go(self) -> str | None:
+        self.broke = False
         try:
             return await self.find()
         except Exception as e:    # never mind: he answers all the same
             say(f"finder: {e}")
+            self.broke = True
             return None
         finally:
-            self._asked = self._near = False
+            self._asked, self._near, self._for = False, False, None
+
+    def _who(self) -> str | None:
+        """Whom he's looking for, if he knows."""
+        return self._for or self.speaker()
 
     async def find(self) -> str | None:
         """Look for whoever is talking and face them. Returns their name ("" = someone he doesn't recognize), or None."""
         t = self.tracker
         began = self.clock()
         self.note_places()
-        before = (t.who, t.guess)
+        before, was_on = (t.who, t.guess), t.attending
+        self._passed, self.unsure, self.blind = [], False, False
         t.attending = False                  # the head is ours until we're done
         t.eager = True
         moved = self.neck_failed = False
@@ -176,7 +199,7 @@ class Finder:
                 start = (t.pan, t.tilt)
                 seen: list[float] = []       # directions looked in
                 self._bodies, self._empty_looks = [], EMPTY_LOOKS
-                goal, tried_twice, pictures = None, False, t.view.seq
+                goal, tried_twice, pictures, first_seq = None, False, t.view.seq, t.view.seq
                 try:
                     first = self._remembered()
                     self._start = first[0] if first is not None else t.motion["pan"].head
@@ -212,7 +235,7 @@ class Finder:
                         if there is None and self._empty_looks == EMPTY_LOOKS and not self._near and len(seen) > 2 \
                                 and self.clock() - began < 0.7 * config.FIND_MAX_S:
                             # Everywhere, and no one. One picture can miss a face: once more, two looks in each place.
-                            self._empty_looks, seen = EMPTY_LOOKS + 1, []
+                            self._empty_looks, seen, self._passed = EMPTY_LOOKS + 1, [], []
                             self._start = first[0] if first is not None else t.motion["pan"].head
                             there = self._next(seen, None)
                         if there is None:
@@ -220,21 +243,28 @@ class Finder:
                         began += await self._let_them_finish()
                         goal = there
                         moved = await self._turn(*self._aimed(*there)) or moved
-                    back = self._bodies[0] if self._bodies else first or start
+                    self.blind = t.view.seq == first_seq
+                    back = start if self._for else self._bodies[0] if self._bodies else first or start
                     if moved:                # someone's there who didn't show their face, or was; or where he began
                         await self._turn(*(self._aimed(*back) if back is not start else start))
-                    if self._bodies or self._near:
+                    if self._for:            # back with whoever asked, then
+                        t.attending = was_on
+                        t.who, t.guess = before
+                    elif self._bodies or self._near:
                         t.attending = True   # (when their face turns up, he's on it)
                         t.who, t.guess = before if self._near else (None, self.speaker())
                 except Stuck:
-                    face = max(t.real_faces(t.view.faces, self.clock()), key=_size, default=None)
+                    face = max((f for f in t.real_faces(t.view.faces, self.clock()) if self._for in (None, f.name)),
+                               key=_size, default=None)
                     if face is not None and self.clock() - t.view.at < 2.0:
                         return self._stay(face, began)       # he can't turn, but there's someone in front of him
                     self.neck_failed = True
                     self._ended("the head didn't turn, so he stopped looking", began)
                     return None
-            self.failed_at = self.clock()
-            self._ended("found no one", began)
+            if not self._for:
+                self.failed_at = self.clock()
+            self._ended(f"did not find {self._for or 'anyone'}{', but a face he could not place' if self.unsure else ''}",
+                        began)
             return None
         finally:
             t.eager = False
@@ -259,7 +289,12 @@ class Finder:
             wait = NEXT_PICTURE_S
             self.note_places(view)
             faces = t.real_faces(view.faces, self.clock())
-            who = self.speaker()
+            who = self._who()
+            if self._for:                          # (those he has looked at already, he passes over)
+                faces = [f for f in faces if f.name or all(math.hypot(f.pan - p, f.tilt - q) > 12.0
+                                                           for p, q in self._passed)]
+                if not faces and view.faces:
+                    return None
             if not faces:
                 empty += 1
                 late = max(t._lags) > 0.15         # (late pictures: this one may be from before he got here)
@@ -296,12 +331,16 @@ class Finder:
             if face is None:                       # only people it isn't
                 return None
             if until is None:
-                until = self.clock() + (SURE_S if who or not self.knows() else NAME_S)
+                until = self.clock() + (SURE_S if not self._for and (who or not self.knows()) else NAME_S)
+            elif self.clock() > until and self._for:       # someone, but he can't say it's them: on to the next
+                self._passed.append((face.pan, face.tilt))
+                self.unsure, until, turned_to = True, None, False
             elif self.clock() > until:             # he can't place them, but there they are
                 if not turned_to and max(abs(face.off_pan), abs(face.off_tilt)) > config.TRACK_START:
                     await self._turn(*t.aim_at(face))
                 return face
-            if not turned_to and not who and max(abs(face.off_pan), abs(face.off_tilt)) > config.TRACK_START:
+            if not turned_to and until is not None and (self._for or not who) \
+                    and max(abs(face.off_pan), abs(face.off_tilt)) > config.TRACK_START:
                 turned_to = True                   # square on, a face is easier to recognize
                 await self._turn(*t.aim_at(face))
                 until = self.clock() + t.arrival_in(self.clock()) + config.TRACK_LATENCY_S + NAME_S
@@ -359,10 +398,12 @@ class Finder:
     def _remembered(self) -> tuple[float, float] | None:
         """Where he last saw whoever is talking: the place where he recognized them, or a newer one of someone he
         couldn't place. If he can't tell who's talking, where he last saw anyone."""
-        t, who, now = self.tracker, self.speaker(), self.clock()
+        t, who, now = self.tracker, self._who(), self.clock()
         places = [(when, pan, tilt) for name, (pan, tilt, when) in self.places.items()
-                  if now - when < (REMEMBER_S if name else SPOT_S) and (not name or who in (None, name))]
-        if t.last_spot is not None and now - t.last_spot[2] < SPOT_S and (who is None or t.who in (None, who)):
+                  if now - when < (REMEMBER_S if name else SPOT_S) and (
+                      name == who if self._for else not name or who in (None, name))]
+        if t.last_spot is not None and now - t.last_spot[2] < SPOT_S and (
+                t.who == who if self._for else who is None or t.who in (None, who)):
             places.append((t.last_spot[2], *t.last_spot[:2]))
         if not places:
             return None

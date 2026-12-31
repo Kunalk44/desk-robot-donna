@@ -144,7 +144,8 @@ TOOLS = [
                 f"{config.TRACK_TILT_MAX:.0f} degrees up or {-config.TRACK_TILT_MIN:.0f} down. "
                 "When a person asks you to look at them or find them, use direction person: you search all round "
                 "for them, right after your line, and tell them then whether you found them. So only say that you will "
-                "look, never that you see them or that your eyes are on them."
+                "look, never that you see them or that your eyes are on them. To find a certain person (\"find Sam\"), use "
+                "direction person with their name: never say that you search for someone without calling this."
             ),
             "parameters": {
                 "type": "object",
@@ -153,10 +154,14 @@ TOOLS = [
                         "type": "string",
                         "enum": ["left", "right", "up", "down", "level", "center", "person"],
                         "description": (
-                            "person = search for whoever is talking to you and face them; "
+                            "person = search for whoever is talking to you, or for the person in name, and face them; "
                             "left/right turn the head only (no nod); up/down/level nod only (no turn); "
                             "center = straight ahead and level"
                         ),
+                    },
+                    "name": {
+                        "type": "string",
+                        "description": "With direction person: whom to find, if it isn't whoever is talking to you.",
                     },
                     "degrees": {
                         "type": "number",

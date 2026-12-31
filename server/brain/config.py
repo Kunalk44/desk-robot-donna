@@ -423,6 +423,16 @@ FIND_ME = (r"(?:(?:hey|rocky|please|can you|could you|will you|try to|now|just|o
            r"(?:can|do) you see (?:me|us)|look (?:over )?here|where am i|(?:i am|i.?m|we are|we.?re) (?:over |right )?here|"
            r"(?:why )?(?:are|aren.?t) you (?:not )?looking at (?:me|us)|you(?:.re| are)(?: not|n.?t) looking at (?:me|us))"
            r"(?: (?:rocky|please|now|again|over here|right here|here|then|when i(?: am|.?m) talking))*")
+# "Find Sam", "can you look for Sam?" by itself: he looks for that person, if it's a name he knows (main.wanted_person).
+FIND_WHO = (r"(?:(?:hey|rocky|please|can you|could you|will you|would you|try to|go|now|just|okay|ok|no|not me|come on|and|"
+            r"but|so) )*(?:look at|look for|find|search for|turn to|(?:can|do) you see) (?P<who>\w+(?: \w+)??)"
+            r"(?: (?:for me|rocky|please|now|again|over there|there|here|then))*")
+# ... or somewhere in a longer sentence. The model answers that one, and he looks if it says so (main.promised_search).
+SEEK_WHO = (r"\b(?:look(?:ing)? (?:at|around for|for)|find(?:ing)?|search(?:ing)?(?: around| the room)?(?: for)?|turn to|see|"
+            r"where is|where.?s|locate|spot) (?:\w+ )?(?P<who>%s)\b(?!.?s\b)")
+SEARCH_PROMISE = r"\b(?:search\w*|look|looking|find|finding|scan\w*|hunt\w*|seek\w*|check|checking)\b"
+SEARCH_YOU = r"\b(?:search\w*|look|looking|scan\w*|hunt\w*) (?:around )?for you\b|\bfind you(?: now| again)?$"
+SEARCH_DENIED = r"\b(?:not|no|never|cannot|can.?t|won.?t|don.?t|didn.?t|if|you find|you look|when)\b"
 TRACK_OFF_PHRASES = ["stop tracking", "stop following", "stop watching", "stop looking at me"]
 # What he says when tracking starts/stops: personality.py, LINES.
 # Camera field of view in HEAD degrees (how far the head turns to move something edge to edge), along the sensor's
