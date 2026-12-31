@@ -10,7 +10,7 @@ Off until it's paired, once, while you can see the TV:
 
     python -m brain.appletv setup        finds the Apple TV, it shows a code, you type it; saved in server/.env
     python -m brain.appletv              is it there, and which apps has it; changes nothing
-    python -m brain.appletv pause        do it now (any of ACTIONS; "open YouTube", "louder 3")
+    python -m brain.appletv pause        do it now (any of ACTIONS; "open YouTube", "louder 3", "volume 20")
 
 It saves APPLE_TV_ID (which one) and APPLE_TV_KEY (lets this computer use it: keep it private).
 """
@@ -33,16 +33,18 @@ SETUP_SCAN_S = 6
 ENOUGH_S = 15.0        # a request that takes longer has failed
 WAKE_S = 2.0           # from asleep to ready to open an app
 PRESS_S = 0.15         # between two presses of a volume button
-STEPS, MAX_STEPS = 2, 5     # presses for "louder", and the most in one request: the TV can't say how loud it is
+STEPS = 6              # presses for "louder" and "quieter"; on most TVs one press is one number
+MAX_STEPS = {"louder": 15, "quieter": 30}     # the most in one request: he doesn't know how loud it is already
+FLAGS_S = 0.6          # after connecting, how long it may take to say what it can do right now
 MAX_NAMES = 60
-LOOK_S = 30.0          # waiting for it to wake: a new connection this often, as an open one can go dead unnoticed
+LOOK_S = 10.0          # waiting for it to wake: a new connection this often, as an open one may not hear of it
 RETRY_S = 60.0         # ... or this long after it couldn't be reached
 WATCH_HOURS = 24       # ... and at most this long
 SAID = {"on": "The Apple TV was told to wake up.", "off": "The Apple TV was told to go to sleep.",
         "play": "Play was sent to the TV.", "pause": "Pause was sent to the TV.",
         "next": "Next was sent to the TV.", "previous": "Previous was sent to the TV.",
         "home": "The TV was sent to its home screen.", "back": "Back was sent to the TV."}
-ACTIONS = ("on", "off", "open", "play", "pause", "louder", "quieter", "next", "previous", "home", "back")
+ACTIONS = ("on", "off", "open", "play", "pause", "louder", "quieter", "volume", "next", "previous", "home", "back")
 QUICK = {"apple_tv"}   # done once it succeeds and he has said his line
 
 
@@ -76,6 +78,30 @@ def pick(asked: str, names: list[str]) -> str | None:
     squeezed = {k.replace(" ", ""): n for k, n in by.items()}     # "you tube"
     near = difflib.get_close_matches(tries[1].replace(" ", ""), list(squeezed), n=1, cutoff=0.75)
     return squeezed[near[0]] if near else None
+
+
+# "Pause the TV" as the speech recognizer writes it down: "paws for TV", "posta TV".
+_TV = r"(?:the |a |for |at |to |my |our |this )*(?:apple )?(?:tv|t v|tele|television)"
+_PAUSE = re.compile(rf"(?:please |can you |could you )*(?:pause|paused|paws|pause it|pose|posed|posta|poster|post|pores|pours|pass) ?"
+                    rf"{_TV}(?: please| now)*")
+# "Hey Rocky" written down as "here are Rocky's": what comes after it, if that is plainly for the TV.
+_HEY = r"(?:(?:hey|he|her|hi|here|hear|are|a|ok|okay|eh|hay|the) ){0,3}rocky ?s? "     # (not "did Rocky ...")
+_AFTER_NAME = re.compile(rf"{_HEY}((?:please )?(?:(?:turn|switch) (?:on|off) {_TV}|(?:turn|switch) {_TV} (?:on|off))"
+                         r"(?: please| now)*)")
+
+
+def heard(question: str) -> str:
+    """What they said, with a misheard short request for the TV put right. Anything else stays as it is."""
+    if not wanted() or len(question) > 60:
+        return question
+    norm = re.sub(r"[^\w\s]", " ", question.casefold().replace("'", " ").replace("\u2019", " "))
+    norm = re.sub(r"\s+", " ", norm).strip()
+    after = re.fullmatch(_HEY + "(.+)", norm)
+    if _PAUSE.fullmatch(norm) or (after and _PAUSE.fullmatch(after[1])):
+        return "Pause the TV."
+    if m := _AFTER_NAME.fullmatch(norm):
+        return m[1].replace(" t v", " tv").capitalize() + "."
+    return question
 
 
 def _clean(name: object) -> str:
@@ -143,11 +169,18 @@ class AppleTV:
         app = _clean(args.get("app") or "")
         if action == "open" and not app:
             raise NotDone("say which app to open")
+        level = 0
+        if action == "volume":
+            try:
+                level = round(float(args.get("level")))
+            except (TypeError, ValueError, OverflowError):
+                raise NotDone("give a level from 0 to 100") from None
+            level = max(0, min(100, level))
         try:
-            steps = max(1, min(MAX_STEPS, round(float(args.get("steps") or STEPS))))
+            steps = max(1, min(MAX_STEPS.get(action, 1), round(float(args.get("steps") or STEPS))))
         except (TypeError, ValueError, OverflowError):
             steps = STEPS
-        return self._ask(lambda tv: self._do(tv, action, app, steps))
+        return self._ask(lambda tv: self._do(tv, action, app, steps, level))
 
     def read_apps(self) -> list[str]:
         self._ask(self._read_apps)
@@ -207,7 +240,7 @@ class AppleTV:
         if left := tv.close():
             await asyncio.wait(left, timeout=2)
 
-    async def _do(self, tv, action: str, app: str, steps: int) -> str:
+    async def _do(self, tv, action: str, app: str, steps: int, level: int) -> str:
         from pyatv.const import PowerState
         asleep = tv.power.power_state == PowerState.Off       # (some versions don't say: then it's Unknown)
         if action == "on":
@@ -218,6 +251,8 @@ class AppleTV:
             return await self._open(tv, app, asleep)
         elif asleep:
             raise NotDone("the Apple TV is asleep, so there was nothing to do that to. Say that, and offer to wake it")
+        elif action == "volume":
+            return await self._volume(tv, level)
         elif action in ("louder", "quieter"):
             press = tv.remote_control.volume_up if action == "louder" else tv.remote_control.volume_down
             for i in range(steps):
@@ -227,9 +262,46 @@ class AppleTV:
                 with warnings.catch_warnings(record=True):      # (which it complains about, in the log, each time)
                     await press()
             return f"The TV was told to go {steps} step{'s' * (steps > 1)} {action}."
+        elif action in ("play", "pause"):
+            # The remote's one play/pause button, as apps like YouTube ignore the separate "pause". Which of the two it
+            # does is up to what's on, and whoever asks can see that.
+            await self._can(tv)
+            await tv.remote_control.play_pause()
         else:
             await getattr(tv.remote_control, "menu" if action == "back" else action)()
         return SAID[action]
+
+    @staticmethod
+    async def _can(tv) -> set[str]:
+        """What it says it can do right now, of play, pause and volume (for the log too: apps differ in it)."""
+        from pyatv.const import FeatureName, FeatureState
+        names = {"play": FeatureName.Play, "pause": FeatureName.Pause, "volume": FeatureName.SetVolume}
+        end = time.monotonic() + FLAGS_S
+        while True:
+            can = {n for n, f in names.items() if tv.features.in_state(FeatureState.Available, f)}
+            if can or time.monotonic() > end:
+                print(f"  (Apple TV: right now it offers: {', '.join(sorted(can)) or 'none of play, pause, volume'})")
+                return can
+            await asyncio.sleep(0.05)
+
+    async def _volume(self, tv, level: int) -> str:
+        """To an exact level. The Apple TV only does that for speakers it controls itself; a TV set takes just louder
+        and quieter."""
+        if "volume" not in await self._can(tv):
+            raise NotDone("this TV only takes louder and quieter, not a number, and you can't see its number. Say that, "
+                          "and ask which number it shows now: when they tell you, go louder or quieter by the difference")
+        now, end = tv.audio.volume, time.monotonic() + FLAGS_S
+        while not now and time.monotonic() < end:       # (it's asked for as soon as it offers volume)
+            await asyncio.sleep(0.05)
+            now = tv.audio.volume
+        to = min(level, round(now) + MAX_STEPS["louder"])
+        if to != round(now):
+            try:
+                await tv.audio.set_volume(to)
+            except TimeoutError:            # sent, but it never said the new level
+                return f"The TV was told to go to {to}."
+        return f"The TV was told to go to {to}." + (
+            f" It was at {round(now)}, and that's as far up as you go in one step: say so" if to < level else "")
 
     async def _open(self, tv, app: str, asleep: bool) -> str:
         name = pick(app, list(self.apps))
@@ -320,18 +392,26 @@ def tools(c: AppleTV | None = None) -> list[dict]:
     return [{"type": "function", "function": {
         "name": "apple_tv",
         "description": "Your remote for their Apple TV: wake it or put it to sleep, open an app (Netflix, YouTube, "
-                       "Spotify...), play, pause, louder, quieter. Use it when someone asks you, right now, to do "
+                       "Spotify...), play, pause, louder, quieter, a volume number. Use it when someone asks you, right now, to do "
                        "something with the TV or what is on it. You can do this yourself: it needs no computer and no "
                        "switch. " + have + "You can open an app, but not pick a film, a video or a song in it: say so "
                        "if they ask for one, and offer to open the app. Music with no word about the TV is for the "
-                       "speaker, not for this, and so is \"louder\" or \"pause\" when it's the music they mean. Your "
+                       "speaker, not for this, and so is \"louder\" or \"pause\" when it's the music they mean; but when they say TV, it's always this. Your "
                        "own voice is not this either. A command is sent, never sure to have worked, so don't say it "
-                       "did. Say one short line as you call it.",
+                       "did. Say one short line as you call it. Never say something is done, set or noted for the TV, "
+                       "a volume number too, without calling this in the same answer. Nothing here can do harm, so when "
+                       "it's likely what they want (also when it sounds misheard), do it and don't ask first; if you did "
+                       "ask and they say yes, call it then. A volume with no word on what it's for, when you were just "
+                       "talking about the TV, is the TV's.",
         "parameters": {"type": "object", "properties": {
             "action": {"type": "string", "enum": list(ACTIONS)},
             "app": {"type": "string", "description": "with open: the app's name"},
-            "steps": {"type": "number", "description": f"with louder or quieter: 1 (a touch) to {MAX_STEPS} (a lot); "
-                                                       f"leave out for {STEPS}"}}, "required": ["action"]}}}]
+            "steps": {"type": "number", "description": "with louder or quieter: how many numbers on the TV. \"A bit\": 3, "
+                      f"plain: leave out ({STEPS}), \"a lot\": 12, \"10 louder\": 10. At most {MAX_STEPS['louder']} up and "
+                      f"{MAX_STEPS['quieter']} down at once"},
+            "level": {"type": "number", "description": "with volume, when they name the number it should be at: 0-100. "
+                      "If they also say what it's at now, use louder or quieter with the difference instead"}},
+            "required": ["action"]}}}]
 
 
 # ── Setting it up (python -m brain.appletv) ──────────────────────────────────
@@ -416,7 +496,8 @@ def _main(args: list[str]) -> bool:
         if args[0] not in ACTIONS:
             print(__doc__)
             return False
-        print(controller.ability({"action": args[0], "app": " ".join(args[1:]), "steps": (args[1:] or [None])[0]}))
+        print(controller.ability({"action": args[0], "app": " ".join(args[1:]), "steps": (args[1:] or [None])[0],
+                                  "level": (args[1:] or [None])[0]}))
         return True
     except NotDone as e:
         print(e)

@@ -3407,6 +3407,7 @@ async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
     text, started_at, ended_at, heard_at, level = item
     opener.sound(ended_at)   # people are talking, to him or not
     woke, question = strip_wake_word(text)
+    question = appletv.heard(question)
     if not woke and started_at == _named_turn:
         woke = True     # the ears caught his name in it, though the whole of it reads differently
     if not woke and home.controller.wanted() and home.calls_him(normalize(text)):

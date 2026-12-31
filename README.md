@@ -572,7 +572,7 @@ knows they were sent, not that the unit heard.
 
 ### Your Apple TV
 
-"Turn on the TV", "open YouTube on the TV", "pause the TV", "TV a bit louder":
+"Turn on the TV", "open YouTube on the TV", "pause the TV", "TV a lot louder":
 he is a remote for the Apple TV, over your home WiFi, with the
 [pyatv](https://pyatv.dev) library. Pair once, while you can see the TV. In
 `server/`:
@@ -588,7 +588,9 @@ Remotes and Devices.
 
 He can open an app, but not pick a film or a song in it. Most commands go one
 way: he knows they were sent, not what came of them. Whether the TV set itself
-goes on, off and louder along with the Apple TV depends on the set. "Play some
+goes on, off and louder along with the Apple TV depends on the set. Most sets
+take only louder and quieter, not a number: tell him which number it shows
+("the TV is at 12, put it at 20") and he goes there. At most 15 up at once. "Play some
 music" stays with the Sonos unless you say TV. `python -m brain.appletv` checks
 the connection without changing anything.
 

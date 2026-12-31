@@ -32,6 +32,20 @@ class PickTests(unittest.TestCase):
             self.assertEqual(appletv.pick(said, names), app, said)
 
 
+class HeardTests(unittest.TestCase):
+    def test_misheard_requests(self):
+        with mock.patch.dict(os.environ, {"APPLE_TV_ID": "x", "APPLE_TV_KEY": "y"}):
+            for said in ("posta TV", "Paws for TV.", "Pause the T.V.", "pose the TV please", "Here are Rocky's paws the TV"):
+                self.assertEqual(appletv.heard(said), "Pause the TV.", said)
+            self.assertEqual(appletv.heard("Here are Rocky's turn on the TV."), "Turn on the tv.")
+            self.assertEqual(appletv.heard("He Rocky switch the TV off"), "Switch the tv off.")
+            for said in ("Don't pause the TV", "Why did you pause the TV?", "What is a paws?", "Post a letter",
+                         "Did Rocky turn on the TV", "Alex asked Rocky to turn on the TV", "Turn on the TV",
+                         "Is there a post about TV?", "I paused the TV", ""):
+                self.assertEqual(appletv.heard(said), said)
+        self.assertEqual(appletv.heard("posta TV"), "posta TV")       # no Apple TV here
+
+
 @unittest.skipUnless(importlib.util.find_spec("pyatv"), "pyatv isn't installed")
 class StandInTests(unittest.TestCase):
     def setUp(self):
@@ -43,7 +57,7 @@ class StandInTests(unittest.TestCase):
         self.env = Path(self.dir.name) / ".env"
         self.env.write_text("OTHER=kept\n")
         for p in (mock.patch.dict(os.environ, {"APPLE_TV_ID": "", "APPLE_TV_KEY": ""}),
-                  mock.patch.object(appletv, "PRESS_S", 0), mock.patch.object(appletv, "WAKE_S", 0)):
+                  mock.patch.object(appletv, "PRESS_S", 0), mock.patch.object(appletv, "FLAGS_S", 0.3), mock.patch.object(appletv, "WAKE_S", 0)):
             p.start()
             self.addCleanup(p.stop)
         self.remote = appletv.AppleTV(self.scan)
@@ -94,17 +108,39 @@ class StandInTests(unittest.TestCase):
 
     def test_buttons(self):
         self.paired()
-        for action, sent in {"on": ["wake"], "off": ["sleep"], "play": ["play"], "pause": ["pause"], "next": ["next"],
+        for action, sent in {"on": ["wake"], "off": ["sleep"], "play": ["play/pause"], "pause": ["play/pause"], "next": ["next"],
                              "previous": ["previous"], "home": ["home"], "back": ["menu"],
-                             "louder": ["volume up"] * 2, "quieter": ["volume down"] * 2}.items():
+                             "louder": ["volume up"] * 6, "quieter": ["volume down"] * 6}.items():
             self.tv.got.clear()
             self.do(action)
             self.assertEqual(self.tv.got, sent, action)
 
     def test_louder_is_limited(self):
         self.paired()
-        self.assertIn("5 steps", self.do("louder", steps=99))
-        self.assertEqual(self.tv.got, ["volume up"] * 5)
+        self.assertIn("15 steps", self.do("louder", steps=99))
+        self.assertEqual(self.tv.got, ["volume up"] * 15)
+        self.tv.got.clear()
+        self.do("quieter", steps=99)
+        self.assertEqual(self.tv.got, ["volume down"] * 30)
+
+    def test_a_number_on_a_tv_that_takes_none(self):
+        self.paired()
+        with self.assertRaisesRegex(appletv.NotDone, "ask which number it shows now"):
+            self.do("volume", level=20)
+        self.assertEqual(self.tv.got, [])
+
+    def test_a_number_where_it_can(self):
+        self.paired()
+        self.tv.volume = 0.10
+        self.assertIn("to 20.", self.do("volume", level=20))
+        self.assertEqual(self.tv.got, ["volume to 20"])
+        self.assertIn("as far up as you go", self.do("volume", level=90))
+        self.assertEqual(self.tv.got[1:], ["volume to 35"])
+        self.do("volume", level=0)
+        self.assertEqual(self.tv.got[2:], ["volume to 0"])
+        for level in (None, "loud"):
+            with self.assertRaises(appletv.NotDone):
+                self.do("volume", level=level)
 
     def test_opening_an_app_wakes_it_first(self):
         self.paired()
@@ -136,7 +172,7 @@ class StandInTests(unittest.TestCase):
         self.paired()
         self.tv.state = None
         self.do("pause")
-        self.assertEqual(self.tv.got, ["pause"])
+        self.assertEqual(self.tv.got, ["play/pause"])
 
     def test_found_again_after_it_restarted_on_another_port(self):
         self.paired()
@@ -147,7 +183,7 @@ class StandInTests(unittest.TestCase):
         self.tv.stop()
         self.tv = StandIn()
         self.do("pause")
-        self.assertEqual((self.scans, self.tv.got), (scans + 1, ["pause"]))
+        self.assertEqual((self.scans, self.tv.got), (scans + 1, ["play/pause"]))
 
     def test_gone_from_the_wifi(self):
         self.paired()
@@ -178,7 +214,7 @@ class StandInTests(unittest.TestCase):
             with self.assertRaises(appletv.NotDone):
                 self.remote.ability(args)
         self.do("louder", steps="lots")
-        self.assertEqual(self.tv.got, ["volume up"] * 2)
+        self.assertEqual(self.tv.got, ["volume up"] * appletv.STEPS)
 
     # ── waiting for it to wake ──
 
@@ -297,7 +333,7 @@ class StandIn:
     def __init__(self):
         self.got, self.state, self.apps, self.gone, self.silent = [], 3, APPS, False, False
         self.loop, up = asyncio.new_event_loop(), threading.Event()
-        self.links, self.talks, self.listening = [], [], 0
+        self.links, self.talks, self.listening, self.volume = [], [], 0, None     # (volume: 0 to 1, or it has none)
 
         def run():
             asyncio.set_event_loop(self.loop)
@@ -378,10 +414,16 @@ class StandIn:
                     else:
                         self.handle_auth_frame(kind, message)
 
+            def offers(self):
+                self.send_to_client(FrameType.E_OPACK, {"_i": "_iMC", "_t": 1, "_x": 8, "_c": {
+                    "_mcF": 3 + (0x100 if tv.volume is not None else 0)}})
+
             def message(self, m):
                 what, c = m["_i"], m.get("_c") or {}
                 if what == "_interest" and "TVSystemStatus" in c.get("_regEvents", []):
                     tv.listening += 1
+                if what == "_interest" and "_iMC" in c.get("_regEvents", []):
+                    self.offers()
                 if tv.silent or m["_t"] != 2:        # (2: a request)
                     return
                 answer = {}
@@ -395,6 +437,12 @@ class StandIn:
                     answer = dict(tv.apps)
                 elif what == "_launchApp":
                     tv.got.append(f"open {c['_bundleID']}")
+                elif what == "_mcc" and c["_mcc"] == 5:
+                    answer = {"_vol": tv.volume}
+                elif what == "_mcc" and c["_mcc"] == 6:
+                    tv.volume = c["_vol"]
+                    tv.got.append(f"volume to {round(tv.volume * 100)}")
+                    self.offers()
                 elif what == "_mcc":
                     tv.got.append(media[c["_mcc"]])
                 elif what == "_hidC" and c["_hBtS"] == 2:       # (let go of the button)
