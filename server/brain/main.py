@@ -445,6 +445,8 @@ async def look(args: dict) -> tuple:
     tilt = tracker.tilt if tracker else 0.0
     move_pan = move_tilt = False
     d = args.get("direction")
+    if d == "person":
+        return find_note(*await find_them()), None
     try:
         amount = abs(float(args["degrees"])) if args.get("degrees") is not None else None
     except (TypeError, ValueError):
@@ -665,6 +667,50 @@ async def set_tracking(on: bool, announce: bool = True) -> tuple[str, bytes | No
     return ("now following the human's face" if on else "stopped following", None)
 
 
+async def find_them(follow: bool = False) -> tuple[str, str]:
+    """"Look at me", "find me": search for whoever says it and face them, also with FACE_TALKER off and wherever he was
+    told to look before. follow: then keep following ("follow me"). How it ended: Finder.look_for_them()."""
+    global awake_until
+    if finder is None or tracker is None or robot_socket is None:
+        return "busy", ""
+    if head_off():
+        return "neck", ""
+    awake_until = max(awake_until, time.time() + config.AWAKE_SECONDS)
+    if dancer is not None:
+        dancer.stop()
+    await set_head_held(False)
+    if tracker.enabled:
+        await set_tracking(False, announce=False)
+    how, name = await finder.look_for_them()
+    if follow and how in ("found", "someone"):
+        await set_tracking(True)
+    print(f"(asked to look at them: {how}{' ' + name if name else ''})")
+    return how, name
+
+
+def find_line(how: str, name: str) -> tuple[str, str]:
+    """What he says about it, and with which face."""
+    if how == "found":
+        return personality.LINES["track_on"].replace(config.HUMAN_NAME, name), "happy"
+    return personality.FIND_LINES[how], "happy" if how == "someone" else "sad"
+
+
+def find_note(how: str, name: str) -> str:
+    """The same for the model."""
+    return {"found": f"You found {name} and are facing them now. Say so.",
+            "someone": "You are facing a person now, but you don't recognize who it is. Say so.",
+            "none": "You searched all round and found nobody. Say honestly that you can't find them, and ask them to "
+                    "come in front of you.",
+            "neck": "Your neck doesn't turn right now, so you couldn't look. Say so.",
+            "busy": "You couldn't search just now. Say so; don't claim to see anyone."}[how]
+
+
+async def track_ability(args: dict) -> tuple:
+    if not args.get("on", True):
+        return await set_tracking(False)
+    return find_note(*await find_them(follow=True)), None
+
+
 times_put_to_sleep = 0   # so an answer that was under way doesn't wake him up again as it ends
 
 
@@ -722,10 +768,10 @@ async def wake_up() -> None:
     await send_to_robot({"type": "asleep", "on": False})
 
 
-def _sync(coro_fn):
+def _sync(coro_fn, timeout: float = 15):
     """Wrap an async ability so the brain's worker thread can call it."""
     def run(args: dict):
-        return asyncio.run_coroutine_threadsafe(coro_fn(args), main_loop).result(timeout=15)
+        return asyncio.run_coroutine_threadsafe(coro_fn(args), main_loop).result(timeout=timeout)
     return run
 
 
@@ -1037,8 +1083,8 @@ async def watch_react(event: str) -> None:
 
 main_loop: asyncio.AbstractEventLoop | None = None
 ABILITIES = {
-    "look": _sync(look),
-    "track_face": _sync(lambda args: set_tracking(bool(args.get("on", True)))),
+    "look": _sync(look, 40),             # (a search for someone takes up to ~25 s)
+    "track_face": _sync(track_ability, 40),
     "dance": _sync(lambda args: dance()),
     "draw": _sync(draw_ability),
     "pictionary": _sync(pictionary_ability),
@@ -2466,7 +2512,7 @@ async def converse(question: str, ended_at: float | None = None, heard_at: float
             memory.store.talked(asked_by)                        # their profile: when he last talked with them
         if config.DEBUG_TTS_CHECK and reply.pcm:
             loop.run_in_executor(None, check_tts, reply.text, b"".join(reply.pcm))
-    if keep_up and times_put_to_sleep == sleeps:
+    if (keep_up or (_in_talk and lives_here(spoken_at))) and times_put_to_sleep == sleeps:
         awake_until = max(awake_until, time.time() + config.AWAKE_SECONDS)   # a drawing may keep him up longer
     tl.report()
     return True
@@ -3072,8 +3118,17 @@ def _dropped_as_faraway(item: tuple, woke: bool) -> bool:
 
 
 _reply_until = 0.0   # what someone begins to say until then answers what he just said
+_in_talk = False     # what he's answering was said to him, by a sign that holds when he sees: see lives_here()
 _guessing = False    # he's answering something that only counted for that reason: his answer doesn't buy another
 _NAMED = re.compile(rf"(?:{re.escape(normalize(config.ROBOT_NAME))}\b.*|.*\b{re.escape(normalize(config.ROBOT_NAME))})")
+
+
+def lives_here(spoken_at: float | None) -> bool:
+    """Whether that was said by someone who lives here, by the voice itself. Their real reply keeps him up like his name
+    does (converse): a TV can't, and their talk to each other never gets that far (_meant)."""
+    s = who.asker.current()
+    return (spoken_at is not None and s is not None and s.started_at == spoken_at and bool(s.name)
+            and s.how.startswith(("voice", "likely voice")) and s.name.lower() in {n for n, p in people.roster().items() if p["home"]})
 
 
 def _in_view(start: float, end: float) -> tuple[int, int, int]:
@@ -3144,6 +3199,14 @@ def _may_look_round() -> bool:
             and not (dancer is not None and dancer.dancing))
 
 
+async def say_found(how: str, name: str, later: bool = False) -> None:
+    """He was asked to look at them, and did what he could. later: he'll look for them whenever they talk."""
+    line, face = find_line("later" if later and how not in ("found", "someone") else how, name)
+    print(f"{config.ROBOT_NAME} [{face}]: {line}")
+    await send_to_robot({"type": "emotion", "name": face})
+    await say(line)
+
+
 async def voice_loop() -> None:
     """Turns what the ears hear into conversations. A bug in one turn must
     not kill the loop (then nothing you say would get through), so each turn
@@ -3163,8 +3226,8 @@ async def voice_loop() -> None:
 
 
 async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
-    global awake_until, _called_at, _music_down_until, _guessing
-    _guessing = False
+    global awake_until, _called_at, _music_down_until, _guessing, _in_talk
+    _guessing = _in_talk = False
     text, started_at, ended_at, heard_at, level = item
     opener.sound(ended_at)   # people are talking, to him or not
     woke, question = strip_wake_word(text)
@@ -3211,12 +3274,13 @@ async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
             return
         print(f"  (without his name: {why})")
         _guessing = why == "a reply"
+        _in_talk = why not in ("anything counts", "he can't see")
     await _question_first()
     print(f"{config.HUMAN_NAME}: {text}")
     eyes.last_heard = text
     watcher.heard()   # your answer to "the water is boiling!": no more reminders
-    # Only his name keeps him listening for longer. Anything else he hears in that time he answers, but it doesn't
-    # buy more: a TV used to keep him up, and answering it, for as long as it was on.
+    # Only his name keeps him listening for longer (and the voice of someone who lives here: converse). Anything else he
+    # hears in that time he answers, but it doesn't buy more: a TV used to keep him up, and answering it, for as long as it was on.
     if called or answer or game.playing:
         awake_until = max(awake_until, time.time() + config.AWAKE_SECONDS)
     if woke:
@@ -3258,21 +3322,19 @@ async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
         if woke:
             await wake_up()
         await set_face_talker(True)
-        look_for_talker(True)
-        await send_to_robot({"type": "emotion", "name": "happy"})
-        await say(lines["track_on"])
+        await say_found(*await find_them(), later=True)
         return
-    if any(p in norm for p in config.TRACK_ON_PHRASES) and not any(p in norm for p in config.TRACK_OFF_PHRASES):
+    follow = any(p in norm for p in config.TRACK_ON_PHRASES) and not any(p in norm for p in config.TRACK_OFF_PHRASES)
+    if follow or re.fullmatch(config.FIND_ME, normalize(question)):
         if woke:
             await wake_up()
-        await set_tracking(True)
-        print(f"{config.ROBOT_NAME} [happy]: {lines['track_on']}")
-        await send_to_robot({"type": "emotion", "name": "happy"})
-        await say(lines["track_on"])
+        await send_to_robot({"type": "emotion", "name": "curious"})
+        await say_found(*await find_them(follow))
         return
     if any(p in norm for p in config.TRACK_OFF_PHRASES):
         if config.FACE_TALKER:
             await set_face_talker(False)
+        let_go()                 # ("look at me" keeps him on them with that switched off, too)
         await set_tracking(False)
         print(f"{config.ROBOT_NAME} [neutral]: {lines['track_off']}")
         await send_to_robot({"type": "emotion", "name": "neutral"})

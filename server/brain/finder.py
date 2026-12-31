@@ -52,6 +52,8 @@ class Finder:
         self.clock, self.sleep = time.time, asyncio.sleep
         self.places: dict[str, tuple[float, float, float]] = {}   # name -> pan, tilt, when he last saw them there
         self.failed_at = 0.0
+        self.neck_failed = False             # the last look round ended because his head didn't turn
+        self._asked = False                  # they asked him to look for them: everywhere, even when he's hot
         self._tried: list[Face] = []         # people he already looked at closely and couldn't place
         self.last = ""                       # how the last look round ended (the dashboard's /status)
         self._task: asyncio.Task | None = None
@@ -72,7 +74,28 @@ class Finder:
             return
         if not called and now - self.failed_at < config.FIND_AGAIN_S:
             return
+        self._asked = False
         self._task = asyncio.ensure_future(self._go())
+
+    async def look_for_them(self) -> tuple[str, str]:
+        """"Look at me", "find me": look now, all round if need be, whatever FACE_TALKER says. How it ended: ("found",
+        their name), ("someone", "") for a face he can't place, "none", "neck" (it doesn't turn), or "busy"."""
+        t = self.tracker
+        if not self.active:
+            if not self.allowed():
+                return "busy", ""
+            if t.walking and t.attending and t.who:
+                return "found", t.who                # he's on them, and they're walking
+            if self.clock() < t.stuck_until and not t.called():
+                return "neck", ""
+            self._asked = True
+            self._task = asyncio.ensure_future(self._go())
+        task = self._task
+        await asyncio.wait({task})
+        if task.cancelled():
+            return "busy", ""
+        name = task.result()
+        return ("found", name) if name else ("someone", "") if name == "" else ("neck" if self.neck_failed else "none", "")
 
     def stop(self) -> None:
         """Something else has the head now (a look, a dance, sleep): stop looking round, and stop staying on anyone."""
@@ -84,11 +107,14 @@ class Finder:
 
     # ── looking round ───────────────────────────────────────────────────────
 
-    async def _go(self) -> None:
+    async def _go(self) -> str | None:
         try:
-            await self.find()
+            return await self.find()
         except Exception as e:    # never mind: he answers all the same
             say(f"finder: {e}")
+            return None
+        finally:
+            self._asked = False
 
     async def find(self) -> str | None:
         """Look for whoever is talking and face them. Returns their name ("" = someone he doesn't recognize), or None."""
@@ -97,7 +123,7 @@ class Finder:
         self.note_places()
         t.attending = False                  # the head is ours until we're done
         t.eager = True
-        moved = False
+        moved = self.neck_failed = False
         try:
             if self.started is not None:
                 await self.started()
@@ -141,6 +167,7 @@ class Finder:
                     if moved:
                         await self._turn(*start)
                 except Stuck:
+                    self.neck_failed = True
                     self._ended("the head didn't turn, so he stopped looking", began)
                     return None
             self.failed_at = self.clock()
@@ -268,7 +295,7 @@ class Finder:
         sees = 0.4 * neck.pan_fov()           # a face nearer the edge than this is hard to make out
         if first is not None and all(abs(first[0] - s) > sees / 2 for s in seen):
             return first
-        if self.hot():
+        if self.hot() and not self._asked:
             return None                       # that one place only
         limit, spots = config.TRACK_PAN_LIMIT, [0.0]
         while spots[-1] < limit:              # straight ahead, then outward, each just overlapping the last

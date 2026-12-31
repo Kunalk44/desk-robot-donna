@@ -141,15 +141,18 @@ TOOLS = [
                 "afterwards; describe only what that image shows. With see false there is "
                 "no picture: just say where your head went, nothing about the room. Your neck turns up "
                 f"to {config.TRACK_PAN_LIMIT:.0f} degrees left or right and tilts up to "
-                f"{config.TRACK_TILT_MAX:.0f} degrees up or {-config.TRACK_TILT_MIN:.0f} down."
+                f"{config.TRACK_TILT_MAX:.0f} degrees up or {-config.TRACK_TILT_MIN:.0f} down. "
+                "When a person asks you to look at them or find them, use direction person: you search all round "
+                "for them. Never say that you see someone, or that your eyes are on them, before the result says so."
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
                     "direction": {
                         "type": "string",
-                        "enum": ["left", "right", "up", "down", "level", "center"],
+                        "enum": ["left", "right", "up", "down", "level", "center", "person"],
                         "description": (
+                            "person = search for whoever is talking to you and face them; "
                             "left/right turn the head only (no nod); up/down/level nod only (no turn); "
                             "center = straight ahead and level"
                         ),

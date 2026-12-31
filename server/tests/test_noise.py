@@ -191,6 +191,29 @@ class SleepSticksTests(unittest.TestCase):
                 self.run_answer(text="Done.", spoken_at=time.time())
         self.assertEqual([c.args for c in heard.call_args_list], [(None, "hi", "Done."), ("Alex", "hi", "Done.")])
 
+    def test_a_real_reply_by_someone_who_lives_here_keeps_him_up(self):
+        """2026-12-30, 20:10: he fell asleep 4 s after an answer, in the middle of a talk."""
+        at = time.time()
+        crew = {"alex": {"name": "Alex", "home": True}, "pat": {"name": "Pat", "home": False}}
+        for name, how, in_talk, stays in (("Alex", "voice", True, True), ("Alex", "voice, face", True, True),
+                                          ("Alex", "face", True, False), ("Alex", "said so", True, False),
+                                          ("Pat", "voice", True, False), (None, "a voice he can't place", True, False),
+                                          ("Alex", "voice", False, False)):
+            s = SimpleNamespace(name=name, how=how, started_at=at, confidence=0.9, maybe=None)
+            with mock.patch.object(main, "_in_talk", in_talk), \
+                    mock.patch.object(main.people, "roster", lambda: crew), \
+                    mock.patch.object(main, "voice_turn", mock.AsyncMock(return_value=None)), \
+                    mock.patch.object(main.who.asker, "hear", lambda *a: s), \
+                    mock.patch.object(main.who.asker, "note", lambda s: ""), \
+                    mock.patch.object(main.who.asker, "learn", lambda *a: None), \
+                    mock.patch.object(main.memory, "notebook", mock.Mock()), \
+                    mock.patch.object(main.memory, "store", mock.Mock()), \
+                    mock.patch.object(main.opener, "talked", lambda *a: None), \
+                    mock.patch.object(main.who.asker, "current", lambda: s):
+                left = self.run_answer(keep_up=False, spoken_at=at)
+                self.assertEqual(left > config.AWAKE_SECONDS - 2, stays, (name, how, in_talk))
+                self.assertLess(self.run_answer(main.fall_asleep, keep_up=False, spoken_at=at), 0)
+
     def test_put_to_sleep_during_an_answer(self):
         self.assertGreater(self.run_answer(), config.AWAKE_SECONDS - 2)
         self.assertLess(self.run_answer(main.fall_asleep), 0)

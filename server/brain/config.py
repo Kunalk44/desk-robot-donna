@@ -416,6 +416,12 @@ PICTIONARY_IDLE_S = 300.0          # no new drawing for this long: the game is o
 # brain call, and Rocky can also switch it himself when asked in other words.
 TRACKING = False
 TRACK_ON_PHRASES = ["track me", "follow me", "watch me", "keep your eyes on me", "look at me"]
+# ... and these, said by themselves ("can you find me?", not "find me a recipe"), make him look for whoever says it.
+FIND_ME = (r"(?:(?:hey|rocky|please|can you|could you|will you|try to|now|just|okay|ok|no|come on|and|but|so) )*"
+           r"(?:(?:look at|look for|find|turn to|turn around to|turn towards|turn toward|face) (?:me|us)|"
+           r"(?:can|do) you see (?:me|us)|look (?:over )?here|where am i|(?:i am|i.?m|we are|we.?re) (?:over |right )?here|"
+           r"(?:why )?(?:are|aren.?t) you (?:not )?looking at (?:me|us)|you(?:.re| are)(?: not|n.?t) looking at (?:me|us))"
+           r"(?: (?:rocky|please|now|again|over here|right here|here|then|when i(?: am|.?m) talking))*")
 TRACK_OFF_PHRASES = ["stop tracking", "stop following", "stop watching", "stop looking at me"]
 # What he says when tracking starts/stops: personality.py, LINES.
 # Camera field of view in HEAD degrees (how far the head turns to move something edge to edge), along the sensor's

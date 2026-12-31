@@ -49,7 +49,7 @@ class MeantTests(unittest.TestCase):
                 (main, "awake_until", 0.0), (main, "_call_until", 0.0), (main, "_call_floor", 0.0),
                 (main, "_crowd_floor", 0.0), (main, "_called_at", 0.0), (main, "_reply_until", 0.0),
                 (main, "_stopped_him_at", 0.0),
-                (main, "_guessing", False), (main, "_named_turn", -1.0), (main, "drawing_until", 0.0),
+                (main, "_guessing", False), (main, "_in_talk", False), (main, "_named_turn", -1.0), (main, "drawing_until", 0.0),
                 (config, "NEARBY_LEVEL", 0.0), (config, "FOLLOW_UPS", "signs"),
                 (main.time, "time", lambda: self.now),
                 (main.opener, "answers", lambda at: False)):
@@ -94,6 +94,22 @@ class MeantTests(unittest.TestCase):
         main._reply_until = self.now + 5
         self.hear("Did you buy the onions?", "Yes, and the bread.", "Great.", "Can you pass me that?")
         self.assertEqual(self.answered[1:], ["Did you buy the onions?"])
+
+    def test_which_talk_can_keep_him_up(self):
+        """(with the voice of someone who lives here: main.converse)"""
+        self.hear("Hey Rocky, hello.")
+        self.hear("And ten times ten?", wait=20, face=True, turned=True)
+        self.assertTrue(main._in_talk)
+        self.hear("Did you buy the onions?", wait=20)          # not for him
+        self.assertFalse(main._in_talk)
+        self.assertLessEqual(main.awake_until, self.now + config.UNSEEN_S)
+        self.view.clear()
+        with mock.patch.object(self.tracker, "turned", deque()):       # no camera: anything passes
+            main.awake_until = self.now + 30
+            self.assertEqual(main._meant("did you buy the onions", self.now, self.now + 1), "he can't see")
+        with mock.patch.object(config, "FOLLOW_UPS", "any"):
+            self.hear("Did you buy the onions?")
+            self.assertFalse(main._in_talk)
 
     def test_people_in_view_talking_to_each_other(self):
         self.hear("Hey Rocky, play some jazz.")

@@ -203,6 +203,16 @@ LINES = {
 # His last words when an answer is cut at the sentence limit (thinking.py).
 MORE_LINES = {"story": "The rest, I tell another time.", "answer": "There is more. Ask, and I tell."}
 
+# "Look at me", "find me": how the search ended (finder.py). He says he sees someone only when he does; for someone he
+# recognizes it's track_on. {human}: whoever the owner is.
+FIND_LINES = {
+    "someone": "I see a face. Not sure who. I look at you now.",
+    "none": "I look all around. I not find you. Come in front of me, question?",
+    "neck": "I want to look for you. My neck not turn now. Sorry.",
+    "busy": "I not can look for you right now.",
+    "later": "Okay. When you talk, I look for you. Right now I not see you.",
+}
+
 # "Stop starting conversations", and "you can start conversations" (opener.py).
 OPENER_LINES = {"off": "Understand. I wait for you to talk first.", "on": "Yes yes yes! You look, I talk."}
 
