@@ -233,15 +233,30 @@ class OverAShowTests(Listening):
         super().setUp()
         self.awake = mock.Mock(return_value=True)
         for target, name, value in ((main.appletv, "wanted", lambda: True), (main.appletv.controller, "awake", self.awake),
-                                    (main, "_over_show", False), (main, "_tv_look", None), (main, "_caller_level", 0.0)):
+                                    (main, "_over_show", False), (main, "_tv_look", None), (main, "_caller_level", 0.0),
+                                    (main, "_doubts", 0)):
             p = mock.patch.object(target, name, value)
             p.start()
             self.addCleanup(p.stop)
 
-    def say(self, text, level, wait=1.0, face=True, turned=True):
-        with mock.patch.dict(globals(), LEVEL=level):
-            self.hear(text, wait=wait, face=face, turned=turned)
-        main._tv_look = None           # (each hear() has its own event loop)
+    def say(self, text, level, wait=1.0, turned=0, looks=10, room=0.0, voice=None):
+        """`turned` of the `looks` pictures taken meanwhile have a face turned to him, the others one turned away.
+        voice: (whose it's most like, how much)."""
+        self.now += wait
+        began = self.now
+        self.view.extend((began + i * 0.1, True, i < turned) for i in range(looks))
+        self.now += looks * 0.1
+        guess = main.voices.Guess(*(voice or (None, 0.0)), False, True)
+        with mock.patch.object(main, "_background", lambda t: room), \
+                mock.patch.object(main.people, "roster", lambda: {"alex": {"home": True}, "nora": {"home": False}}), \
+                mock.patch.object(main.voices.recognizer, "turn", lambda *a, **k: mock.Mock(guess=guess)):
+            asyncio.run(main._handle_heard((text, began, self.now, self.now, level)))
+        main._tv_look = None           # (each run has its own event loop)
+
+    def counted(self, *a, **k):
+        before = len(self.answered)
+        self.say(*a, **k)
+        return len(self.answered) > before
 
     def test_that_evening(self):
         self.say("Hey Rocky.", 0.0317)
@@ -251,14 +266,49 @@ class OverAShowTests(Listening):
         self.say("Hey Rocky, turn the volume up a lot.", 0.0258, wait=10)
         asked = ["Pause the TV.", "Pause the TV.", "turn the volume up a lot."]
         self.assertEqual(self.answered, asked)
-        for wait, level in ((1, 0.0092), (3, 0.0054), (4, 0.0083), (1, 0.02)):     # (the last one: a loud scene)
-            self.say("You never told me about Paris!", level, wait=wait)
+        for wait, level, turned, looks in ((1, 0.0092, 2, 11), (3, 0.0054, 0, 9), (4, 0.0083, 0, 8)):
+            self.say("You never told me about Paris!", level, wait=wait, turned=turned, looks=looks)
         self.assertEqual(self.answered, asked)
         self.assertNotIn("Paris", " ".join(self.printed))
         self.say("Rocky, turn it down again.", 0.0215)
         self.assertEqual(self.answered[-1], "Rocky, turn it down again.")
         self.say("Rocky, go to sleep.", 0.0215)
         self.assertEqual(main.awake_until, 0.0)
+
+    def test_what_was_dropped_later_that_evening(self):
+        for level, room, turned, looks, voice, recent, want in (
+                (0.0228, 0.004, 2, 10, None, False, False), (0.0162, 0.004, 0, 11, None, False, False),
+                (0.0144, 0.004, 11, 11, None, False, True),                 # (not known who that was)
+                (0.0274, 0.004, 3, 8, ("Alex", 0.38), False, True),         # one of the home, just introduced to him...
+                (0.0309, 0.004, 1, 5, ("Alex", 0.34), True, True),          # ... and going on
+                (0.0309, 0.004, 1, 5, None, True, True),                    # (the same if he couldn't tell the voice)
+                (0.0103, 0.0104, 3, 9, None, False, False),
+                (0.0100, 0.0016, 15, 20, None, False, True),                # spoken to him, facing him
+                (0.0054, 0.0074, 5, 5, None, False, False)):                # softer than the show itself
+            with self.subTest(level=level, turned=turned, recent=recent):
+                self.say("Hey Rocky, hello.", 0.025, wait=30)
+                self.assertEqual(self.counted("What do you think of it?", level, wait=2 if recent else 15, turned=turned,
+                                              looks=looks, room=room, voice=voice), want)
+
+    def test_a_talk_goes_on_with_someone_he_knows_or_who_says_his_name(self):
+        self.say("Hey Rocky, hello.", 0.025)
+        for _ in range(4):
+            self.assertTrue(self.counted("And what else?", 0.012, wait=2, voice=("Alex", 0.4)))
+        self.assertEqual(main.awake_until, self.now + config.AWAKE_SECONDS)      # he stays with them
+        self.assertFalse(self.counted("And what else?", 0.012, wait=2, voice=("Nora", 0.4)))
+        self.assertFalse(self.counted("Pass me the salt.", 0.012, wait=15, voice=("Alex", 0.6)))   # to each other
+
+    def test_a_show_cannot_keep_a_talk_going(self):
+        for turned, most in ((10, 2), (2, 1)):       # they watch TV with their faces to him, or away; it's a loud scene
+            self.say("Hey Rocky, hello.", 0.025, wait=30)
+            got = sum(self.counted("You never told me about Paris!", 0.02, wait=2, turned=turned) for _ in range(8))
+            self.assertEqual(got, most)
+        self.say("Hey Rocky, hello.", 0.025, wait=30)
+        self.assertTrue(self.counted("And what else?", 0.02, wait=2, turned=10))         # his name starts afresh
+        self.counted("And what else?", 0.02, wait=2, turned=10)
+        for _ in range(30):
+            self.counted("You never told me about Paris!", 0.02, wait=2, turned=10)
+        self.assertLess(main.awake_until, self.now)                                       # and he falls asleep
 
     def test_the_show_does_not_take_the_place_of_the_question(self):
         self.say("Hey Rocky.", 0.0238)
@@ -278,7 +328,7 @@ class OverAShowTests(Listening):
         for state in (False, None):
             self.awake.return_value = state
             self.say("Hey Rocky, hello.", 0.02)
-            self.say("And ten times ten?", 0.02, wait=20)
+            self.say("And ten times ten?", 0.02, wait=20, turned=5)
             self.assertEqual(self.answered[-1], "And ten times ten?")
 
     def test_an_apple_tv_that_does_not_answer_holds_nothing_up_for_long(self):
