@@ -28,6 +28,7 @@ import concurrent.futures
 import getpass
 import hashlib
 import hmac
+import http.client
 import json
 import os
 import re
@@ -38,6 +39,7 @@ import urllib.error
 import urllib.request
 import uuid
 from pathlib import Path
+from typing import NamedTuple
 
 from . import music, weather
 
@@ -45,6 +47,8 @@ ENV_FILE = Path(__file__).resolve().parent.parent / ".env"
 SWITCHBOT = "https://api.switch-bot.com/v1.1"
 GOVEE = "https://openapi.api.govee.com/router/api/v1"
 TIMEOUT_S = 6.0
+ENOUGH_S = 12.0          # he waits this long for all of it, then says what's still going
+NO_ANSWER = (OSError, ValueError, http.client.HTTPException)     # (the last: an answer cut off or garbled)
 AGAIN_S = 4.0            # the second infrared command comes this long after the first
 KEEP_S = 60 * 60.0       # the lists of scenes and lights are read again after this long
 SCENES = {"boost": "Rocky Heat Boost", "heat": "Rocky Heat", "cool": "Rocky Cool", "off": "Rocky All Off"}
@@ -99,7 +103,7 @@ class SwitchBot:
         except urllib.error.HTTPError as e:
             raise NotDone("SwitchBot doesn't accept the key" if e.code in (401, 403) else
                           f"SwitchBot had a problem ({e.code})") from None
-        except (OSError, ValueError):
+        except NO_ANSWER:
             raise NotDone("SwitchBot didn't answer") from None
         code = out.get("statusCode")
         if code != 100:
@@ -147,7 +151,7 @@ class Govee:
             raise NotDone("Govee doesn't accept the key" if e.code in (401, 403) else
                           "Govee says too many requests, try in a minute" if e.code == 429 else
                           f"Govee had a problem ({e.code})") from None
-        except (OSError, ValueError):
+        except NO_ANSWER:
             raise NotDone("Govee didn't answer") from None
         if out.get("code", 200) != 200:
             raise NotDone(f"Govee refused ({out.get('code')})")
@@ -197,26 +201,27 @@ class Govee:
         return not any(c.get("instance") == "online" and (c.get("state") or {}).get("value") is False
                        for c in (got.get("payload") or {}).get("capabilities") or [])
 
-    def switch(self, light: dict, on: bool) -> None:
-        self._set(light, "on_off", "powerSwitch", int(on))
+    def switch(self, light: dict, on: bool, newest=lambda: True) -> None:
+        steps = [("on_off", "powerSwitch", int(on))]
         if on:
-            if light["look"]:
-                self._set(light, **{"kind": light["look"]["type"], "instance": light["look"]["instance"],
-                                    "value": light["look"]["value"]})
-            else:
-                self._set(light, "color_setting", "colorRgb", ORANGE)
-            self._set(light, "range", "brightness", BRIGHTNESS)
+            look = light["look"]
+            steps += [(look["type"], look["instance"], look["value"]) if look else ("color_setting", "colorRgb", ORANGE),
+                      ("range", "brightness", BRIGHTNESS)]
+        for step in steps:
+            if not newest():
+                raise NotDone("they asked for something else meanwhile")
+            self._set(light, *step)
         time.sleep(self.settle)
         if not self._online(light):
             raise NotDone(f"{light['name']} is offline")
 
-    def all(self, on: bool) -> str:
+    def all(self, on: bool, newest=lambda: True) -> str:
         lights = self.lights()
         if not lights:
             raise NotDone("Govee lists no lights")
         bad = []
         with concurrent.futures.ThreadPoolExecutor(len(lights)) as pool:
-            for light, job in [(l, pool.submit(self.switch, l, on)) for l in lights]:
+            for light, job in [(l, pool.submit(self.switch, l, on, newest)) for l in lights]:
                 try:
                     job.result()
                 except NotDone as e:
@@ -228,6 +233,12 @@ class Govee:
         return "the lights are cozy" if on else "the lights are off"
 
 
+class Result(NamedTuple):
+    good: list[str]      # what worked
+    bad: list[str]       # "part: why not"
+    going: list[str]     # parts not finished when he stopped waiting
+
+
 class Home:
     def __init__(self, switchbot: SwitchBot | None = None, govee: Govee | None = None, sonos=None) -> None:
         self.switchbot, self.govee = switchbot or SwitchBot(), govee or Govee()
@@ -235,7 +246,8 @@ class Home:
         self.lock = threading.Lock()
         self.may = False         # whether whoever is asking now may (main.py, with each question)
         self._used = True        # once per question: a model that repeats itself doesn't
-        self._climate = 0        # which heating command is the newest: an older one isn't sent again
+        self._asks = dict.fromkeys(PARTS, 0)     # which request is the newest for each part: an older one that is
+                                                 # still going (or its second infrared command) stops there
 
     def wanted(self) -> bool:
         return self.switchbot.ready() or self.govee.ready()
@@ -243,6 +255,13 @@ class Home:
     def new_turn(self, may: bool) -> None:
         with self.lock:
             self.may, self._used = may, False
+
+    def _ticket(self, part: str):
+        """Take over that part: returns whether this is still the newest request for it."""
+        with self.lock:
+            self._asks[part] += 1
+            mine = self._asks[part]
+        return lambda: self._asks[part] == mine
 
     # ── the parts ──
     def _outside(self) -> float:
@@ -252,12 +271,13 @@ class Home:
             raise NotDone("no town is set for the weather, so you don't know if it's cold")
         try:
             t = float(weather._forecast(place[1], place[2])["current"]["temperature_2m"])
-        except (OSError, ValueError, KeyError, TypeError):
+        except (*NO_ANSWER, KeyError, TypeError):
             raise NotDone("the weather service didn't answer, so you don't know if it's cold outside; they can ask "
                           "for heat or cooling by name") from None
         return t * 9 / 5 + 32 if weather._home.get("units") == "c" else t
 
-    def climate(self, mode: str = "") -> str:
+    def climate(self, mode: str = "", newest=None) -> str:
+        newest = newest or self._ticket("climate")
         if not self.switchbot.ready():
             raise NotDone("SwitchBot isn't set up")
         if mode == "off":
@@ -275,27 +295,26 @@ class Home:
                 return f"it's a mild {round(f)} F outside, so the heating and cooling were left as they are"
             scene = "boost" if f < FREEZING_F else "heat" if mode == "heat" or f <= COLD_F else "cool"
             said = "cooling command sent" if scene == "cool" else "heat command sent"
-        with self.lock:
-            self._climate += 1
-            mine = self._climate
+        if not newest():
+            raise NotDone("they asked for something else meanwhile")
         self.switchbot.run(SCENES[scene])
-        threading.Thread(target=self._again, args=(SCENES[scene], mine), daemon=True, name="home-again").start()
+        threading.Thread(target=self._again, args=(SCENES[scene], newest), daemon=True, name="home-again").start()
         return said
 
-    def _again(self, scene: str, mine: int) -> None:
+    def _again(self, scene: str, newest) -> None:
         """Infrared sometimes doesn't reach a unit the first time."""
         time.sleep(AGAIN_S)
-        if self._climate != mine:
+        if not newest():
             return
         try:
             self.switchbot.run(scene)
         except NotDone as e:
             print(f"(home: the second {scene}: {e})")
 
-    def lights(self, on: bool = True) -> str:
+    def lights(self, on: bool = True, newest=lambda: True) -> str:
         if not self.govee.ready():
             raise NotDone("Govee isn't set up")
-        return self.govee.all(on)
+        return self.govee.all(on, newest)
 
     def music(self) -> str:
         try:
@@ -313,50 +332,55 @@ class Home:
             raise NotDone("the Sonos didn't play") from None
 
     def _pause(self) -> str:
-        if not self.sonos.is_playing():
-            return "no music was on"
         try:
-            self.sonos.music({"action": "pause"})
+            return "the music is paused" if self.sonos.pause_if_playing() else "no music was on"
         except music.NotDone:
-            raise NotDone("the Sonos didn't pause") from None
-        return "the music is paused"
+            raise NotDone("the Sonos didn't answer, so you don't know if music is on") from None
 
     # ── all of it ──
     @staticmethod
-    def _run(jobs: dict) -> tuple[list[str], list[str]]:
-        """Do them side by side. What worked, and what didn't and why."""
-        good, bad = [], []
-        with concurrent.futures.ThreadPoolExecutor(len(jobs)) as pool:
-            for name, job in [(n, pool.submit(fn)) for n, fn in jobs.items()]:
-                try:
-                    good.append(job.result())
-                except NotDone as e:
-                    bad.append(f"{name}: {e}")
-                except Exception as e:      # a surprise in one part: the others still count
-                    print(f"(home: {name}: {type(e).__name__}: {e})")
-                    bad.append(f"{name}: something broke")
-        print(f"home: {'; '.join(good) or 'nothing done'}" + (f" | NOT done: {'; '.join(bad)}" if bad else ""))
-        return good, bad
+    def _run(jobs: dict) -> Result:
+        """Do them side by side, and wait ENOUGH_S at most: one that takes longer goes on by itself."""
+        good, bad, going = [], [], []
+        pool = concurrent.futures.ThreadPoolExecutor(len(jobs))
+        futures = {n: pool.submit(fn) for n, fn in jobs.items()}
+        pool.shutdown(wait=False)
+        concurrent.futures.wait(futures.values(), timeout=ENOUGH_S)
+        for name, job in futures.items():
+            if not job.done():
+                going.append(name)
+                job.add_done_callback(lambda j, n=name: print(f"home: {n}, late: {j.exception() or j.result()}"))
+                continue
+            try:
+                good.append(job.result())
+            except NotDone as e:
+                bad.append(f"{name}: {e}")
+            except Exception as e:      # a surprise in one part: the others still count
+                print(f"(home: {name}: {type(e).__name__}: {e})")
+                bad.append(f"{name}: something broke")
+        print(f"home: {'; '.join(good) or 'nothing done'}" + (f" | NOT done: {'; '.join(bad)}" if bad else "")
+              + (f" | still going: {', '.join(going)}" if going else ""))
+        return Result(good, bad, going)
 
-    def cozy(self, parts=PARTS, mode: str = "") -> tuple[list[str], list[str]]:
-        jobs = {}
+    def cozy(self, parts=PARTS, mode: str = "") -> Result:
+        jobs, newest = {}, {p: self._ticket(p) for p in parts}
         if "lights" in parts:
-            jobs["lights"] = self.lights
+            jobs["lights"] = lambda: self.lights(True, newest["lights"])
         if "climate" in parts:
-            jobs["heating"] = lambda: self.climate(mode)
+            jobs["heating"] = lambda: self.climate(mode, newest["climate"])
         if "music" in parts and self.sonos.wanted():
             jobs["music"] = self.music
-        return self._run(jobs) if jobs else ([], ["music: no Sonos is set up"])
+        return self._run(jobs) if jobs else Result([], ["music: no Sonos is set up"], [])
 
-    def off(self, parts=PARTS) -> tuple[list[str], list[str]]:
-        jobs = {}
+    def off(self, parts=PARTS) -> Result:
+        jobs, newest = {}, {p: self._ticket(p) for p in parts}
         if "lights" in parts and self.govee.ready():
-            jobs["lights"] = lambda: self.lights(False)
+            jobs["lights"] = lambda: self.lights(False, newest["lights"])
         if "climate" in parts and self.switchbot.ready():
-            jobs["heating"] = lambda: self.climate("off")
+            jobs["heating"] = lambda: self.climate("off", newest["climate"])
         if "music" in parts and self.sonos.wanted():
             jobs["music"] = self._pause
-        return self._run(jobs) if jobs else ([], ["that isn't set up"])
+        return self._run(jobs) if jobs else Result([], ["that isn't set up"], [])
 
     def ability(self, args: dict) -> str:
         """What the model calls (on a worker thread)."""
@@ -376,10 +400,12 @@ class Home:
         only = [str(o) for o in only or []]
         mode = next((o for o in only if o in ("heat", "cool")), "")
         parts = {"climate" if o in ("heat", "cool") else o for o in only} & set(PARTS) or set(PARTS)
-        good, bad = self.off(parts) if action == "off" else self.cozy(parts, mode)
-        out = f"Done: {'; '.join(good)}. " if good else "Nothing worked. "
+        good, bad, going = self.off(parts) if action == "off" else self.cozy(parts, mode)
+        out = f"Done: {'; '.join(good)}. " if good else "" if going else "Nothing worked. "
         if bad:
             out += f"NOT done, and you must say so: {'; '.join(bad)}. "
+        if going:
+            out += f"STILL GOING, so you don't know yet, and you must say so: {', '.join(going)}. "
         return out + ("Tell them in one short line. Heating commands go one way, so say it's sent or coming, never that "
                       "it's running.")
 
@@ -412,16 +438,19 @@ LINES = {
     "off": "All off. Lights, heat, music. Good night, crew.",
     "some": "Problem: {what} not turn off. Rest is off. Good night.",
     "none": "Problem. Nothing turn off. Do it by hand, then sleep.",
+    "going": "I still wait for {what}. Check before sleep. {rest}Good night.",
     "who": "I sleep. But I turn house off only for my crew.",
 }
 
 
-def night_line(good: list[str], bad: list[str]) -> str:
+def night_line(result: Result) -> str:
+    good, bad, going = result
+    failed = " and ".join(b.split(":")[0] for b in bad)
+    if going:
+        return LINES["going"].format(what=" and ".join(going), rest=f"Problem with {failed}. " if bad else "")
     if not bad:
         return LINES["off"]
-    if not good:
-        return LINES["none"]
-    return LINES["some"].format(what=" and ".join(b.split(":")[0] for b in bad))
+    return LINES["some"].format(what=failed) if good else LINES["none"]
 
 
 controller = Home()
