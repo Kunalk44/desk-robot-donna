@@ -207,6 +207,8 @@ class Move:
     gap: bool = False        # pictures were held up since: they don't prove that it failed to tilt
     seen: int = 0            # pictures since it came to rest
     low: int = 0             # ... in a row that show too little tilt
+    roamed: bool = False     # pictures from on the way there showed another view than the one before it
+    up: float | None = None  # how far it tilted, seen while the turn itself wasn't
     walked: bool = False     # not one turn, but all of them while following someone walking
 
 
@@ -301,6 +303,7 @@ class Tracker:
         self._jam = (0, 0.0, 0.0)        # the side where the neck stuck, how far he goes there now, until when
         self.fails: list[float] = []     # when the neck didn't follow, since it last did
         self._seen_it = True     # the pictures showed the last turn: they're up to date
+        self._dated = False      # the robot says when it took them: that shows it too
         self._lags: deque[float] = deque([0.0], maxlen=4)   # how much later than TRACK_LATENCY_S the last turns showed
         self._good_pan = 0.0     # the last pan command that they showed
         self._unmoved = 0        # small turns in a row that changed nothing
@@ -524,12 +527,15 @@ class Tracker:
         if (self.enabled or self.attending) and not home and (self.walking or (
                 mv is not None and now - mv.at < LAG_MAX_S)):
             return None
+        if mv is not None and mv.sure and not home and abs(mv.want - mv.was) >= neck.STUCK_FROM \
+                and now - mv.at < LAG_MAX_S:
+            return None                      # (a big turn, whoever asked for it: first see whether he made it)
         if self.tilt_locked or self._rescue is not None or (now < self.stuck_until and not home):
             return None
         if not self.may_tilt():
             dtilt = self.offset[1]               # (that axis stays as it is)
-        self.offset = (dpan, dtilt)
-        if mv is not None:                   # what it measures won't be just that turn any more
+        moves, self.offset = self.offset != (dpan, dtilt), (dpan, dtilt)
+        if mv is not None and moves:         # what it measures won't be just that turn any more
             mv.sure, mv.before = False, None
         pose = self._offset(self.pan, self.tilt)
         self.motion["pan"].set_target(pose[0], now)
@@ -569,14 +575,18 @@ class Tracker:
         if size >= 4.0:
             fresh = now - self.view.at < 2.0
             # (sent while the turn before was still on its way: no picture shows where this one began, so it's not judged)
-            self._move = Move(self.view.gray if fresh else None, fresh and self.view.still and self._seen_it and
+            self._move = Move(self.view.gray if fresh else None, fresh and self.view.still and (self._seen_it or self._dated) and
                               not self.asleep and (pending is None or pending.changed > 0),
                               was, p.target_head(), before, abs(t.target - tilted) < 4.0, at=now, tilted=(tilted, t.target))
         elif pending is not None and size > 0:
             pending.sure = False             # it goes somewhere else now
 
-    def _settled(self, gray, seen_at: float, rested: bool, now: float, dated: bool = False) -> bool:
-        """Has the head come to rest in the picture too, after its last turn? dated: the robot says when it took it."""
+    def turn_failed(self) -> bool | None:
+        """Did the last turn fail? None: the pictures haven't shown it yet."""
+        return None if self._move is not None else self.clock() < self.stuck_until
+
+    def _settled(self, gray, seen_at: float, rested: bool, now: float, taken: float | None = None) -> bool:
+        """Has the head come to rest in the picture too, after its last turn? taken: when this one was, if the robot says."""
         mv = self._move
         if mv is None:
             return rested
@@ -586,6 +596,10 @@ class Tracker:
         mv.seen += bool(rested)
         if self.asleep:
             mv.sure = False
+        dated = taken is not None
+        if dated and taken > mv.at + 0.1 and mv.before is not None and not mv.roamed and self.same(mv.before, gray) is False:
+            across = self.measure(mv.before, gray)       # (someone passing by changes the picture, but not the room)
+            mv.roamed = across is None or abs(across) >= 8
         lag_max = DATED_LAG_S if dated else LAG_MAX_S
         if not mv.changed:
             alike = self.same(mv.before, gray)
@@ -599,7 +613,11 @@ class Tracker:
                 if mv.sure and not mv.level and mv.seen < TILT_PICTURES:
                     return False
                 self._move, self._seen_it = None, True
-                self._check_tilt(mv, 0.0, now)
+                if mv.roamed:                # he did turn, and ended where he had been: he was there all along, then
+                    say(f"neck: he was at {self.pan:.0f} already, not at {mv.pan:.0f}")
+                    self._good_pan = self.pan
+                    return True
+                self._check_tilt(mv, 0.0 if mv.up is None else mv.up, now)
                 self._did_not_turn(mv, 0.0, now)
                 return True
             if alike is None and mv.before is not None:      # too dark or bare to tell: a good while is all there is
@@ -624,6 +642,11 @@ class Tracker:
                     real is None or abs(real - want) > 8 or seen_at - mv.changed < 0.8):
                 return False
         if real is not None and abs(real) < 5 and waited < lag_max:
+            up = self.tilted(mv.before, gray)
+            if not self.same(mv.before, gray):
+                mv.roamed = False                  # (only the tilt went through)
+                if up is not None and abs(up) >= 4.0:
+                    mv.up = up
             mv.before, mv.changed = gray, 0.0      # something else changed (a late picture of the turn before this)
             return False
         partly = real is not None and neck.stuck(want, real) and abs(real) >= 5
@@ -781,7 +804,7 @@ class Tracker:
         """One picture: its faces as (box, name or None). Updates the view, and turns the head if it's following.
         Returns the box it follows, if any. taken_at: the robot says when it took the picture (at the earliest: it
         can't know how long the WiFi held it back)."""
-        late = config.TRACK_LATENCY_S
+        late, self._dated = config.TRACK_LATENCY_S, taken_at is not None
         if taken_at is not None:
             late = max(0.25, seen_at - taken_at + WIFI_S)
         if seen_at - self._prev_at > LATE_GAP_S:
@@ -797,7 +820,7 @@ class Tracker:
             still, taken = False, seen_at - late          # the head as it was when this was taken
             head = {axis: m.head_at(taken) for axis, m in self.motion.items()}
         else:
-            still = self._settled(gray, seen_at, rested, now, taken_at is not None)
+            still = self._settled(gray, seen_at, rested, now, None if taken_at is None else seen_at - late)
             head = {axis: m.head if still or rested else m.head_at(seen_at - late) for axis, m in self.motion.items()}
         self._watch_down(gray, seen_at, rested, now)
         self._free_step(now, gray, seen_at, rested, taken_at is not None)
@@ -1049,7 +1072,7 @@ class Tracker:
             ahead = abs(at - head) + speed * (now - when + 0.4)      # where they'd be by now, if that's known
             pan, self._left_at = head + self._left * max(0.4 * fov, min(0.75 * fov, ahead)), now
             say(f"tracking: they went out of the picture to his {'right' if self._left > 0 else 'left'}: looking there, "
-                f"from pan {self.pan:.0f} to {pan:.0f}")
+                f"from pan {self.pan:.0f} to {self.pan_in(pan):.0f}")
         else:
             self._left = 0
             if self._where is None or not self._left_at:

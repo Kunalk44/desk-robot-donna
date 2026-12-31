@@ -489,6 +489,8 @@ async def look(args: dict) -> tuple:
         if watcher.active:
             watch_here(pan, tilt)   # "move your head down so you can see the pot": watch there now
         if not see:
+            if failed := await _turn_failed(move_pan):
+                return failed, None, True
             return (_head_now(pan, tilt) + " Moved only, as asked: no picture. Say where your head went, "
                     "nothing about the room.", None, True)
         # Wait as long as the move really takes (the tracker runs a copy of the firmware's motion, body language
@@ -497,7 +499,20 @@ async def look(args: dict) -> tuple:
         travel = tracker.arrival_in() if tracker is not None else 1.0
         await asyncio.sleep(travel + LOOK_SETTLE_S)
         jpeg = await best_picture(since=time.time() - 0.05, wait=1.5)
+        if failed := await _turn_failed(move_pan):
+            return failed + (" The image shows what is in front of you now." if jpeg else ""), jpeg
     return (_head_now(pan, tilt) + (" Fresh camera image attached." if jpeg else " No camera image available."), jpeg)
+
+
+async def _turn_failed(turned: bool) -> str:
+    """He was told to turn: wait until the pictures show whether he did. What to tell the model if he didn't."""
+    if tracker is None or not turned or eyes.jpeg is None:
+        return ""
+    until = time.time() + tracker.arrival_in() + TURN_SEEN_S
+    while tracker.turn_failed() is None and time.time() < until:
+        await asyncio.sleep(0.05)
+    return (f"The head did not turn: the neck isn't moving right now. It is still at about pan {tracker.pan:.0f} deg. "
+            "Say so in a few words.") if tracker.turn_failed() else ""
 
 
 def _head_now(pan: float, tilt: float) -> str:
@@ -512,6 +527,7 @@ def _head_now(pan: float, tilt: float) -> str:
 
 
 LOOK_AGAIN_DEG = 15.0  # "head down" when it's already down: this much further
+TURN_SEEN_S = 3.0    # after the head should have arrived: a turn that failed shows within this
 LOOK_SETTLE_S = 0.3  # after the head arrives: WiFi, servo lag, and the head settling before the picture
 
 

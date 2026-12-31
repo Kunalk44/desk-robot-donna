@@ -749,6 +749,58 @@ class FollowTests(unittest.TestCase):
         self.assertEqual(sim.sent, [])
 
 
+class HonestTurnTests(unittest.TestCase):
+    """2026-12-30, 20:53: a turn that failed while he talked went unnoticed, and the next one, which worked, was called
+    a failure."""
+
+    def robot(self):
+        sim = Sim([Person("Alex", -60)], play=8, fps=5.5, lag=0.35)
+        observe = sim.tracker.observe
+        sim.tracker.observe = lambda b, w, h, g, now, at, looked, img: observe(b, w, h, g, now, at, looked, img, at - 0.3)
+        sim.turn("pan", -77.0)
+        sim.tracker.note_pose(pan=-77.0)
+        sim.run(5)
+        return sim
+
+    def test_noticed_while_he_talks_and_the_tilt_is_not_blamed(self):
+        sim = self.robot()
+        sim.turn("tilt", 20.0)
+        sim.tracker.note_pose(tilt=20.0)
+        sim.run(3)
+        sim.turn("tilt", 0.0)                       # the turn itself gets lost
+        sim.tracker.note_pose(pan=0.0, tilt=0.0)
+        for i in range(60):
+            sim.tracker.lean(4.0 * (i % 2), 0.0)
+            sim.run(0.1)
+            if sim.tracker.fails:
+                break
+        self.assertEqual((len(sim.tracker.fails), sim.tracker._tilt_fails), (1, 0))
+        self.assertTrue(sim.tracker.turn_failed())
+        self.assertLess(abs(sim.tracker.pan + 77), 2)
+
+    def test_he_did_turn_but_was_there_already(self):
+        sim = self.robot()
+        sim.tracker.pan = 0.0                       # he thinks he's at the middle
+        for m in (sim.tracker.motion["pan"],):
+            m.pos = m.target = m.head = 0.0
+        sim.run(3)
+        sim.turn("pan", 0.0)                        # the servo starts from where the robot thinks it is
+        sim.run(0.5)
+        sim.turn("pan", -77.0)
+        sim.tracker.note_pose(pan=-77.0)
+        sim.run(6)
+        self.assertEqual(sim.tracker.fails, [])
+        self.assertEqual(sim.tracker.pan, -77.0)
+
+    def test_someone_passing_by_does_not_hide_a_failure(self):
+        sim = self.robot()
+        real, sim.tracker.same = sim.tracker.same, lambda a, b: False if 1 < sim.now - t0 < 1.6 else real(a, b)
+        t0 = sim.now
+        sim.tracker.note_pose(pan=0.0)
+        sim.run(6)
+        self.assertEqual(len(sim.tracker.fails), 1)
+
+
 class WalkTests(unittest.TestCase):
     """Someone walks past at a normal pace: some 30 degrees a second at two metres."""
 

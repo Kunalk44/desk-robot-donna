@@ -224,6 +224,14 @@ class FakeTracker:
     def may_tilt(self, to=None):
         return True
 
+    failed = False
+
+    def arrival_in(self):
+        return 0.0
+
+    def turn_failed(self):
+        return self.failed
+
     def note_pose(self, pan=None, tilt=None):
         self.pan = self.pan if pan is None else pan
         self.tilt = self.tilt if tilt is None else tilt
@@ -231,6 +239,13 @@ class FakeTracker:
 
 class HeadTests(unittest.TestCase):
     """Pointing him at the pot and keeping him there (the kitchen test, 2026-11-20)."""
+
+    def test_says_so_when_the_head_did_not_turn(self):
+        self.tracker.failed = True
+        with mock.patch.object(main.eyes, "jpeg", b"x"):
+            said = asyncio.run(main.look({"direction": "left", "see": False}))[0]
+        self.assertIn("did not turn", said)
+        self.assertNotIn("Head is now", said)
 
     def setUp(self):
         self.sent = []
