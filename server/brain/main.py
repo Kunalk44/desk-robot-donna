@@ -1553,7 +1553,7 @@ class SpokenReply:
         return True
 
     async def _speak(self, first: bytes) -> None:
-        global speech_now
+        global speech_now, _reply_until
         self.speaking = True
         began, awake = time.time(), awake_until
         if ears is not None:
@@ -1576,6 +1576,8 @@ class SpokenReply:
             if ears is not None:
                 ears.muted.clear()
             _listen_on(began, awake)
+            if not _guessing:
+                _reply_until = time.time() + config.REPLY_S
         self.tl.mark("done")
 
     def _abort(self) -> None:
@@ -3069,6 +3071,45 @@ def _dropped_as_faraway(item: tuple, woke: bool) -> bool:
     return True
 
 
+_reply_until = 0.0   # what someone begins to say until then answers what he just said
+_guessing = False    # he's answering something that only counted for that reason: his answer doesn't buy another
+_NAMED = re.compile(rf"(?:{re.escape(normalize(config.ROBOT_NAME))}\b.*|.*\b{re.escape(normalize(config.ROBOT_NAME))})")
+
+
+def _in_view(start: float, end: float) -> tuple[int, int, int]:
+    """Pictures looked at for faces in that time, those with a face, and those with one turned to him."""
+    looks = [p for p in list(tracker.turned) if start <= p[0] <= end] if tracker is not None else []
+    return len(looks), sum(p[1] for p in looks), sum(p[2] for p in looks)
+
+
+def _meant(norm: str, started_at: float, ended_at: float) -> str:
+    """Why a sentence without "hey Rocky" is for him, or "" if nothing says so: then it's people talking to each other,
+    maybe in the next room. Their voices don't tell (it's the same people), nor does loudness (someone asking from
+    across the room is no louder than the kitchen)."""
+    if config.FOLLOW_UPS == "any" or ears is None or ears.source != "robot":
+        return "anything counts"
+    if started_at < _call_until:
+        return "just called"
+    if _NAMED.fullmatch(norm) or any(p in norm for p in config.SLEEP_PHRASES):
+        return "his name, or go to sleep"
+    looks, _, turned = _in_view(started_at - 0.5, ended_at + 0.5)
+    if not looks:
+        return "he can't see"         # no camera: he can't be choosy
+    if turned >= 2 and turned >= 0.4 * looks:
+        return "facing him"
+    return "a reply" if started_at < _reply_until else ""
+
+
+def _not_for_him() -> None:
+    """People are talking to each other. With nobody in view he goes back to sleep soon."""
+    global awake_until
+    print("(heard talk that doesn't seem to be for him: dropped, its words not kept)")
+    now = time.time()
+    if not (_in_view(now - 5, now)[1] or watcher.active or now < drawing_until
+            or (dancer is not None and dancer.dancing) or (finder is not None and finder.active)):
+        awake_until = min(awake_until, now + config.UNSEEN_S)
+
+
 async def _next_heard() -> tuple[str, float, float, float, float] | None:
     """Wait for the rest of an interrupted question. Keeps waiting while the
     ears still hear speech nearby; gives up after a few quiet seconds."""
@@ -3107,7 +3148,7 @@ async def voice_loop() -> None:
     """Turns what the ears hear into conversations. A bug in one turn must
     not kill the loop (then nothing you say would get through), so each turn
     is guarded."""
-    global _answering
+    global _answering, _guessing
     while True:
         item = await heard.get()
         _answering = True
@@ -3118,11 +3159,12 @@ async def voice_loop() -> None:
             traceback.print_exc()
             print(f"(voice loop error, ignoring that turn: {e})")
         finally:
-            _answering = False
+            _answering = _guessing = False
 
 
 async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
-    global awake_until, _called_at, _music_down_until
+    global awake_until, _called_at, _music_down_until, _guessing
+    _guessing = False
     text, started_at, ended_at, heard_at, level = item
     opener.sound(ended_at)   # people are talking, to him or not
     woke, question = strip_wake_word(text)
@@ -3160,11 +3202,19 @@ async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
     if await _music_talking(woke, called):
         print("(heard words over the music without his name: ignored)")
         return
+    answer = opener.answers(started_at)    # to what he started himself: as good as his name
+    if not (called or answer or game.playing):
+        why = _meant(normalize(text), started_at, ended_at)
+        if not why:
+            watcher.heard()   # ("the water is boiling!" - "coming!" stops his reminders, whoever it was for)
+            _not_for_him()
+            return
+        print(f"  (without his name: {why})")
+        _guessing = why == "a reply"
     await _question_first()
     print(f"{config.HUMAN_NAME}: {text}")
     eyes.last_heard = text
     watcher.heard()   # your answer to "the water is boiling!": no more reminders
-    answer = opener.answers(started_at)    # to what he started himself: as good as his name
     # Only his name keeps him listening for longer. Anything else he hears in that time he answers, but it doesn't
     # buy more: a TV used to keep him up, and answering it, for as long as it was on.
     if called or answer or game.playing:
@@ -3275,6 +3325,7 @@ async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
 
 async def _answer(question: str, ended_at: float, heard_at: float, started_at: float, named: bool) -> None:
     global awake_until
+    asked_at = started_at
     finished = await converse(question, ended_at, heard_at, keep_up=named, spoken_at=started_at)
     while not finished:
         # He was cut off while thinking: wait for the rest of the sentence
@@ -3287,6 +3338,12 @@ async def _answer(question: str, ended_at: float, heard_at: float, started_at: f
         text, started_at, ended_at, heard_at, level = item
         again, more = strip_wake_word(text)
         again = again or started_at == _named_turn
+        if not again and not game.playing and not _meant(normalize(text), started_at, ended_at):
+            # Others talking while he was thinking: he answers what he was asked, and they can't cut that off again.
+            print("(heard talk that doesn't seem to be for him: dropped, its words not kept)")
+            finished = await converse(question, keep_up=named, spoken_at=asked_at, interruptible=False)
+            continue
+        asked_at = started_at
         if any(p in normalize(text) for p in config.SLEEP_PHRASES):
             await _handle_heard(item)   # "no, go to sleep": that, not one long question with it at the end
             return

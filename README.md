@@ -358,7 +358,7 @@ away from the computer.
 | Say | What happens |
 | --- | --- |
 | "hey Rocky" | He wakes, looks up with wide eyes, and listens for your question straight away. He says nothing: he can't hear while he talks. Works from across the room, and so does what you ask in the next 12 seconds. His name alone, without "hey", does not wake him. |
-| anything, while he is awake | He answers. No need to repeat his name for about a minute after the last time you said it; talk without it doesn't add to that minute, so a TV can't keep him up. With [only people nearby](#only-people-nearby) set up, this is for people close to him. |
+| anything, while he is awake | He answers if you look at him or reply right after he spoke. That lasts about a minute after the last time you said his name; talk without it doesn't add to that minute, so a TV can't keep him up. Other talk he takes as [people talking to each other](#only-people-nearby). |
 | "Rocky, turn your head left" / "look up" | He turns his head and says so. Nothing about the room unless you ask. |
 | "Rocky, look at the door" / "what's over there?" | He turns his head, takes a fresh picture, and tells you what he sees. |
 | "Rocky, dance!" | One of his four routines at random (groove, robot, sprinkler, disco), about 10 seconds of neck moves on a beat. The dashboard's Head card has a Dance button too. |
@@ -822,11 +822,32 @@ apply immediately and are saved in `server/settings.json`, which overrides
 
 ### Only people nearby
 
-For about a minute after he answers, Rocky takes anything he hears as meant
-for him, a conversation in the next room included. `NEARBY_LEVEL` stops that:
-talk quieter than it at the robot's mic is dropped on your computer, before
-the language model, and its words aren't logged. "Hey Rocky" still works from
-any distance, and for 12 seconds after it so does the person who said it.
+For about a minute after you say his name you needn't repeat it. So that he
+doesn't join a conversation in the kitchen, a sentence without his name counts
+in that time only if one of these is true:
+
+- it starts within 8 seconds of the end of his answer,
+- someone in view is turned to him while it's said,
+- it starts or ends with "Rocky", or tells him to go to sleep.
+
+Anything else is dropped on your computer, before the language model, and its
+words aren't logged; with nobody in view he then goes to sleep within 10
+seconds. "Hey Rocky" always works, from anywhere, and for 12 seconds after it
+so does everything you say. What he still gets wrong:
+
+- One sentence from the kitchen right after his answer gets an answer. Just
+  one: that answer doesn't count as a new reason to listen.
+- From the side or in the dark he takes one reply, then needs "Hey Rocky".
+- Someone who happens to face him while talking to someone else, or a face on
+  a TV he can see, counts as talking to him.
+
+When he gets no pictures, he answers everything, as he does with
+`FOLLOW_UPS=any` in `server/.env`. This is for the robot's mic, not the
+computer's.
+
+If rooms at home sound clearly different, `NEARBY_LEVEL` can help too: talk
+quieter than it at the robot's mic is dropped, unless he was just called. Often
+they don't: someone asking from across the room is no louder than the kitchen.
 
 It is off (0) until you set it, because rooms differ. With the brain running
 and Rocky asleep, run `python -m brain.nearby` in `server` with the venv

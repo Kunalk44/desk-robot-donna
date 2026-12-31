@@ -157,6 +157,15 @@ class Motion:
         return self.heads[0][1]
 
 
+def turned_here(row) -> bool:
+    """Is a face the detector found turned to the camera, give or take 30 degrees? From its landmarks: the nose
+    leaves the middle between the eyes as the head turns. Works on small faces, across the room."""
+    ex1, ey1, ex2, ey2, nx, ny = (float(v) for v in row[4:10])
+    dx, dy = ex2 - ex1, ey2 - ey1
+    apart = dx * dx + dy * dy
+    return apart > 0 and abs(((nx - ex1) * dx + (ny - ey1) * dy) / apart - 0.5) < 0.35
+
+
 @dataclass
 class Face:
     """A face in the picture, and where in the room it is (head degrees)."""
@@ -239,6 +248,7 @@ class Tracker:
         self.tracking = False
         self.face: tuple[int, int, int, int] | None = None  # x, y, w, h in the frame
         self.last_seen = 0.0
+        self.turned: deque[tuple[float, bool, bool]] = deque(maxlen=400)   # pictures: when, any face, one turned to him
         self.enabled = config.TRACKING   # "follow me": the head is the tracker's until told otherwise
         self.attending = False   # keeps facing whoever is talking to him, between his own gestures (finder.py)
         self.who: str | None = None      # who it stays on (None: whoever is there)
@@ -727,6 +737,8 @@ class Tracker:
             rows = None
             if following or look or self.eager:
                 _, rows = self._detector(w, h).detect(img)
+                rows = rows if rows is not None else []
+                self.turned.append((now, len(rows) > 0, any(turned_here(r) for r in rows)))
             looked = False
             if look:
                 try:
