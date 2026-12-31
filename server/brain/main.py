@@ -59,8 +59,8 @@ from .dance import Dancer, length as dance_length
 from .turn import SileroVAD
 from .thinking import Interrupted, RobotBrain, from_us
 from .ears import Ears, addressed, almost_his_name, asks_sleep, crowd_gate, like_his_name, normalize, strip_wake_word
-from .eyes import Eyes, rotate_jpeg
-from . import places
+from .eyes import Eyes, rotate_jpeg, upright
+from . import closer, places
 from .finder import Finder
 from .places import Places
 from .first_hello import FirstHello
@@ -1235,22 +1235,16 @@ async def remember_face_ability(args: dict) -> tuple:
     if not memory.store.may_keep(name):
         return (f"Nothing saved: {name} is new, and hasn't said you may remember them. Ask them once, short. Only if they "
                 "clearly say yes: `memory` with action meet, then this again.", None)
-    frames: list[bytes] = []
-    for _ in range(4):   # a few frames over two seconds: a little head movement makes better photos
-        await asyncio.sleep(0.5)
-        jpeg = eyes.latest(max_age=1.0)
-        if jpeg and (not frames or jpeg != frames[-1]):
-            frames.append(jpeg)
-    if not frames:
-        return ("Your camera has no picture right now, so you can't see their face. Say so.", None)
-    kept, most = await asyncio.get_running_loop().run_in_executor(None, people.recognizer.remember, name, frames,
-                                                                   relation)
-    print(f"people: learned {name}'s face from {kept} frame(s)")
-    if not kept:
-        return (f"You couldn't see a clear face to learn. Ask {name} to face you, a little closer, and try again.",
-                None)
-    extra = " More than one face was in view: you learned the biggest (closest) one." if most > 1 else ""
-    return (f"Done: you now know {name}'s face.{extra} Tell them, short.", None)
+    if not people.recognizer.ready:
+        return ("Face recognition isn't running yet, so you can't learn faces right now. Say so.", None)
+    kept, why = await learn_face(name, relation)
+    if kept:
+        return (f"Done: you now know {name}'s face. Tell them, short.", None)
+    return ({"camera": "Nothing saved: your camera has no picture right now. Say so.",
+             "none": f"Nothing saved: no face was turned to you. Ask {name} to look right at you and try again.",
+             "several": f"Nothing saved: more than one face was looking at you. Ask that only {name} looks at you, and "
+                        "try again."}.get(why, f"Nothing saved: the face you saw could be {why}'s. Ask that only {name} "
+                                               "looks at you, and try again."), None)
 
 
 def watch_here(pan: float, tilt: float) -> None:
@@ -2011,6 +2005,8 @@ async def request_snapshot(force: bool = False) -> None:
 
 def on_snapshot(jpeg: bytes) -> None:
     global snapshot
+    if learning_stills is not None:
+        learning_stills.put_nowait(jpeg)   # someone asked him to learn their face
     if tracker is not None:
         tracker.closer.arrived(jpeg)       # who's in it (closer.py), whatever it was taken for
     if snapshot_asked_at <= snapshot[1]:
@@ -2030,6 +2026,47 @@ def closer_look_allowed() -> bool:
             and not (ears is not None and (ears.hearing or ears.transcribing))
             and (time.time() < awake_until or facing_someone() or (finder is not None and finder.active))
             and not (dancer is not None and dancer.dancing) and time.time() - snapshot_asked_at > 1.5)
+
+
+def closer_look_budget() -> int:
+    """How many sharp stills a minute: they warm him."""
+    warm = eyes.temperature or 0.0
+    return next((n for below, n in config.CLOSER_LOOKS_A_MINUTE if warm < below), 0)
+
+
+learning_stills: asyncio.Queue | None = None     # stills for learn_face(), while it runs
+
+
+async def learn_face(name: str, relation: str = "") -> tuple[int, str]:
+    """A few sharp stills of whoever asked, and he knows their face from them (people.learn_stills): how many he kept, and
+    if none, why ("camera": no picture came)."""
+    global learning_stills
+    if learning_stills is not None:
+        return 0, "camera"
+    learning_stills, stills = asyncio.Queue(), []
+    try:
+        async with (body.hold(looked=False) if body is not None else contextlib.nullcontext()):
+            until = time.time() + 6.0
+            while speaking_now() and time.time() < until:      # (a still would make his voice stutter)
+                await asyncio.sleep(0.1)
+            for size in (closer.SIZE, closer.SIZE, closer.SIZE, closer.SMALLER):
+                if len(stills) >= 3:
+                    break
+                while not learning_stills.empty():
+                    learning_stills.get_nowait()
+                await send_to_robot({"type": "snapshot", "size": size})
+                try:
+                    stills.append(upright(await asyncio.wait_for(learning_stills.get(), closer.WAIT_S)))
+                except asyncio.TimeoutError:
+                    pass
+    finally:
+        learning_stills = None
+    if not stills:
+        return 0, "camera"
+    kept, why = await asyncio.get_running_loop().run_in_executor(None, people.recognizer.learn_stills, name, stills,
+                                                                 relation)
+    print(f"people: learned {name}'s face from {kept} of {len(stills)} sharp still(s)" + (f" ({why})" if why else ""))
+    return kept, why
 
 
 async def best_picture(since: float | None = None, wait: float = 1.0) -> bytes | None:
@@ -2567,11 +2604,22 @@ async def voice_talk(norm: str, called: bool, started_at: float) -> bool:
         await voice_say("off", face="sad")
         return True
     turn = await voice_turn(started_at)
+    name = voices.name_in(norm)
+    theirs = None                    # who it is by their voice, when that's sure: no need to ask
+    if turn is not None and turn.guess.sure:
+        theirs = turn.guess.name
+    if {"face", "faces"} & set(norm.split()) and (name or theirs) and name in (None, theirs or name) and people.recognizer.enabled \
+            and people.recognizer.ready and memory.store.may_keep(name or theirs):
+        await voice_say("look", name or theirs, "curious")
+        kept, _ = await learn_face(name or theirs)
+        await voice_say("face" if kept else "no face", name or theirs, "excited" if kept else "sad")
+        if theirs:
+            return True              # (their voice, he knows already)
     if turn is None or turn.print is None:
         await voice_say("again", face="curious")
         return True
-    if name := voices.name_in(norm):
-        await voice_learn(name, turn)
+    if name or theirs:
+        await voice_learn(name or theirs, turn)
     else:
         await voice_say("name", face="curious")
         _naming = (turn, time.time() + 20)
@@ -4017,6 +4065,7 @@ async def main() -> None:
     perception.enabled = config.PERCEPTION
     tracker.perception = perception   # its boxes go on the live view
     tracker.closer.enabled = config.CLOSER_LOOKS
+    tracker.closer.budget = closer_look_budget
     tracker.closer.ask, tracker.closer.allowed = ask_closer_look, closer_look_allowed
     people.recognizer.placed = tracker.closer.names
     tracker.people = people.recognizer   # who each face is: notes for the model, names on the live view

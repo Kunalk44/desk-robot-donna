@@ -259,7 +259,7 @@ class GuestTests(Case):
         async def say(key, name="", face=""):
             said.append(key)
         self.p.enabled = True
-        with mock.patch.object(main, "voice_say", say), mock.patch.object(self.p, "remember", saved):
+        with mock.patch.object(main, "voice_say", say), mock.patch.object(self.p, "learn_stills", saved):
             asyncio.run(main.voice_learn("Bennett", self.turn if hasattr(self, "turn") else None))
             out = asyncio.run(main.remember_face_ability({"name": "Bennett"}))
         self.assertEqual(said, ["guest"])

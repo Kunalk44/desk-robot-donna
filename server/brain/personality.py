@@ -236,6 +236,9 @@ OPENER_LINES = {"off": "Understand. I wait for you to talk first.", "on": "Yes y
 # Learning someone's voice (voices.py). {name}: whose.
 VOICE_LINES = {
     "name": "Question: who is this? Say your name.",
+    "look": "Okay {name}. Look at me. I look at you.",
+    "face": "Done! I know your face now, {name}.",
+    "no face": "Problem. I can not see your face good. Only you look at me, then ask again.",
     "start": "Okay {name}. Talk to me, any story. I need twenty seconds. I only listen.",
     "done": "Done! I know your voice now, {name}. Amaze.",
     "short": "Not enough of your voice. Try again when room is quiet.",
