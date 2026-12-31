@@ -870,6 +870,9 @@ off until you've measured yours:
    `pauses` lists each pause: how loud it got (`loudest`, against `needed`),
    the best speech score, the longest talk (`talk_ms`) and why it did or
    didn't count.
+   `talk_from_s` and `stopped_at_s` say when someone seemed to begin and when
+   he stopped (`by` a `voice` over his, or in a `pause`). `jumps` lists where
+   the robot's count of the sound was off, and if it stayed so (sound was lost).
    The `robot` lines say how the robot coped: `dry_ms` (gaps in his voice)
    should stay 0. If it doesn't, the computer sent his voice too late, usually
    because it was busy, and he can't hear anyone in those moments either.

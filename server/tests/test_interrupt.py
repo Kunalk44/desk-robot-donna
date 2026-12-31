@@ -141,8 +141,31 @@ class ListenerTests(unittest.TestCase):
                 self.assertGreater(interrupt.rms(heard.words()), 0.015)
             else:
                 self.assertEqual([p["why"] for p in log if p["ms"] > 200], ["nothing loud enough"] * 2)
-                self.assertGreaterEqual(heard.report()["gaps"], 2)
+                self.assertEqual([stayed for _, _, stayed in heard.report()["jumps"]], [True, True])
             json.dumps(heard.report())
+
+    def test_a_count_that_is_off_for_a_moment_changes_nothing(self):
+        """The robot stamps the sound late when it's busy: nothing is missing, so he goes on listening as he was."""
+        voice, mic = conversation(over_at=4)
+        late = [20, 26, 32]
+        real = interrupt.Listener.hear
+        n = iter(range(10 ** 6))
+        with mock.patch.object(interrupt.Listener, "hear",
+                               lambda self, at, pcm: real(self, at + (1600 if next(n) in late else 0), pcm)):
+            at, heard = listen(voice, mic)
+        self.assertTrue(at is not None and 4 < at < 5, at)
+        got = heard.report()
+        self.assertEqual((got["by"], got["stopped_at_s"] is not None), ("voice", True))
+        self.assertAlmostEqual(got["talk_from_s"], 4, delta=0.4)
+        self.assertGreater(len(heard.words()) / SR, at - 4.3)          # all they said, from the start
+
+    def test_the_room_is_what_his_pauses_sound_like(self):
+        echo = interrupt.Echo()
+        listen(*conversation(pauses=[(2.5, 3.2), (5.0, 5.7)]), echo)
+        heard = interrupt.Listener(echo, Speech(), 0.1, 0.02)     # somebody was talking just before he was asked
+        self.assertLess(heard.pauses.floor * config.MIC_GAIN, 0.01)
+        echo.room = (time.time() - 1000, echo.room[1])             # (long ago: it may be louder now)
+        self.assertGreater(interrupt.Listener(echo, Speech(), 0.1, 0.02).pauses.floor * config.MIC_GAIN, 0.2)
 
     def test_a_little_in_two_pauses_in_a_row_is_enough(self):
         echo = interrupt.Echo()
