@@ -28,6 +28,7 @@ from .tracker import Face, Tracker, View, say
 
 FIRST_PICTURE_S = 3.0     # the camera is off while he sleeps: this long for its first picture
 NEXT_PICTURE_S = 4.5      # (a picture that doesn't change after a turn is given up on after 4 s: tracker.LAG_MAX_S)
+LISTEN_S = 4.0            # asked to look for them, he waits this long in all for people to finish what they're saying
 NAME_S = 1.2              # a face in view gets this long to be recognized
 EMPTY_LOOKS = 2           # pictures without a face before he looks elsewhere
 BODY_TURNS = 3            # turns toward one body's head before he looks elsewhere
@@ -53,6 +54,8 @@ class Finder:
         self.places: dict[str, tuple[float, float, float]] = {}   # name -> pan, tilt, when he last saw them there
         self.failed_at = 0.0
         self.neck_failed = False             # the last look round ended because his head didn't turn
+        self.listening: Callable[[], bool] = lambda: False      # someone's speaking (main.py)
+        self._waited = 0.0
         self._asked = False                  # they asked him to look for them: everywhere, even when he's hot
         self._tried: list[Face] = []         # people he already looked at closely and couldn't place
         self.last = ""                       # how the last look round ended (the dashboard's /status)
@@ -79,7 +82,8 @@ class Finder:
 
     async def look_for_them(self) -> tuple[str, str]:
         """"Look at me", "find me": look now, all round if need be, whatever FACE_TALKER says. How it ended: ("found",
-        their name), ("someone", "") for a face he can't place, "none", "neck" (it doesn't turn), or "busy"."""
+        their name), ("someone", "") for a face he can't place, "none", "neck" (it doesn't turn), "busy", or "stopped". It
+        keeps still for a moment while someone speaks: the motor hums."""
         t = self.tracker
         if not self.active:
             if not self.allowed():
@@ -88,12 +92,12 @@ class Finder:
                 return "found", t.who                # he's on them, and they're walking
             if self.clock() < t.stuck_until and not t.called():
                 return "neck", ""
-            self._asked = True
+            self._asked, self._waited = True, 0.0
             self._task = asyncio.ensure_future(self._go())
         task = self._task
         await asyncio.wait({task})
         if task.cancelled():
-            return "busy", ""
+            return "stopped", ""
         name = task.result()
         return ("found", name) if name else ("someone", "") if name == "" else ("neck" if self.neck_failed else "none", "")
 
@@ -159,6 +163,10 @@ class Finder:
                         there = self._next(seen, first)
                         if there is None:
                             break
+                        while self._asked and self.listening() and self._waited < LISTEN_S:
+                            self._waited += 0.1
+                            began += 0.1
+                            await self.sleep(0.1)
                         goal = there
                         moved = await self._turn(*self._aimed(*there)) or moved
                     if best is not None:

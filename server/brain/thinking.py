@@ -143,7 +143,8 @@ TOOLS = [
                 f"to {config.TRACK_PAN_LIMIT:.0f} degrees left or right and tilts up to "
                 f"{config.TRACK_TILT_MAX:.0f} degrees up or {-config.TRACK_TILT_MIN:.0f} down. "
                 "When a person asks you to look at them or find them, use direction person: you search all round "
-                "for them. Never say that you see someone, or that your eyes are on them, before the result says so."
+                "for them, right after your line, and tell them then whether you found them. So only say that you will "
+                "look, never that you see them or that your eyes are on them."
             ),
             "parameters": {
                 "type": "object",

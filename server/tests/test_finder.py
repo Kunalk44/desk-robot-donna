@@ -839,7 +839,7 @@ class LookAtMeTests(unittest.TestCase):
     """"Look at me", "find me": a search of the whole room, and what he says is what he saw (2026-12-30, 20:08: five
     times, he looked 40 degrees each way at most and said "Eyes on ..." with nobody in view)."""
 
-    def ask(self, text, people=(), play=8.0, held=True, setup=lambda sim: None, **config_too):
+    def ask(self, text, people=(), play=8.0, held=True, setup=lambda sim: None, then=None):
         sim = Sim(people, play=play)
         sim.run(1)
         sim.tracker.view.at = sim.now
@@ -860,12 +860,24 @@ class LookAtMeTests(unittest.TestCase):
                     (main, "tracker", sim.tracker), (main, "finder", sim.finder), (main, "robot_socket", object()),
                     (main, "send_to_robot", send), (main, "say", say), (main, "converse", self.model),
                     (main, "head_held", held), (main, "awake_until", now + 5), (main, "body", None),
-                    (main, "dancer", None), (main, "ears", None), (main, "persist", lambda *a: None),
+                    (main, "dancer", None), (main, "ears", None), (main, "_search", None), (main, "_reply_until", 0.0),
+                    (main, "persist", lambda *a: None),
                     (main.bodies.bodies, "start", lambda: None), (config, "FACE_TALKER", False),
                     (config, "HUMAN_NAME", "Alex"),
                     (main.personality, "LINES", {**main.personality.LINES, "track_on": "Eyes on Alex."})):
                 stack.enter_context(mock.patch.object(target, name, value))
-            asyncio.run(main._handle_heard((text, now, now, now, 0.1)))
+
+            async def go():
+                await main._handle_heard((text, now, now, now, 0.1))
+                task = main._search
+                if then:                     # (said while he's looking)
+                    await asyncio.sleep(0.05)
+                    self.assertFalse(task.done())
+                    at = time.time()
+                    await main._handle_heard((then, at, at, at, 0.1))
+                if task is not None:
+                    await asyncio.wait({task})
+            asyncio.run(go())
             self.talker = config.FACE_TALKER
         sim.run(3)
         return sim
@@ -911,14 +923,51 @@ class LookAtMeTests(unittest.TestCase):
         self.ask("Hey Rocky, find me.", [Person("Alex", -90)], setup=busy)
         self.assertEqual(self.said, [main.personality.FIND_LINES["busy"]])
 
-    def test_a_search_cut_short_is_no_reason_to_stop_listening(self):
+    def test_he_listens_while_he_looks_and_stops_for_what_they_say(self):
+        def slow(sim):
+            async def find():
+                await asyncio.sleep(30)
+            sim.finder.find = find
+        for then, answered in (("Hey Rocky, what time is it?", "what time is it?"), ("What time is it?", "What time is it?"),
+                               ("Never mind.", None), ("Stop.", None)):
+            began = time.time()
+            sim = self.ask("Hey Rocky, find me.", setup=slow, then=then)
+            self.assertLess(time.time() - began, 5)
+            self.assertEqual((self.said, sim.finder.active), ([], False), then)
+            self.assertEqual([c.args[0] for c in self.model.await_args_list], [answered] if answered else [], then)
+
+    def test_someone_elses_talk_does_not_stop_him(self):
+        def slow(sim):
+            async def find():
+                await asyncio.sleep(0.3)
+                return ""
+            sim.finder.find = find
+        with mock.patch.object(main, "_dropped_as_faraway", lambda item, woke: not woke):
+            self.ask("Hey Rocky, find me.", setup=slow, then="Did you buy the onions?")
+        self.assertEqual(self.said, [main.personality.FIND_LINES["someone"]])
+
+    def test_put_to_sleep_meanwhile_he_says_nothing_about_it(self):
         def stopped(sim):
             async def find():
                 asyncio.get_running_loop().call_soon(sim.finder.stop)
                 await asyncio.sleep(5)
             sim.finder.find = find
         self.ask("Hey Rocky, find me.", setup=stopped)
-        self.assertEqual(self.said, [main.personality.FIND_LINES["busy"]])
+        self.assertEqual(self.said, [])
+
+    def test_he_keeps_still_while_someone_speaks_but_not_for_long(self):
+        def talking(sim):
+            until = sim.now + 6
+            sim.finder.listening = lambda: sim.now < until
+        sim = self.ask("Hey Rocky, find me.", [Person("Alex", -90)], setup=talking)
+        self.assertEqual(self.said, ["Eyes on Alex."])
+        turns = [t for t, _, _ in sim.sent]
+        self.assertGreater(max(b - a for a, b in zip(turns, turns[1:])), 3.9)
+
+        def tv(sim):
+            sim.finder.listening = lambda: True
+        self.ask("Hey Rocky, find me.", [Person("Alex", -90)], setup=tv)
+        self.assertEqual(self.said, ["Eyes on Alex."])
 
     def test_switching_it_on_says_what_he_sees_too(self):
         self.ask("Hey Rocky, look at us when we talk.")
@@ -936,12 +985,12 @@ class LookAtMeTests(unittest.TestCase):
     def test_the_models_own_look_and_follow(self):
         look = next(t["function"] for t in TOOLS if t["function"]["name"] == "look")
         self.assertIn("person", look["parameters"]["properties"]["direction"]["enum"])
-        for how, word in (("found", "Alex"), ("someone", "don't recognize"), ("none", "can't find"), ("neck", "neck"),
-                          ("busy", "don't claim")):
-            with mock.patch.object(main, "find_them", mock.AsyncMock(return_value=(how, "Alex"))) as find:
-                self.assertIn(word, asyncio.run(main.look({"direction": "person", "see": True}))[0])
-                self.assertIn(word, asyncio.run(main.track_ability({"on": True}))[0])
-                self.assertEqual(find.await_args.kwargs, {"follow": True})
+        for ability, follow in ((lambda: main.look({"direction": "person", "see": True}), False),
+                                (lambda: main.track_ability({"on": True}), True)):
+            with mock.patch.object(main, "_search_next", None):
+                text, picture, done = asyncio.run(ability())
+                self.assertTrue(done)                          # the reply ends there, and the search comes after it:
+                self.assertEqual(main._search_next, follow)    # he can't hear them during a reply
 
 
 class SpokenToTests(unittest.TestCase):
