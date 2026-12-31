@@ -3040,9 +3040,10 @@ MUSIC_DOWN_S = 8.0   # after his answer, so you can follow up without his name
 
 def nearby_floor(at: float | None = None) -> float:
     """How loud talk that began at `at` (now) has to be to count as nearby (0 = any)."""
-    if ears is None or ears.source != "robot":
-        return 0.0
-    if (at or time.time()) < _call_until:
+    at = at or time.time()
+    if ears is None or ears.source != "robot" or at - _called_at < CALLED_S:
+        return 0.0       # (his name was all they said so far: what comes next counts, however softly it's said)
+    if at < _call_until:
         return max(min(config.NEARBY_LEVEL, _call_floor), _crowd_floor)
     return max(config.NEARBY_LEVEL, _crowd_floor)
 
@@ -3064,10 +3065,11 @@ def _background(started_at: float) -> float:
 def name_heard(started_at: float) -> None:
     """The ears caught his name over a TV or music (on the event loop); the question is still being said. Show that he
     heard, and turn the music down so the rest comes through."""
-    global _named_turn, _named_at, awake_until
+    global _named_turn, _named_at, _called_at, awake_until
     _named_turn, _named_at = started_at, time.time()
     if focus.active or first_hello.armed or first_hello.delivering:
         return
+    _called_at = _named_at       # (should the rest of that turn come out without words)
     awake_until = max(awake_until, time.time() + config.AWAKE_SECONDS)
     asyncio.ensure_future(_show_heard())
     asyncio.ensure_future(music_down())
@@ -3077,8 +3079,31 @@ async def _show_heard() -> None:
     try:
         await wake_up()
         await send_to_robot({"type": "emotion", "name": "surprised"})
+        await show_listening()
     except websockets.ConnectionClosed:
         pass
+
+
+async def show_listening() -> None:
+    """Big open eyes over the word "listening", for as long as the question may come without his name: until it's asked
+    (converse and _handle_heard put his face back) or CALLED_S is over."""
+    global _drawing_task, drawing_until
+    if fw_at_least(robot_fw, (0, 4, 4)) and not game.playing:
+        if _drawing_task is not None:
+            _drawing_task.cancel()
+            _drawing_task = None
+        await send_to_robot({"type": "drawing", "xbm": drawing.xbm(drawing.listening()), "ms": int(CALLED_S * 1000)})
+        drawing_until = time.time() + CALLED_S
+
+
+_NAME_WORDS = {w for p in config.WAKE_PHRASES for w in normalize(p).split()} | {normalize(config.ROBOT_NAME)}
+_NO_WORDS = _NAME_WORDS | {"um", "uh", "hm", "hmm", "mm", "so", "you"}      # ("you": what the speech model makes of a hum)
+
+
+def _just_his_name(said: str) -> bool:
+    """Nothing to answer yet: his name again, an "um", or nothing at all."""
+    words = normalize(said).split()       # (none of it in English letters: Hindi, say, or a number)
+    return set(words) <= _NO_WORDS if words else not any(c.isalnum() for c in said)
 
 
 async def music_down(seconds: float = CALLED_S) -> None:
@@ -3265,6 +3290,11 @@ async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
     if await _music_talking(woke, called):
         print("(heard words over the music without his name: ignored)")
         return
+    if called and _just_his_name(question):
+        question = ""
+        if not woke:     # "um..." after his name: the question is still to come
+            print("(nothing asked yet: still listening for your question)")
+            return
     answer = opener.answers(started_at)    # to what he started himself: as good as his name
     if not (called or answer or game.playing):
         why = _meant(normalize(text), started_at, ended_at)
@@ -3292,8 +3322,10 @@ async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
         asyncio.ensure_future(music_down())
     norm = normalize(text)
     opener.heard(time.time(), by_name=woke)
-    if woke and not normalize(question):
+    if woke and not question:
         _called_at = ended_at
+    elif not game.playing:
+        await clear_drawing()       # ("listening")
     if what := first_hello.asked(normalize(question), called):
         await first_hello_asked(what)
         return
@@ -3372,7 +3404,8 @@ async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
         look_for_talker(False, question)
     if woke and not question:
         # Just "hey Rocky" — wait for the actual question. Without a word: he can't hear while he talks, so a spoken
-        # "Question?" here swallowed the start of yours. His wide-open eyes and raised head say he's listening.
+        # "Question?" here swallowed the start of yours. His screen says it.
+        await show_listening()
         print(f"({config.ROBOT_NAME} is listening for your question)")
         return
     if _stopped_him_at and started_at < _stopped_him_at + 3 and _JUST_STOP.fullmatch(normalize(question)):

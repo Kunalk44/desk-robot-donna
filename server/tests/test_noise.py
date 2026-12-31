@@ -32,6 +32,7 @@ class NameInNoiseTests(unittest.TestCase):
         e = self.ears = Ears.__new__(Ears)
         self.names, self.turns, self.starts = [], [], []
         e.on_name, e.on_turn_end, e.transcribing, e._look_at, e._maybe = self.names.append, None, False, 0.0, False
+        e._paused_in = e._named_in = 0.0
         e._rooms, e.voices = ears.deque(maxlen=8), None
         e.on_utterance = lambda text, t0, t1, level: self.turns.append((text, t0, level))
         e._blocks = ears.queue.Queue()
@@ -87,6 +88,27 @@ class NameInNoiseTests(unittest.TestCase):
     def test_short_turns_are_not_looked_at_twice(self):
         self.play(sound(THEM, 1.2), [np.zeros(VAD_CHUNK, dtype=np.float32)] * 10)
         self.assertEqual((self.glances, len(self.turns)), (0, 1))
+
+    def test_his_name_shows_at_the_first_pause_while_the_turn_stays_open(self):
+        self.ears._segmenter.judge = SimpleNamespace(complete_probability=lambda a: 0.1, last_ms=1)     # "unfinished"
+        self.heard_name = lambda audio: True
+        quiet = [np.zeros(VAD_CHUNK, dtype=np.float32)]
+        heard_at = []
+        self.ears.on_name = lambda t0: heard_at.append(self.ears._blocks.qsize())
+        self.play(sound(THEM, 0.7), quiet * 40, sound(THEM * 0.2, 1), quiet * 90)
+        self.assertEqual(len(heard_at), 1)
+        self.assertGreater(heard_at[0], 30 + 31 + 90)          # long before the question began
+        self.assertEqual(len(self.turns), 1)                   # name, pause and question: one turn, all of it
+        self.assertGreater(self.said[0], 2.9)
+
+    def test_a_soft_question_after_a_loud_call_is_not_cut_off_in_a_quiet_room(self):
+        self.ears._segmenter.judge = SimpleNamespace(complete_probability=lambda a: 0.1, last_ms=1)
+        self.heard_name = lambda audio: np.abs(audio[:len(audio) // 2]).max() > 0
+        quiet = [np.zeros(VAD_CHUNK, dtype=np.float32)]
+        with mock.patch.object(self.ears, "_called_already"):               # (his name wasn't caught at a pause)
+            self.play(sound(THEM, 1.7), sound(THEM * 0.2, 4), quiet * 90)
+        self.assertEqual((len(self.names), len(self.turns)), (1, 1))
+        self.assertGreater(self.said[0], 5.5)                              # the call, all of the question, the silence
 
     def test_a_failing_look_does_not_stop_him_hearing(self):
         self.ears.transcriber.glance = mock.Mock(side_effect=RuntimeError("no"))

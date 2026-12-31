@@ -39,6 +39,7 @@ NAME_WINDOW_S = 2.5      # each look hears this much
 NAME_EVERY_S = 0.6       # a look this often...
 NAME_BUSY = 0.25         # ...or less often, so looks never take more than this share of the time
 NAME_AFTER_S = 1.5       # only in a turn already this long: a shorter one ends by itself and is heard whole
+CALL_MAX_S = 2.5         # a pause this early in a turn: "hey Rocky", and then the question? See Ears._called_already
 NAMED_MAX_S = 8.0        # after his name, a question over a TV that won't go quiet is taken as finished by now
 
 
@@ -252,7 +253,9 @@ class Segmenter:
         self.background = self._room(chunks)
         self.levels = list(self._heard)[-chunks:]
         call = loudness(self.levels)
-        self.gate = max(call / 3, crowd_gate(call, self.background))
+        # (in a quiet room there's nothing to keep out: a question is often said much softer than the call before it)
+        crowd = crowd_gate(call, self.background)
+        self.gate = max(call / 3, crowd) if crowd else 0.0
         self.started_at = time.time() - len(self.current) * CHUNK_SECONDS
         self._limit = len(self.current) + int(NAMED_MAX_S / CHUNK_SECONDS)
         self.announced = True
@@ -446,6 +449,8 @@ class Ears:
         self.on_utterance = on_utterance
         self.on_name = on_name              # his name, caught while the TV or music plays on: (the turn's started_at)
         self._look_at = 0.0                 # when to look for it next
+        self._paused_in = 0.0               # the turn whose first pause was looked at (its started_at)
+        self._named_in = 0.0                # the turn his name was heard in already (its started_at)
         self._maybe = False                 # the last look thought it heard it, but wasn't sure
         self._rooms: deque[tuple[float, float]] = deque(maxlen=8)   # (started_at, background) of the last turns
         self.on_turn_end = on_turn_end      # the moment a turn ends, before it's transcribed
@@ -597,6 +602,7 @@ class Ears:
         newest seconds of it every so often, and start their turn there."""
         seg, now = self._segmenter, time.monotonic()
         if (self.on_name is None or not config.NAME_IN_NOISE or not seg.speaking or seg.gate or now < self._look_at
+                or seg.started_at == self._named_in
                 or (len(seg.current) * CHUNK_SECONDS < NAME_AFTER_S and not seg.ran_on)):
             return
         audio = np.concatenate(seg.newest)
@@ -614,9 +620,29 @@ class Ears:
         self._maybe = maybe and not sure
         if sure:
             seg.named()
+            self._named_in = seg.started_at
             print(f"  (heard his name over other sound, in {took:.2f}s: level {loudness(seg.levels):.4f}, "
                   f"background {seg.background:.4f})")
             self.on_name(seg.started_at)
+
+    def _called_already(self) -> None:
+        """"Hey Rocky", a pause: the turn may stay open for seconds, because a call sounds unfinished. Look for his name
+        at that first pause, so he shows right away that he's listening. The turn itself goes on as it was."""
+        seg = self._segmenter
+        if (self.on_name is None or not seg.speaking or seg.gate or seg.quiet_run < seg.pause_chunks
+                or seg.started_at == self._paused_in or len(seg.current) * CHUNK_SECONDS > CALL_MAX_S):
+            return
+        self._paused_in = seg.started_at
+        audio = np.concatenate(seg.current)
+        audio = audio * min(0.9 / max(float(np.abs(audio).max()), 1e-4), 20.0)
+        try:
+            if (called_by_name(self.transcriber.glance(audio))
+                    and his_name_in(self.transcriber.glance(audio, hint=False))):
+                print("  (heard his name: listening)")
+                self._named_in = seg.started_at
+                self.on_name(seg.started_at)
+        except Exception as e:      # he hears it when the turn ends
+            print(f"(looking for his name at a pause failed: {e})")
 
     def _show_voice(self, utterance: np.ndarray | None) -> None:
         """Hand the voice to whoever tells who it is: the finished turn, and every second of speech before that, so
@@ -644,6 +670,7 @@ class Ears:
             utterance = segmenter.push(block)
             self._show_voice(utterance)
             if utterance is None:
+                self._called_already()
                 self._listen_for_name()
                 continue
             self._rooms.append((segmenter.started_at, segmenter.background))
@@ -668,3 +695,5 @@ class Ears:
                 segmenter.newest.clear()     # heard already: not again by _listen_for_name
             if text:
                 self.on_utterance(text, segmenter.started_at, segmenter.ended_at, segmenter.level)
+            else:
+                print("  (no words in that)")

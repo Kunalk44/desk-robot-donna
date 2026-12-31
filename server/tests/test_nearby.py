@@ -58,10 +58,36 @@ class ConversationTests(unittest.TestCase):
         self.hear("And ten times ten?", NEAR, later=30)                    # nearby still needs no name
         self.assertEqual(self.asked()[-1], "And ten times ten?")
 
-    def test_dropped_right_after_a_nearby_call_too(self):
-        self.hear("Hey Rocky.", NEAR)
-        self.hear("Did you buy the onions?", FAR, later=2)
+    def test_after_his_name_alone_the_next_sentence_counts_however_soft(self):
+        for wait in (0.5, 5, config.CALLED_S - 0.5):
+            with self.subTest(wait=wait), mock.patch.object(main, "_background", lambda t: NEAR * 0.7), \
+                    mock.patch.object(main, "_crowd_floor", 0.0):       # (people were talking when he was called)
+                self.hear("Hey Rocky.", NEAR)
+                self.hear("What time is it?", NEAR * 0.2, later=wait)
+                self.assertEqual(self.asked()[-1], "What time is it?")
+            self.model.reset_mock()
+            main._called_at = main._call_until = main.awake_until = 0.0
+
+    def test_his_name_twice_or_an_um_is_not_the_question(self):
+        self.hear("Hey Rocky, hey Rocky.", NEAR)
+        self.hear("Um...", NEAR, later=2)
+        self.hear("Rocky?", NEAR, later=3)
         self.assertEqual(self.asked(), [])
+        self.hear("What time is it?", FAR, later=8)
+        self.assertEqual(self.asked(), ["What time is it?"])
+
+    def test_questions_that_are_not_just_his_name(self):
+        for said, just in (("", True), ("?", True), ("Rocky.", True), ("um", True), ("9 + 9?", False), ("कितने बजे हैं", False),
+                           ("what time is it", False), ("thank you", False)):
+            self.assertEqual(main._just_his_name(said), just, said)
+
+    def test_the_screen_says_listening_until_the_question(self):
+        with mock.patch.object(main, "robot_fw", "0.4.7"), mock.patch.object(main, "drawing_until", 0.0):
+            self.hear("Hey Rocky.", NEAR)
+            shown = [m for m in self.sent if m["type"] == "drawing"]
+            self.assertEqual((len(shown), shown[0]["ms"]), (1, 12000))
+            self.hear("What time is it?", NEAR, later=3)
+            self.assertEqual([m for m in self.sent if m["type"] == "drawing"][-1], {"type": "drawing", "ms": 0})
 
     def test_his_name_works_from_far_away(self):
         self.hear("Hey Rocky, what time is it?", FAR)
