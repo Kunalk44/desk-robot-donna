@@ -149,6 +149,21 @@ class ThinkingAloudTests(unittest.TestCase):
         for leak in ("clock note", "Your request"):
             self.assertNotIn(leak, kept)
 
+    def test_an_abilitys_own_line_is_all_he_says(self):
+        def stream(*a, **k):
+            s = mock.MagicMock()
+            s.__iter__.return_value = iter([NS(choices=[NS(delta=NS(content="[happy] Welcome home! I make it cozy. ", tool_calls=[
+                NS(index=0, id="c1", function=NS(name="home", arguments="{}"))]))])])
+            return s
+        b = RobotBrain({"home": lambda a: ("Done.", None, False, "Heat, sent.")}, wordless=lambda: {"home"})
+        b.client = mock.Mock()
+        b.client.chat.completions.create.side_effect = stream
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(list(b.reply("make it cozy")), ["Heat, sent."])
+        self.assertEqual(b.client.chat.completions.create.call_count, 1)
+        self.assertEqual([m["role"] for m in b.history], ["user", "assistant", "tool", "assistant"])
+        self.assertIn("Heat, sent.", str(b.history[-1]))
+
     def test_the_answer_after_the_lead_in_is_said(self):
         self.assertEqual(self.reply(("[happy] Your request is the part to act on: two days, human. Amaze!", None))[0],
                          ["two days, human.", "Amaze!"])

@@ -547,6 +547,7 @@ class RobotBrain:
                 })
                 fresh: bytes | None = None
                 all_quick = True
+                line = ""                # an ability's own words for what it did, to say as they are
                 for _, c in sorted(calls.items()):
                     if cancelled.is_set():
                         raise Interrupted()
@@ -563,6 +564,8 @@ class RobotBrain:
                             result = action(args)
                             text, img = result[0], result[1]
                             done = len(result) > 2 and bool(result[2])
+                            if len(result) > 3 and len(calls) == 1:
+                                line = result[3]
                             ok = True
                         except Exception as e:  # the robot didn't cooperate; say so
                             text, img = f"could not do that: {e}", None
@@ -576,6 +579,12 @@ class RobotBrain:
                         "role": "user",
                         "content": [{"type": "text", "text": "Camera view after moving:"}, _image_part(fresh)],
                     })
+                if line:
+                    self.emotion = "happy"
+                    if on_emotion is not None:
+                        on_emotion(self.emotion)
+                    yield line
+                    return
                 if all_quick and said:
                     return   # done, and he already said so
                 continue

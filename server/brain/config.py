@@ -249,6 +249,12 @@ CANCEL_MIN_SPEECH = 0.3
 # computer's own mic has its own loudness, so there this doesn't apply.
 NEARBY_LEVEL = 0.0
 CALLED_S = 12.0
+# While he's awake, a sentence without his name is for him only if something says so (main.py, _meant): it follows
+# what he said himself, or someone in view is turned to him while it's said. The rest is people talking to each other:
+# dropped like faraway talk. FOLLOW_UPS=any in server/.env: he answers everything he hears while awake.
+FOLLOW_UPS = os.environ.get("FOLLOW_UPS", "signs").strip().lower()
+REPLY_S = 8.0            # s after he stops talking in which what someone begins to say answers him ...
+UNSEEN_S = 10.0          # ... and s he stays up after talk that wasn't for him, with nobody in view
 # A TV or music with singing is speech that never pauses: he also looks for "hey Rocky" in the middle of it, about
 # twice a second, on this computer (ears.py). False = only once the sound pauses, or after 15 s of it.
 NAME_IN_NOISE = True

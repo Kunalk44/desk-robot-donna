@@ -358,7 +358,7 @@ away from the computer.
 | Say | What happens |
 | --- | --- |
 | "hey Rocky" | He wakes, looks up with wide eyes, and listens for your question straight away. He says nothing: he can't hear while he talks. Works from across the room, and so does what you ask in the next 12 seconds. His name alone, without "hey", does not wake him. |
-| anything, while he is awake | He answers. No need to repeat his name for about a minute after the last time you said it; talk without it doesn't add to that minute, so a TV can't keep him up. With [only people nearby](#only-people-nearby) set up, this is for people close to him. |
+| anything, while he is awake | He answers if you look at him or reply right after he spoke. That lasts about a minute after the last time you said his name; talk without it doesn't add to that minute, so a TV can't keep him up. Other talk he takes as [people talking to each other](#only-people-nearby). |
 | "Rocky, turn your head left" / "look up" | He turns his head and says so. Nothing about the room unless you ask. |
 | "Rocky, look at the door" / "what's over there?" | He turns his head, takes a fresh picture, and tells you what he sees. |
 | "Rocky, dance!" | One of his four routines at random (groove, robot, sprinkler, disco), about 10 seconds of neck moves on a beat. The dashboard's Head card has a Dance button too. |
@@ -506,6 +506,53 @@ one thing and only with the token. Like most things on a home network it isn't
 encrypted, so someone already on your WiFi who records the traffic could see
 the token, and start your music with it. `python -m brain.arrival token --new`
 replaces it.
+
+### Make it cozy
+
+"Rocky, I'm home, can we make it nice and cozy?", in any words: he sets the
+lights, turns on the heating or cooling if it's cold or hot outside, and
+starts a jazz favorite on the Sonos at a medium volume. Music that's already
+playing is left alone. "Just the lights" or "just the heat" works too. "Good
+night, Rocky" turns the lights, heating and music off, and he goes to sleep.
+You can pause after "hey Rocky". If a part fails, the others still happen. His
+answer is one short line that names only what was really done or sent, and what
+didn't work.
+
+It uses SwitchBot's and Govee's cloud services. In the SwitchBot app, make
+manual scenes called **Rocky Heat Boost** (used below freezing), **Rocky
+Heat** (up to 60 F), **Rocky Cool** (above 78 F) and **Rocky All Off**. In the
+Govee app, save a DIY effect whose name starts with **Cozy embers** for each
+light (`GOVEE_COZY` in `server/.env` changes the name); a light without one
+turns plain orange. Then, in `server/`:
+
+    .venv/bin/python -m brain.home setup
+
+It asks for the three keys (nothing shows as you paste), tries them, saves
+them in `server/.env` and lists what it found. Restart the server after it.
+- SwitchBot token and secret: the app's Profile > Preferences > About, tap App
+  Version ten times, then Developer Options.
+- Govee key: the app's Settings > Apply for API Key.
+
+No Govee key? Leave it empty; there are two other ways:
+- **A shortcut on the Mac.** If the Mac has shortcuts called **Rocky Lights
+  Cozy** and **Rocky Lights Off**, he runs those for the lights. They can send
+  a message that your iPhone's own automation answers by running the Govee
+  scene, or set lights in Apple Home.
+- **LAN Control** over your WiFi, when there's no such shortcut: in the Govee
+  app, open each light, tap the gear and switch LAN Control on. That can't play
+  the app's effects, so he fades the whole light slowly through warm colors
+  himself, until someone changes the light or he restarts.
+
+`GOVEE_LAN=on` in `server/.env` uses both, `off` neither.
+
+`python -m brain.home` checks again without changing anything, and `python -m
+brain.home cozy` (or `lights`, `climate`, `music`, `off`) does it now. The music
+is the Sonos Favorite matching `COZY_MUSIC` (default "jazz") at `COZY_VOLUME`
+(default 30).
+
+He does this only for people who live here: by voice, or with their face in
+view when they say his name. Heating commands go out over infrared, so he
+knows they were sent, not that the unit heard.
 
 ### Let him use your computer
 
@@ -789,11 +836,32 @@ apply immediately and are saved in `server/settings.json`, which overrides
 
 ### Only people nearby
 
-For about a minute after he answers, Rocky takes anything he hears as meant
-for him, a conversation in the next room included. `NEARBY_LEVEL` stops that:
-talk quieter than it at the robot's mic is dropped on your computer, before
-the language model, and its words aren't logged. "Hey Rocky" still works from
-any distance, and for 12 seconds after it so does the person who said it.
+For about a minute after you say his name you needn't repeat it. So that he
+doesn't join a conversation in the kitchen, a sentence without his name counts
+in that time only if one of these is true:
+
+- it starts within 8 seconds of the end of his answer,
+- someone in view is turned to him while it's said,
+- it starts or ends with "Rocky", or tells him to go to sleep.
+
+Anything else is dropped on your computer, before the language model, and its
+words aren't logged; with nobody in view he then goes to sleep within 10
+seconds. "Hey Rocky" always works, from anywhere, and for 12 seconds after it
+so does everything you say. What he still gets wrong:
+
+- One sentence from the kitchen right after his answer gets an answer. Just
+  one: that answer doesn't count as a new reason to listen.
+- From the side or in the dark he takes one reply, then needs "Hey Rocky".
+- Someone who happens to face him while talking to someone else, or a face on
+  a TV he can see, counts as talking to him.
+
+When he gets no pictures, he answers everything, as he does with
+`FOLLOW_UPS=any` in `server/.env`. This is for the robot's mic, not the
+computer's.
+
+If rooms at home sound clearly different, `NEARBY_LEVEL` can help too: talk
+quieter than it at the robot's mic is dropped, unless he was just called. Often
+they don't: someone asking from across the room is no louder than the kitchen.
 
 It is off (0) until you set it, because rooms differ. With the brain running
 and Rocky asleep, run `python -m brain.nearby` in `server` with the venv
@@ -870,6 +938,9 @@ off until you've measured yours:
    `pauses` lists each pause: how loud it got (`loudest`, against `needed`),
    the best speech score, the longest talk (`talk_ms`) and why it did or
    didn't count.
+   `talk_from_s` and `stopped_at_s` say when someone seemed to begin and when
+   he stopped (`by` a `voice` over his, or in a `pause`). `jumps` lists where
+   the robot's count of the sound was off, and if it stayed so (sound was lost).
    The `robot` lines say how the robot coped: `dry_ms` (gaps in his voice)
    should stay 0. If it doesn't, the computer sent his voice too late, usually
    because it was busy, and he can't hear anyone in those moments either.
@@ -1101,7 +1172,9 @@ Nothing is unlocked by voice; who may install an update still goes by face.
 - **Voice is unauthenticated by design.** Anyone in earshot can say "hey
   Rocky". All he can do is move his head and spend a fraction of a cent,
   plus, if you switch on computer control, open the sites, apps, music and
-  Shortcuts on your lists (no typing, clicking or buying). A Shortcut only
+  Shortcuts on your lists (no typing, clicking or buying). The lights and
+  heating, if set up, he changes only for people who live here; it's a
+  best guess from voice and face, not a lock. A Shortcut only
   runs after he asks and the next thing said to him starts with a yes. With
   an OpenAI key, anyone can also start a focus session or a "tell me when"
   watch, which sends camera pictures to OpenAI until it ends (at most 3
@@ -1121,6 +1194,8 @@ Nothing is unlocked by voice; who may install an update still goes by face.
   Open-Meteo for the weather at the location you set (rounded to about
   1 km); the dashboard's town search sends what you type to Open-Meteo.
   With a Spotify key, "play ..." sends the search words to Spotify.
+  With "make it cozy" set up, commands for your lights and heating go to
+  Govee and SwitchBot, only when someone asks.
   With a Sonos set up, the names of your Sonos Favorites go to the language
   model with each question, so he can pick one.
   **During a focus session or a "tell me when" watch**, a camera picture

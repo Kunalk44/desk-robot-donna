@@ -1,0 +1,218 @@
+"""Is a sentence without his name for him, or are people talking to each other in the next room? Played through his real
+listening code; the camera's findings, his voice and his model are faked."""
+
+import asyncio
+import time
+import unittest
+from collections import deque
+from types import SimpleNamespace
+from unittest import mock
+
+import numpy as np
+
+from brain import config, main
+from brain.tracker import turned_here
+from tests.test_nearby import FakeEars
+
+LEVEL = 0.009      # the kitchen, and a question from across the room, sound the same
+
+
+class MeantTests(unittest.TestCase):
+    def setUp(self):
+        self.now = time.time()
+        self.printed, self.answered = [], []
+        self.view = deque()
+        self.tracker = SimpleNamespace(turned=self.view, tracking=False, attending=False, enabled=False, who=None,
+                                       last_seen=0.0, known_at=0.0, note_pose=lambda **k: None)
+        self.cut_off = []        # what's heard while he thinks
+
+        async def nothing(*a, **k):
+            return True
+
+        async def converse(question, *a, keep_up=True, interruptible=True, **k):
+            if self.cut_off and interruptible:
+                main.heard.put_nowait(self.cut_off.pop(0))
+                return False
+            self.answered.append(question)
+            self.now += 3                                          # he talks
+            if not main._guessing:                                 # (as SpokenReply._speak does)
+                main._reply_until = self.now + config.REPLY_S
+            if keep_up:
+                main.awake_until = max(main.awake_until, self.now + config.AWAKE_SECONDS)
+            return True
+
+        for target, name, value in (
+                (main, "converse", converse), (main, "say", nothing), (main, "send_to_robot", nothing),
+                (main, "wake_up", nothing), (main, "fall_asleep", nothing), (main, "_question_first", nothing),
+                (main, "music_down", nothing), (main, "_music_talking", mock.AsyncMock(return_value=False)),
+                (main, "ears", FakeEars()), (main, "tracker", self.tracker), (main, "finder", None),
+                (main, "awake_until", 0.0), (main, "_call_until", 0.0), (main, "_call_floor", 0.0),
+                (main, "_crowd_floor", 0.0), (main, "_called_at", 0.0), (main, "_reply_until", 0.0),
+                (main, "_stopped_him_at", 0.0),
+                (main, "_guessing", False), (main, "_named_turn", -1.0), (main, "drawing_until", 0.0),
+                (config, "NEARBY_LEVEL", 0.0), (config, "FOLLOW_UPS", "signs"),
+                (main.time, "time", lambda: self.now),
+                (main.opener, "answers", lambda at: False)):
+            p = mock.patch.object(target, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+        p = mock.patch("builtins.print", lambda *a, **k: self.printed.append(" ".join(map(str, a))))
+        p.start()
+        self.addCleanup(p.stop)
+
+    def look(self, seconds, face=False, turned=False):
+        """The camera sees this for the next seconds, five pictures a second."""
+        for i in range(int(seconds * 5)):
+            self.view.append((self.now + i / 5, face, turned))
+
+    def hear(self, *texts, wait=1.0, seconds=2.0, face=False, turned=False):
+        async def go():
+            main.heard = asyncio.Queue()
+            for text in texts:
+                self.look(wait + seconds, face, turned)
+                self.now += wait
+                began = self.now
+                self.now += seconds
+                await main._handle_heard((text, began, self.now, self.now, LEVEL))
+        with mock.patch.object(main, "heard", None):
+            asyncio.run(go())
+
+    # ── the kitchen ──
+    def test_the_kitchen_after_a_question(self):
+        self.hear("Hey Rocky, play some jazz.", turned=True, face=True)
+        self.hear("Did you buy the onions?", wait=12)
+        up = main.awake_until
+        self.assertLessEqual(up, self.now + config.UNSEEN_S)       # nobody in view: he dozes off soon
+        self.hear("Yes, and the bread.", "Great, let's start then.", "Can you pass me that?")
+        self.assertEqual(self.answered, ["play some jazz."])
+        self.assertLessEqual(main.awake_until, up)
+        self.assertNotIn("onions", " ".join(self.printed))
+
+    def test_the_kitchen_right_after_his_answer_gets_one_answer_at_most(self):
+        self.hear("Hey Rocky, play some jazz.")
+        self.now += main.CALLED_S
+        main._reply_until = self.now + 5
+        self.hear("Did you buy the onions?", "Yes, and the bread.", "Great.", "Can you pass me that?")
+        self.assertEqual(self.answered[1:], ["Did you buy the onions?"])
+
+    def test_people_in_view_talking_to_each_other(self):
+        self.hear("Hey Rocky, play some jazz.")
+        self.hear("Did you buy the onions?", wait=12, face=True)
+        self.assertEqual(len(self.answered), 1)
+        self.assertGreater(main.awake_until, self.now + 20)        # they're here: he stays up
+
+    def test_others_talking_while_he_thinks(self):
+        began = self.now + 30
+        self.cut_off = [("Did you buy the onions?", began, began + 1, began + 1, LEVEL)]
+        for i in range(400):
+            self.view.append((self.now + i / 5, False, False))
+        self.hear("Hey Rocky, play some jazz.")
+        self.assertEqual(self.answered, ["play some jazz."])
+
+    # ── for him ──
+    def test_facing_him_needs_no_name_even_much_later(self):
+        self.hear("Hey Rocky, what's nine times nine?")
+        self.hear("And ten times ten?", wait=20, face=True, turned=True)
+        self.hear("And eleven?", wait=15, face=True, turned=True)
+        self.assertEqual(self.answered[1:], ["And ten times ten?", "And eleven?"])
+
+    def test_from_the_side_or_in_the_dark(self):
+        self.hear("Hey Rocky.")
+        self.hear("What's nine times nine?", wait=5)               # called, a pause, the question
+        self.now += main.CALLED_S
+        main._reply_until = self.now + 5
+        self.hear("And ten times ten?", wait=2)                    # a reply to him
+        self.assertEqual(self.answered, ["What's nine times nine?", "And ten times ten?"])
+        self.hear("Hey Rocky, and eleven?", wait=30)               # his name always works
+        self.assertEqual(self.answered[-1], "and eleven?")
+
+    def test_his_name_without_the_hey(self):
+        self.hear("Hey Rocky, hello.")
+        self.hear("Rocky, turn your head left.", wait=30)
+        self.assertEqual(self.answered[-1], "Rocky, turn your head left.")
+        self.assertTrue(main._meant("what do you think rocky", self.now, self.now))
+        with mock.patch.object(main, "_reply_until", 0.0):
+            self.look(5)
+            self.assertFalse(main._meant("they say rocky roads are fun", self.now + 1, self.now + 3))
+
+    def test_go_to_sleep_from_anywhere(self):
+        self.hear("Hey Rocky, hello.")
+        self.hear("Okay, go to sleep.", wait=30)
+        self.assertEqual(main.awake_until, 0.0)
+
+    def test_the_rest_of_a_question_still_counts(self):
+        began = self.now + 4
+        self.cut_off = [("and some blues", began, began + 1, began + 1, LEVEL)]
+        self.hear("Hey Rocky, play some jazz")
+        self.assertEqual(self.answered, ["play some jazz and some blues"])
+
+    def interrupt(self):
+        """Someone talks over him while he says something, with nobody in view: SpokenReply.stop_talking, for real."""
+        class Reply:
+            stopped, track, cancel, audio = False, mock.Mock(), mock.Mock(), mock.Mock()
+        with mock.patch.object(main, "brain", mock.Mock()), \
+                mock.patch.object(main.ears, "muted", mock.Mock(), create=True), \
+                mock.patch.object(main.ears, "push_words", mock.Mock(), create=True):
+            asyncio.run(main.SpokenReply.stop_talking(Reply(), np.zeros(0)))
+
+    def test_what_someone_says_over_him_is_for_him(self):
+        for guessing in (False, True):               # whatever he was saying
+            main.awake_until = self.now + 1
+            main._called_at = main._call_until = main._reply_until = 0.0
+            main._guessing = guessing
+            self.answered.clear()
+            self.interrupt()
+            self.assertEqual(main._reply_until, self.now + config.REPLY_S)      # from when he stopped
+            self.look(12)
+            stopped = self.now
+            self.now += 3
+            with mock.patch.object(main, "heard", None):                        # (they began before he stopped)
+                asyncio.run(main._handle_heard(("No, the other one.", stopped - 2, self.now, self.now, LEVEL)))
+            self.assertEqual(self.answered, ["No, the other one."])
+            self.now += 60
+
+    def test_and_so_is_the_rest_of_it_when_they_pause(self):
+        main.awake_until = self.now + 1
+        self.interrupt()
+        main._reply_until = 0.0
+        began = self.now + 5
+        self.cut_off = [("with the piano", began, began + 1, began + 1, LEVEL)]
+        for i in range(60):
+            self.view.append((self.now + i / 5, False, False))
+        self.hear("No, the other one")
+        self.assertEqual(self.answered, ["No, the other one with the piano"])
+
+    # ── when he can't tell ──
+    def test_without_a_camera_or_switched_off_everything_counts(self):
+        self.assertEqual(main._meant("did you buy the onions", self.now, self.now + 1), "he can't see")
+        self.look(3)
+        self.assertEqual(main._meant("did you buy the onions", self.now, self.now + 1), "")
+        with mock.patch.object(config, "FOLLOW_UPS", "any"):
+            self.assertTrue(main._meant("did you buy the onions", self.now, self.now + 1))
+        main.ears.source = "mac"
+        self.assertTrue(main._meant("did you buy the onions", self.now, self.now + 1))
+        main.ears.source = "robot"
+
+    def test_one_glance_is_not_facing_him(self):
+        self.look(3)
+        self.view[5] = (self.view[5][0], True, True)
+        self.assertEqual(main._meant("did you buy the onions", self.now, self.now + 2), "")
+
+
+class TurnedTests(unittest.TestCase):
+    def row(self, yaw, roll=0.0, size=15.0):
+        """A face's landmarks as the detector gives them, for a head turned that far (degrees)."""
+        y, r = np.radians(yaw), np.radians(roll)
+        points = [(-0.5 * np.cos(y), 0), (0.5 * np.cos(y), 0), (0.6 * np.sin(y), 0.55)]
+        spin = np.array([[np.cos(r), -np.sin(r)], [np.sin(r), np.cos(r)]])
+        flat = [v * size / 2 + 50 for p in points for v in spin @ p]
+        return [40, 40, size, size, *flat]
+
+    def test_turned(self):
+        for yaw, roll, want in ((0, 0, True), (20, 0, True), (-20, 0, True), (45, 0, False), (-60, 0, False),
+                                (0, 25, True), (55, 0, False)):
+            self.assertEqual(turned_here(self.row(yaw, roll)), want, (yaw, roll))
+
+
+if __name__ == "__main__":
+    unittest.main()

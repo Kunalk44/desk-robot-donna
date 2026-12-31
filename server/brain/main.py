@@ -47,7 +47,7 @@ import time
 import numpy as np
 import websockets
 
-from . import arrival, bodies, catchphrases, computer, config, days, decisions, drawing, faces, interrupt, mouth, music, \
+from . import arrival, bodies, catchphrases, computer, config, days, decisions, drawing, faces, home, interrupt, mouth, music, \
     neck, people, personality, pictionary, settings, updates, weather
 from . import focus as focus_mode
 from . import memory
@@ -56,7 +56,7 @@ from . import watch as watch_mode
 from .body import Body
 from .dance import Dancer, length as dance_length
 from .turn import SileroVAD
-from .thinking import Interrupted, RobotBrain
+from .thinking import Interrupted, RobotBrain, from_us
 from .ears import Ears, crowd_gate, normalize, strip_wake_word
 from .eyes import Eyes, rotate_jpeg
 from .finder import Finder
@@ -1051,6 +1051,7 @@ ABILITIES = {
     # the computer abilities (computer.py) are plain functions: no event loop, nothing sent to the robot
     **{name: (lambda fn: lambda args: (fn(args), None))(fn) for name, fn in computer.ACTIONS.items()},
     **{name: (lambda fn: lambda args: (fn(args), None))(fn) for name, fn in music.ABILITIES.items()},
+    "home": lambda args: (lambda told, line: (told, None, False, line))(*home.controller.ability(args)),
 }
 
 
@@ -1552,7 +1553,7 @@ class SpokenReply:
         return True
 
     async def _speak(self, first: bytes) -> None:
-        global speech_now
+        global speech_now, _reply_until
         self.speaking = True
         began, awake = time.time(), awake_until
         if ears is not None:
@@ -1575,6 +1576,8 @@ class SpokenReply:
             if ears is not None:
                 ears.muted.clear()
             _listen_on(began, awake)
+            if not _guessing:
+                _reply_until = time.time() + config.REPLY_S
         self.tl.mark("done")
 
     def _abort(self) -> None:
@@ -1585,7 +1588,7 @@ class SpokenReply:
 
     async def stop_talking(self, words: np.ndarray) -> None:
         """Someone is talking over him, or held up a hand: quiet at once, and `words` (what they've said so far) go to the ears."""
-        global awake_until, _called_at, _stopped_him_at
+        global awake_until, _called_at, _stopped_him_at, _reply_until
         if self.stopped:
             return
         self.stopped = True
@@ -1601,6 +1604,7 @@ class SpokenReply:
             ears.push_words(words)
         # Whoever stops him is talking to him: no name needed.
         _called_at = _stopped_him_at = time.time()
+        _reply_until = time.time() + config.REPLY_S      # (also when what he was saying was a guess: _guessing)
         awake_until = max(awake_until, time.time() + CALLED_S)
 
     async def _play_robot(self, first: bytes) -> None:
@@ -2112,6 +2116,48 @@ def sure_speaker(spoken_at: float | None) -> str | None:
     return None if people.recognizer.hides(s.name) else s.name
 
 
+HOME_YES_S = 45.0    # s after one of the crew asked him something that a short "yes" is still theirs
+_home_ok_at = -math.inf
+
+
+def home_allowed(spoken_at: float | None, question: str) -> bool:
+    """home_known(), or a word too short to tell whose ("yes", to "make it cozy, question?") right after a sentence
+    that passed."""
+    global _home_ok_at
+    if home_known(spoken_at, question):
+        if spoken_at is not None:
+            _home_ok_at = time.time()
+        return True
+    s = who.asker.current()
+    return (spoken_at is not None and s is not None and s.started_at == spoken_at and s.how in ("face", "just spoke")
+            and time.time() - _home_ok_at < HOME_YES_S and len(question.split()) <= 4)
+
+
+def home_known(spoken_at: float | None, question: str) -> bool:
+    """Whether whoever asked may change things at home (home.py): someone who lives here, by their voice; or, when he
+    can't place the voice, one of them in view and his name said. Saying "I'm Alex" isn't enough, and neither is his name
+    alone while he can't tell people apart (right after a start). Typed on this
+    computer: yes; a note from the brain itself, that nobody asked: no."""
+    if spoken_at is None:
+        return not from_us(question)
+    crew = {n for n, p in people.roster().items() if p["home"]}
+    s = who.asker.current()
+    if s is not None and s.started_at == spoken_at and s.name and not s.how.startswith("said"):
+        return s.name.lower() in crew
+    if spoken_at >= _call_until:
+        return False         # (without his name, a voice he can't place could be the TV)
+    view, _ = people.recognizer.during(spoken_at, time.time())
+    return any(n.lower() in crew for n in view)
+
+
+async def home_good_night(started_at: float, norm: str) -> str:
+    """"Good night, Rocky": the lights, heating and music off. Returns what he says about it."""
+    who.asker.hear(await voice_turn(started_at), norm, started_at)
+    if not home_allowed(started_at, norm):
+        return home.LINES["who"]
+    return home.night_line(await asyncio.get_running_loop().run_in_executor(None, home.controller.off))
+
+
 def _ask_for_summary(prompt: str) -> str:
     """One plain call to the model, for memory.py's summary of a conversation (on a worker thread)."""
     out = brain.client.chat.completions.create(model=config.MODEL, max_tokens=700, extra_body=brain._extra,
@@ -2378,6 +2424,7 @@ async def converse(question: str, ended_at: float | None = None, heard_at: float
         print(f"  (who: {speaker.name or 'not sure'}, {speaker.confidence:.0%}"
               f"{f', maybe {speaker.maybe}' if speaker.maybe else ''}; {speaker.how or 'nothing to go by'})")
         who.asker.learn(turn, speaker)
+    home.controller.new_turn(home_allowed(spoken_at, question))
     asked_by = sure_speaker(spoken_at)      # a name only when he's sure, else None (typed: always None)
     memory.context.speaker = asked_by       # whose memories he may use in this reply
     memory.context.in_view = [n for n in people.recognizer.here() if not people.recognizer.hides(n)]
@@ -3024,6 +3071,45 @@ def _dropped_as_faraway(item: tuple, woke: bool) -> bool:
     return True
 
 
+_reply_until = 0.0   # what someone begins to say until then answers what he just said
+_guessing = False    # he's answering something that only counted for that reason: his answer doesn't buy another
+_NAMED = re.compile(rf"(?:{re.escape(normalize(config.ROBOT_NAME))}\b.*|.*\b{re.escape(normalize(config.ROBOT_NAME))})")
+
+
+def _in_view(start: float, end: float) -> tuple[int, int, int]:
+    """Pictures looked at for faces in that time, those with a face, and those with one turned to him."""
+    looks = [p for p in list(tracker.turned) if start <= p[0] <= end] if tracker is not None else []
+    return len(looks), sum(p[1] for p in looks), sum(p[2] for p in looks)
+
+
+def _meant(norm: str, started_at: float, ended_at: float) -> str:
+    """Why a sentence without "hey Rocky" is for him, or "" if nothing says so: then it's people talking to each other,
+    maybe in the next room. Their voices don't tell (it's the same people), nor does loudness (someone asking from
+    across the room is no louder than the kitchen)."""
+    if config.FOLLOW_UPS == "any" or ears is None or ears.source != "robot":
+        return "anything counts"
+    if started_at < _call_until or started_at - _stopped_him_at < CALLED_S:     # (or just stopped him)
+        return "just called"
+    if _NAMED.fullmatch(norm) or any(p in norm for p in config.SLEEP_PHRASES):
+        return "his name, or go to sleep"
+    looks, _, turned = _in_view(started_at - 0.5, ended_at + 0.5)
+    if not looks:
+        return "he can't see"         # no camera: he can't be choosy
+    if turned >= 2 and turned >= 0.4 * looks:
+        return "facing him"
+    return "a reply" if started_at < _reply_until else ""
+
+
+def _not_for_him() -> None:
+    """People are talking to each other. With nobody in view he goes back to sleep soon."""
+    global awake_until
+    print("(heard talk that doesn't seem to be for him: dropped, its words not kept)")
+    now = time.time()
+    if not (_in_view(now - 5, now)[1] or watcher.active or now < drawing_until
+            or (dancer is not None and dancer.dancing) or (finder is not None and finder.active)):
+        awake_until = min(awake_until, now + config.UNSEEN_S)
+
+
 async def _next_heard() -> tuple[str, float, float, float, float] | None:
     """Wait for the rest of an interrupted question. Keeps waiting while the
     ears still hear speech nearby; gives up after a few quiet seconds."""
@@ -3062,7 +3148,7 @@ async def voice_loop() -> None:
     """Turns what the ears hear into conversations. A bug in one turn must
     not kill the loop (then nothing you say would get through), so each turn
     is guarded."""
-    global _answering
+    global _answering, _guessing
     while True:
         item = await heard.get()
         _answering = True
@@ -3073,16 +3159,19 @@ async def voice_loop() -> None:
             traceback.print_exc()
             print(f"(voice loop error, ignoring that turn: {e})")
         finally:
-            _answering = False
+            _answering = _guessing = False
 
 
 async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
-    global awake_until, _called_at, _music_down_until
+    global awake_until, _called_at, _music_down_until, _guessing
+    _guessing = False
     text, started_at, ended_at, heard_at, level = item
     opener.sound(ended_at)   # people are talking, to him or not
     woke, question = strip_wake_word(text)
     if not woke and started_at == _named_turn:
         woke = True     # the ears caught his name in it, though the whole of it reads differently
+    if not woke and home.controller.wanted() and home.calls_him(normalize(text)):
+        woke = True     # "Rocky, I'm home", without the "hey"
     if _dropped_as_faraway(item, woke):
         if started_at < awake_until:
             watcher.heard()   # ("the water is boiling!" - "coming!" from the kitchen still stops his reminders)
@@ -3113,11 +3202,19 @@ async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
     if await _music_talking(woke, called):
         print("(heard words over the music without his name: ignored)")
         return
+    answer = opener.answers(started_at)    # to what he started himself: as good as his name
+    if not (called or answer or game.playing):
+        why = _meant(normalize(text), started_at, ended_at)
+        if not why:
+            watcher.heard()   # ("the water is boiling!" - "coming!" stops his reminders, whoever it was for)
+            _not_for_him()
+            return
+        print(f"  (without his name: {why})")
+        _guessing = why == "a reply"
     await _question_first()
     print(f"{config.HUMAN_NAME}: {text}")
     eyes.last_heard = text
     watcher.heard()   # your answer to "the water is boiling!": no more reminders
-    answer = opener.answers(started_at)    # to what he started himself: as good as his name
     # Only his name keeps him listening for longer. Anything else he hears in that time he answers, but it doesn't
     # buy more: a TV used to keep him up, and answering it, for as long as it was on.
     if called or answer or game.playing:
@@ -3190,7 +3287,12 @@ async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
         if tracker is not None and tracker.enabled:
             await set_tracking(False)   # stop following now, not after the goodnight line
         await send_to_robot({"type": "emotion", "name": "sleepy"})
-        await say(lines["sleep"])
+        line = lines["sleep"]
+        # (his name, a pause, then "good night" is one sentence to whoever says it)
+        if called and home.controller.wanted() and home.good_night(normalize(question)):
+            line = await home_good_night(started_at, normalize(question))
+            print(f"{config.ROBOT_NAME} [sleepy]: {line}")
+        await say(line)
         await fall_asleep()
         awake_until = 0.0  # say() doesn't touch it, but be explicit
         return
@@ -3224,6 +3326,7 @@ async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
 
 async def _answer(question: str, ended_at: float, heard_at: float, started_at: float, named: bool) -> None:
     global awake_until
+    asked_at = started_at
     finished = await converse(question, ended_at, heard_at, keep_up=named, spoken_at=started_at)
     while not finished:
         # He was cut off while thinking: wait for the rest of the sentence
@@ -3236,6 +3339,12 @@ async def _answer(question: str, ended_at: float, heard_at: float, started_at: f
         text, started_at, ended_at, heard_at, level = item
         again, more = strip_wake_word(text)
         again = again or started_at == _named_turn
+        if not again and not game.playing and not _meant(normalize(text), started_at, ended_at):
+            # Others talking while he was thinking: he answers what he was asked, and they can't cut that off again.
+            print("(heard talk that doesn't seem to be for him: dropped, its words not kept)")
+            finished = await converse(question, keep_up=named, spoken_at=asked_at, interruptible=False)
+            continue
+        asked_at = started_at
         if any(p in normalize(text) for p in config.SLEEP_PHRASES):
             await _handle_heard(item)   # "no, go to sleep": that, not one long question with it at the end
             return
@@ -3280,14 +3389,15 @@ async def main() -> None:
         print(f"long memory ({memory.MODE}): {len(memory.store.notes)} notes, {len(memory.store.summaries)} summaries")
     brain = RobotBrain(
         ABILITIES, quick=computer.QUICK | music.QUICK,
-        extra_tools=lambda: [weather.tool(), days.TOOL] + music.tools() + music.beside(computer.tools(computer.controller)) + (
+        extra_tools=lambda: [weather.tool(), days.TOOL] + music.tools() + home.tools() + music.beside(computer.tools(computer.controller)) + (
             [focus_mode.TOOL, watch_mode.TOOL] if decisions.available() else []) + (
             [people.TOOL] if people.recognizer.enabled else []) + (   # both need the Decisions API
             [memory.TOOL] if memory.ENABLED else []),
         # Pictionary: he never names the drawing up now, and says nothing before checking a guess (he'd guess the
         # result, or the answer)
         unsayable=lambda sentence: game.playing and pictionary.names(game.secret, sentence),
-        wordless=lambda: {"pictionary"} if game.playing else set(),
+        wordless=lambda: {"pictionary"} if game.playing else (
+            {"home"} if home.controller.wanted() and home.about_home(normalize(eyes.last_heard or "")) else set()),
         extra_prompt=lambda: first_hello.persona() + memory.store.prompt(memory.context))
     tracker = Tracker(eyes, lambda p, t, on: loop.call_soon_threadsafe(head_moves.put_nowait, (p, t, on)))
     tracker.tilt_locked = current_settings["rocky"]["tilt_locked"]
