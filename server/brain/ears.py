@@ -134,6 +134,27 @@ class Segmenter:
         # shows one bar per look (5 a second): the latest 32 ms chunk alone was often a gap between syllables.
         self._recent: deque[tuple[float, float, float, bool]] = deque(maxlen=64)
         self._recent_lock = threading.Lock()
+        self._eager_until = 0.0                     # he was just called: the question may come softly
+        self._since_name: list[tuple[float, float, float]] = []   # (time, speech score, level) of each chunk since
+
+    def expect_question(self) -> None:
+        """Someone said his name and nothing else yet."""
+        self._since_name = []
+        self._eager_until = time.time() + config.CALLED_S
+
+    def since_name(self) -> str:
+        """What the microphone brought in that time, in numbers, for the log: why was a question not heard?"""
+        got = self._since_name[:]
+        if not got:
+            return "no sound came from the microphone"
+        best = max(got, key=lambda g: g[1])
+        by_second: dict[int, float] = {}
+        for at, prob, _ in got:
+            second = int(at - got[0][0])
+            by_second[second] = max(by_second.get(second, 0.0), prob)
+        return (f"{len(got) * CHUNK_SECONDS:.1f} s of sound, speech score at most {best[1]:.2f} (at level {best[2]:.4f}; "
+                f"{config.CALLED_VAD} starts a turn), loudest {max(g[2] for g in got):.4f}, score by second "
+                + " ".join(f"{p:.2f}" for p in by_second.values()))
 
     def apply_config(self) -> None:
         """Re-read the timing knobs from config (they can change at runtime)."""
@@ -186,6 +207,8 @@ class Segmenter:
         threshold = config.VAD_THRESHOLD
         if self.speaking:
             threshold = max(0.01, threshold - 0.15)
+        elif time.time() < self._eager_until:
+            threshold = min(threshold, config.CALLED_VAD)
         loud = prob > threshold
         level = float(np.sqrt(np.mean(chunk * chunk)))
         self._heard.append(level)
@@ -194,6 +217,8 @@ class Segmenter:
             loud = max(list(self._heard)[-5:]) >= self.gate
         with self._recent_lock:
             self._recent.append((time.time(), level, prob, loud))
+        if time.time() < self._eager_until:
+            self._since_name.append((time.time(), prob, level))
         if not self.speaking:
             self.pre_roll.append(chunk)
             if loud:
@@ -487,6 +512,12 @@ class Ears:
     def hearing(self) -> bool:
         """Speech is going on right now (a turn is open)."""
         return self._segmenter.speaking
+
+    def expect_question(self) -> None:
+        self._segmenter.expect_question()
+
+    def since_name(self) -> str:
+        return self._segmenter.since_name()
 
     def recent(self, seconds: float = 0.25) -> tuple[float, float, bool]:
         """(loudest level, highest speech score, any of it voice) over the last `seconds` (the dashboard's strip)."""

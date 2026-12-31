@@ -28,7 +28,7 @@ from .tracker import Face, Tracker, View, say
 
 FIRST_PICTURE_S = 3.0     # the camera is off while he sleeps: this long for its first picture
 NEXT_PICTURE_S = 4.5      # (a picture that doesn't change after a turn is given up on after 4 s: tracker.LAG_MAX_S)
-LISTEN_S = 4.0            # asked to look for them, he waits this long in all for people to finish what they're saying
+LISTEN_S = 4.0            # looking for them, he waits this long in all for people to finish what they're saying
 NAME_S = 1.2              # a face in view gets this long to be recognized
 EMPTY_LOOKS = 2           # pictures without a face before he looks elsewhere
 BODY_TURNS = 3            # turns toward one body's head before he looks elsewhere
@@ -77,7 +77,7 @@ class Finder:
             return
         if not called and now - self.failed_at < config.FIND_AGAIN_S:
             return
-        self._asked = False
+        self._asked, self._waited = False, 0.0
         self._task = asyncio.ensure_future(self._go())
 
     async def look_for_them(self) -> tuple[str, str]:
@@ -141,6 +141,7 @@ class Finder:
                     if not (t.view.faces and began - t.view.at < 1.0):   # no one in view (or no picture yet, just
                         here = (t.motion["pan"].head, config.FIND_TILT)      # woken): start turning straight away
                         goal = first or here
+                        began += await self._let_them_finish()
                         moved = await self._turn(*self._aimed(*goal))
                     while True:
                         seen.append(t.motion["pan"].target_head())
@@ -163,10 +164,7 @@ class Finder:
                         there = self._next(seen, first)
                         if there is None:
                             break
-                        while self._asked and self.listening() and self._waited < LISTEN_S:
-                            self._waited += 0.1
-                            began += 0.1
-                            await self.sleep(0.1)
+                        began += await self._let_them_finish()
                         goal = there
                         moved = await self._turn(*self._aimed(*there)) or moved
                     if best is not None:
@@ -183,6 +181,15 @@ class Finder:
             return None
         finally:
             t.eager = False
+
+    async def _let_them_finish(self) -> float:
+        """The servos hum at his microphone: no turn while someone speaks, for LISTEN_S in all. How long that took."""
+        waited = 0.0
+        while self.listening() and self._waited < LISTEN_S:
+            self._waited += 0.1
+            waited += 0.1
+            await self.sleep(0.1)
+        return waited
 
     async def _examine(self, best: Face | None, wait: float) -> tuple[Face | None, Face | None]:
         """Who's in this direction? (the person to stay on or None, the best face so far that he couldn't place)"""
@@ -202,6 +209,7 @@ class Finder:
                 if head is None or max(abs(head.off_pan), abs(head.off_tilt)) < config.TRACK_START:
                     return None, best              # no one, or someone facing away
                 clues, empty = clues + 1, 0
+                await self._let_them_finish()
                 if not await self._turn(*t.aim_at(head)):
                     return None, best              # it's as far as the neck goes
                 continue

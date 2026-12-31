@@ -957,17 +957,24 @@ class LookAtMeTests(unittest.TestCase):
 
     def test_he_keeps_still_while_someone_speaks_but_not_for_long(self):
         def talking(sim):
-            until = sim.now + 6
+            sim.began, until = sim.now, sim.now + 6
             sim.finder.listening = lambda: sim.now < until
         sim = self.ask("Hey Rocky, find me.", [Person("Alex", -90)], setup=talking)
         self.assertEqual(self.said, ["Eyes on Alex."])
-        turns = [t for t, _, _ in sim.sent]
-        self.assertGreater(max(b - a for a, b in zip(turns, turns[1:])), 3.9)
+        waited = sim.sent[0][0] - sim.began            # (before the first turn: that one hums into the question)
+        self.assertTrue(3.9 < waited < 5, waited)
 
         def tv(sim):
             sim.finder.listening = lambda: True
         self.ask("Hey Rocky, find me.", [Person("Alex", -90)], setup=tv)
         self.assertEqual(self.said, ["Eyes on Alex."])
+
+    def test_the_search_after_his_name_keeps_still_too(self):
+        sim = Sim([Person("Alex", -90)])
+        until = sim.now + 3
+        sim.finder.listening = lambda: sim.now < until
+        self.assertEqual(asyncio.run(sim.finder.find()), "Alex")
+        self.assertGreaterEqual(sim.sent[0][0], until)
 
     def test_switching_it_on_says_what_he_sees_too(self):
         self.ask("Hey Rocky, look at us when we talk.")

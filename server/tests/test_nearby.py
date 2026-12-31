@@ -10,7 +10,7 @@ from unittest import mock
 import numpy as np
 
 from brain import config, main, nearby
-from brain.ears import Segmenter, loudness
+from brain.ears import Ears, Segmenter, loudness
 from brain.turn import VAD_CHUNK
 
 FLOOR, NEAR, FAR = 0.02, 0.05, 0.006
@@ -141,7 +141,49 @@ class ConversationTests(unittest.TestCase):
         self.assertEqual(main.nearby_floor(), 0.0)
 
 
+class ListeningBeepTests(unittest.TestCase):
+    def beep(self, speaking=False, done=True):
+        sent = []
+
+        class Socket:
+            async def send(self, data):
+                sent.append(data)
+
+        async def send(msg):
+            sent.append(msg["type"])
+            if msg["type"] == "speak_end" and done:
+                main.robot_speak_done.set()
+        e = Ears.__new__(Ears)
+        e.source, e.recent = "robot", lambda seconds: (0.0, 0.0, speaking)
+
+        async def go():
+            await main.listening_beep()
+            await main.listening_beep()          # (his name caught at the pause, then the whole turn: once is enough)
+        with mock.patch.multiple(main, ears=e, robot_socket=Socket(), speaker_out="robot", send_to_robot=send, _beeped_at=0.0,
+                                 robot_speak_done=asyncio.Event()):
+            asyncio.run(go())
+        return sent
+
+    def test_one_very_short_beep(self):
+        sent = self.beep()
+        self.assertEqual((sent[0], sent[-1], sent.count("speak_begin")), ("speak_begin", "speak_end", 1))
+        self.assertEqual(sum(len(d) - 1 for d in sent if isinstance(d, bytes)), 3200)      # 0.1 s
+
+    def test_never_over_someone_speaking(self):
+        self.assertEqual(self.beep(speaking=True), [])
+
+
 class SegmenterTests(unittest.TestCase):
+    def test_soft_speech_starts_a_turn_only_after_his_name(self):
+        for called in (False, True):
+            seg = Segmenter(lambda c: 0.3 if c.any() else 0.0, None)
+            if called:
+                seg.expect_question()
+            for _ in range(30):
+                seg.push(np.full(VAD_CHUNK, 0.002, dtype=np.float32))
+            self.assertEqual(seg.speaking, called)
+            self.assertIn("at most 0.30 (at level 0.0020" if called else "no sound", seg.since_name())
+
     def turn(self, level, floor):
         starts = []
         seg = Segmenter(lambda c: 0.9 if c.any() else 0.0, None, lambda: starts.append(1), floor=lambda: floor)

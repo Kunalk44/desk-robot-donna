@@ -3138,6 +3138,58 @@ async def show_listening() -> None:
             _drawing_task = None
         await send_to_robot({"type": "drawing", "xbm": drawing.xbm(drawing.listening()), "ms": int(CALLED_S * 1000)})
         drawing_until = time.time() + CALLED_S
+    asyncio.ensure_future(listening_beep())
+
+
+_beeped_at = 0.0
+
+
+def _beep_sound() -> bytes:
+    """Two short rising notes, 0.1 s in all."""
+    rate, n = 16000, 800
+    t = np.arange(n) / rate
+    fade = np.minimum(1.0, np.minimum(np.arange(n), np.arange(n)[::-1]) / 80)
+    return (np.concatenate([np.sin(2 * np.pi * f * t) * fade for f in (880, 1320)]) * 5000).astype("<i2").tobytes()
+
+
+async def listening_beep() -> None:
+    """The same for the ear. The robot's microphone is off while its speaker plays, about 0.3 s here: never while
+    someone is speaking, since that's the question."""
+    global _beeped_at
+    if (not config.LISTEN_BEEP or not isinstance(ears, Ears) or ears.source != "robot" or robot_socket is None
+            or speaker_out != "robot" or time.time() - _beeped_at < 3 or ears.recent(0.2)[2] or _one_voice().locked()):
+        return
+    _beeped_at = time.time()
+    try:
+        async with _one_voice():        # (nothing he says may start until the robot is done with this)
+            robot_speak_done.clear()
+            sound = _beep_sound()
+            await send_to_robot({"type": "speak_begin", "bytes": len(sound)})
+            for i in range(0, len(sound), FRAME_BYTES):
+                await robot_socket.send(b"\x01" + sound[i:i + FRAME_BYTES])
+            await send_to_robot({"type": "speak_end"})
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(robot_speak_done.wait(), timeout=1.5)
+    except (websockets.ConnectionClosed, AttributeError):
+        pass         # (the robot went away)
+
+
+_name_log: asyncio.Task | None = None
+
+
+def _expect_question() -> None:
+    """His name and nothing else: the ears listen for soft speech too, and the log says what they got."""
+    global _name_log
+    if not isinstance(ears, Ears):
+        return
+    ears.expect_question()
+
+    async def report() -> None:
+        await asyncio.sleep(CALLED_S)
+        print(f"  (the {CALLED_S:.0f} s after his name: {ears.since_name()})")
+    if _name_log is not None:
+        _name_log.cancel()
+    _name_log = asyncio.ensure_future(report())
 
 
 _NAME_WORDS = {w for p in config.WAKE_PHRASES for w in normalize(p).split()} | {normalize(config.ROBOT_NAME)}
@@ -3449,7 +3501,8 @@ async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
         look_for_talker(False, question)
     if woke and not question:
         # Just "hey Rocky" — wait for the actual question. Without a word: he can't hear while he talks, so a spoken
-        # "Question?" here swallowed the start of yours. His screen says it.
+        # "Question?" here swallowed the start of yours. His screen says it, and two short notes.
+        _expect_question()
         await show_listening()
         print(f"({config.ROBOT_NAME} is listening for your question)")
         return
