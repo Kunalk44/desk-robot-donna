@@ -135,7 +135,7 @@ class NameInNoiseTests(unittest.TestCase):
                             ("It's late. Rocky, turn it off", "turn it off"), ("Rocky, are you there?", "are you there?"),
                             ("So I said it. Rocky plays some jazz.", "plays some jazz."), ("news tonight Rocky play some jazz", "play some jazz")):
             self.assertEqual(addressed(text), ("begins", asked), text)
-        self.assertEqual(addressed("Pause the TV, Rocky."), ("ends", "Pause the TV"))
+        self.assertEqual(addressed("Pause the TV, Rocky."), ("ends", "Pause the TV, Rocky."))
         for text in ("Rocky is asleep.", "Rocky's so cute", "We had a rocky start.", "A rocky start to the year", "The Rocky films",
                      "I watched Rocky.", "Rocky Balboa ran up the stairs", "the rocky coastline stretches for miles", "Rocky is a robot.",
                      "Tell Rocky to stop", "He was great in Rocky, what a film", "Rocky road ice cream", "And, the Rockies."):
@@ -268,7 +268,7 @@ class StayingUpTests(Conversation):
                     self.model.reset_mock()
                     with mock.patch.object(main, "awake_until", 0.0):
                         self.hear(text, THEM * 0.3)
-                        self.assertEqual(self.asked(), ["what's nine times nine?" if text.startswith("Rocky,") else "What's nine times nine"]
+                        self.assertEqual(self.asked(), ["what's nine times nine?" if text.startswith("Rocky,") else text]
                                          if wakes else [], (text, show))
 
     def test_go_to_sleep_while_he_thinks(self):

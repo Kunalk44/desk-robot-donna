@@ -466,7 +466,7 @@ def strip_wake_word(text: str) -> tuple[bool, str]:
 
 # "Rocky, ..." without the "hey". A comma after his name says it's a call; without one (the speech model often leaves it
 # out) it takes a word that begins a request, because "Rocky is asleep" and "Rocky paused the music" are about him.
-_LEAD = r"(?:(?:hey|hi|hello|ok|okay|oh|so|well|um|uh|yo|and|but|please|now|no|yes|yeah|alright|all right|listen|wait|sorry|thanks|thank you|good morning|good night)\W+){0,2}"
+_LEAD = r"(?:(?:hey|hi|hello|ok|okay|oh|so|well|um|uh|yo|and|but|please|now|no|yes|yeah|alright|all right|listen|wait|sorry|thanks|thank you|good morning)\W+){0,2}"
 _ASK = (r"(?:what|whats|what's|when|where|where's|who|who's|why|how|how's|which|(?:is|does|did|was) (?:it|there|that|this|anyone|she|he)|are (?:you|we|there|they)|"
         r"(?:can|could|will|would|do|did|should|have) (?:you|we|i|they)|(?:i|i'm|i'll|i'd|we|we're|let's|please|don't|it's|there's)|"
         r"play|pause|paws|stop|resume|continue|skip|next|turn|switch|shut|set|put|make|tell|say|sing|dance|show|open|close|start|go|come|look|find|follow|"
@@ -493,7 +493,7 @@ _BEGINS, _INSIDE, _ENDS, _BEGINS_HI = _name_patterns()
 
 
 def addressed(text: str) -> tuple[str, str]:
-    """"Rocky, pause the TV" -> ("begins", "pause the TV"); "pause the TV, Rocky" -> ("ends", "pause the TV"); "Rocky." ->
+    """"Rocky, pause the TV" -> ("begins", "pause the TV"); "pause the TV, Rocky" -> ("ends", the whole of it); "Rocky." ->
     ("begins", ""). ("", text) when he's only talked about: "Rocky is asleep", "a rocky start", "the Rocky films"."""
     text = text.strip()
     m = _BEGINS.search(text) or (_BEGINS_HI.search(text) if config.MULTILINGUAL and config.ROBOT_NAME == "Rocky" else None)
@@ -501,9 +501,7 @@ def addressed(text: str) -> tuple[str, str]:
         m = next((m for m in _INSIDE.finditer(text) if not _ABOUT.search(text[:m.start()])), None)
     if m is not None:
         return "begins", text[m.end():].strip()
-    if m := _ENDS.search(text):
-        return "ends", text[:m.start() + 1].strip()
-    return "", text
+    return "ends" if _ENDS.search(text) else "", text
 
 
 def called_by_name(text: str) -> bool:

@@ -3654,7 +3654,7 @@ async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
     if not woke and started_at == _named_turn:
         woke = True     # the ears caught his name in it, though the whole of it reads differently
     how = ""
-    if not woke:        # "Rocky, ..." without the "hey": anyone's, asleep or awake
+    if not woke and not (home.controller.wanted() and home.calls_him(normalize(text))):     # "Rocky, ..." without the "hey": anyone's, asleep or awake
         how, rest = addressed(text)
         if how == "begins" or (how == "ends" and not await look_at_tv(0.5)):    # ("Come on, Rocky!" may be the film)
             woke, question = True, appletv.heard(rest)
