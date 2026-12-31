@@ -38,6 +38,7 @@ STEP_S = 2.0             # between two steps of the fade, unless GLOW_STEP says 
 SAME_COLOR = 12          # of 255, and
 SAME_BRIGHTNESS = 2      # of 100: closer than this to what he sent is what he sent
 GLOW_HOURS = 8
+SHORTCUT_S = 8.0         # a shortcut not done by then may be waiting for an answer on the Mac's screen
 WATCH_S = 6.0            # for the lights to follow the shortcut
 SHORTCUTS = {True: "Rocky Lights Cozy", False: "Rocky Lights Off"}
 
@@ -264,13 +265,18 @@ class Lights:
 
     def all(self, on: bool, newest=lambda: True) -> str:
         shortcut = self.shortcut(on)
-        ran = ""
+        ran = stuck = ""
         if shortcut:
             if not newest():
                 raise LanError("they asked for something else meanwhile")
             self.lan.stop_glow()         # it would paint over the scene
-            code, _, err = self.run(["shortcuts", "run", shortcut], 5)
-            if code in (0, None):
+            code, _, err = self.run(["shortcuts", "run", shortcut], SHORTCUT_S)
+            if code is None:
+                stuck = f"the shortcut {shortcut} isn't done; macOS may be asking about it on the Mac's screen"
+                print(f"(home: {stuck})")
+                if os.environ.get("GOVEE_LAN", "").strip().lower() != "on":
+                    raise LanError(stuck)
+            elif code == 0:
                 if os.environ.get("GOVEE_LAN", "").strip().lower() != "on":
                     return self._watch(on)
                 ran = "the shortcut's lights"
@@ -280,6 +286,7 @@ class Lights:
         if not good and not bad:
             bad.append("no light answered on the WiFi; each needs LAN Control switched on in the Govee app")
         good = [ran] * bool(ran) + good
+        bad = [stuck] * bool(stuck) + bad
         if bad:
             raise LanError("; ".join(bad) + (f" ({', '.join(good)} worked)" if good else ""))
         return f"cozy and on: {', '.join(good)}" if on else f"off: {', '.join(good)}"
@@ -301,4 +308,5 @@ class Lights:
             if "request went out" in str(e):
                 raise
             seen = []
-        return f"{' and '.join(seen)} is {word}" if seen else f"the request to turn the lights {word} went out"
+        return f"the shortcut to turn the lights {word} ran" + (
+            f"; {' and '.join(seen)} is {word}, the other lights can't be checked" if seen else "")

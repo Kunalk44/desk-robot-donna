@@ -211,6 +211,15 @@ class LanTests(unittest.TestCase):
         with mock.patch.object(lan_lights, "WATCH_S", 0.3), self.assertRaisesRegex(LanError, "the lamp isn't on yet"):
             self.shortcuts("Rocky Lights Cozy").all(True)
 
+    def test_a_shortcut_that_waits_for_an_answer_did_not_work(self):
+        self.lamp.on = True             # (as it was before: no proof)
+        with self.assertRaisesRegex(LanError, "may be asking"):
+            self.shortcuts("Rocky Lights Cozy", code=None).all(True)
+        self.assertEqual(self.lamp.got, [])
+        with mock.patch.dict("os.environ", {"GOVEE_LAN": "on"}), self.assertRaisesRegex(LanError, "may be asking.*the lamp"):
+            self.shortcuts("Rocky Lights Cozy", code=None).all(True)
+        self.assertTrue(self.lamp.got)
+
     def test_the_shortcut_ends_his_own_fade(self):
         self.lan.switch_all(True)
         self.shortcuts("Rocky Lights Cozy").all(True)

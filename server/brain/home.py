@@ -456,9 +456,17 @@ def calls_him(norm: str) -> bool:
     return named and len(words) <= 25 and bool(_HOME.search(norm) or _NIGHT.fullmatch(norm))
 
 
-def about_home(text: str) -> bool:
-    """Likely one for the home ability: then words before it are held back, so his one line is all he says."""
-    return bool(re.search(r"\b(?:home|co[zs]e?y|warm|warmer|cold|cool|heat|heating|lights?|off|bed|comfortable)\b", text, re.I))
+_PART = r"(?:lights?|lamps?|heat|heating|heater|ac|air conditioning|everything|it all)"
+_ASKS = re.compile(rf"\b(?:turn|switch|shut|put|start)\b(?: \w+){{0,3}} {_PART}\b|"
+                   rf"\b{_PART} (?:on|off)\b|\bmake (?:it|this|us|the|my|our)\b(?: \w+){{0,3}} (?:warm|warmer|cool|cooler|comfortable|nice)\b|"
+                   r"\b(?:cold|freezing|chilly|hot) in here\b|\bgood ?night$|\b(?:going|off) to (?:bed|sleep)\b")
+_NOT_ASKING = re.compile(r"\b(?:stor(?:y|ies)|joke|poem|song|movie|tell me|explain|why|how|who|what|whats)\b")
+
+
+def about_home(norm: str) -> bool:
+    """A request for the home ability, by the sound of it: then words before it are held back, so his one line is all
+    he says. When in doubt no: holding back makes any other answer start later."""
+    return bool(_HOME.search(norm) or _ASKS.search(norm)) and not _NOT_ASKING.search(norm)
 
 
 def good_night(norm: str) -> bool:
@@ -480,7 +488,7 @@ def _done(part: str, what: str, off: bool) -> str:
     if part == "music":
         return ("Your music stays." if "left alone" in what else "Music off." if "paused" in what else
                 "" if "no music" in what else "Music plays.")
-    if "request" in what:       # (a shortcut took it; no light to ask)
+    if "shortcut" in what:      # (it passes the request on: not every light can be asked whether it worked)
         return "Lights off, sent." if off else "Lights, sent."
     return "Lights off." if off else "Lights cozy."
 

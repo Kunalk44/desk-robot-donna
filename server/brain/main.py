@@ -3397,7 +3397,7 @@ async def main() -> None:
         # result, or the answer)
         unsayable=lambda sentence: game.playing and pictionary.names(game.secret, sentence),
         wordless=lambda: {"pictionary"} if game.playing else (
-            {"home"} if home.controller.wanted() and home.about_home(eyes.last_heard or "") else set()),
+            {"home"} if home.controller.wanted() and home.about_home(normalize(eyes.last_heard or "")) else set()),
         extra_prompt=lambda: first_hello.persona() + memory.store.prompt(memory.context))
     tracker = Tracker(eyes, lambda p, t, on: loop.call_soon_threadsafe(head_moves.put_nowait, (p, t, on)))
     tracker.tilt_locked = current_settings["rocky"]["tilt_locked"]

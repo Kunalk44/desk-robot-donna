@@ -320,6 +320,15 @@ class PhraseTests(unittest.TestCase):
                      "We made it cozy", "Rocky, what's nine times nine?"):
             self.assertFalse(home.calls_him(normalize(text)), text)
 
+    def test_words_held_back_only_for_a_home_request(self):
+        for text in ("Rocky, I'm home, make it nice and cozy", "turn off the lights", "Turn the heat on please", "Lights off",
+                     "make this place warmer", "it's cold in here", "I'm going to bed", "switch everything off"):
+            self.assertTrue(home.about_home(normalize(text)), text)
+        for text in ("Tell me a long story about a cold night", "tell me a story about a cozy house", "What's a light year?",
+                     "I'm off tomorrow", "is it cold outside", "what do you think of home cooking", "That's cool",
+                     "How do heat pumps work?", "Take off your hat"):
+            self.assertFalse(home.about_home(normalize(text)), text)
+
     def test_good_night(self):
         for text in ("Good night", "Goodnight, Rocky!", "Okay, good night Rocky, turn everything off please"):
             self.assertTrue(home.good_night(normalize(text)), text)
@@ -333,7 +342,7 @@ class PhraseTests(unittest.TestCase):
         self.assertEqual(home.night_line(home.Result({}, ["lights: x"], [])), home.LINES["none"])
         line = home.night_line(home.Result({"lights": "the lights are off"}, ["music: y"], ["heating"]))
         self.assertEqual(line, "Lights off. Problem: music not turn off. Still wait for heating. Good night, crew.")
-        asked = home.Result({"lights": "the request to turn the lights off went out"}, [], [])
+        asked = home.Result({"lights": "the shortcut to turn the lights off ran; the lamp is off, the other lights can't be checked"}, [], [])
         self.assertIn("Lights off, sent.", home.night_line(asked))
 
 
