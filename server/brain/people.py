@@ -500,7 +500,8 @@ class Recognizer:
         for k in looks[last:]:
             if any(f[0] and f[0].lower() not in crew for f in k.faces):
                 return None, 0.0, "a guest's face since"
-            if k.total > 1 and (k.total > len(k.faces) or any(not f[0] for f in k.faces)):
+            # (one too small to tell is only too far away: that says nothing, not that it's someone else)
+            if k.total > 1 and any(not f[0] for f in k.faces):
                 return None, 0.0, "a face he doesn't know, next to another"
             # (one face alone, turned away or badly lit, is often still them: only one unlike them is someone else)
             if any(not f[0] and max(self.gallery.like(n, f[4], "given", "auto", "learned") for n in ours) < MAYBE_THEM
