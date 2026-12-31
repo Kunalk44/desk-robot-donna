@@ -531,6 +531,18 @@ them in `server/.env` and lists what it found. Restart the server after it.
   Version ten times, then Developer Options.
 - Govee key: the app's Settings > Apply for API Key.
 
+No Govee key? Leave it empty; there are two other ways:
+- **A shortcut on the Mac.** If the Mac has shortcuts called **Rocky Lights
+  Cozy** and **Rocky Lights Off**, he runs those for the lights. They can send
+  a message that your iPhone's own automation answers by running the Govee
+  scene, or set lights in Apple Home.
+- **LAN Control** over your WiFi, when there's no such shortcut: in the Govee
+  app, open each light, tap the gear and switch LAN Control on. That can't play
+  the app's effects, so he fades the whole light slowly through warm colors
+  himself, until someone changes the light or he restarts.
+
+`GOVEE_LAN=on` in `server/.env` uses both, `off` neither.
+
 `python -m brain.home` checks again without changing anything, and `python -m
 brain.home cozy` (or `lights`, `climate`, `music`, `off`) does it now. The music
 is the Sonos Favorite matching `COZY_MUSIC` (default "jazz") at `COZY_VOLUME`
