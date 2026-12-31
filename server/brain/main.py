@@ -1051,7 +1051,7 @@ ABILITIES = {
     # the computer abilities (computer.py) are plain functions: no event loop, nothing sent to the robot
     **{name: (lambda fn: lambda args: (fn(args), None))(fn) for name, fn in computer.ACTIONS.items()},
     **{name: (lambda fn: lambda args: (fn(args), None))(fn) for name, fn in music.ABILITIES.items()},
-    "home": lambda args: (home.controller.ability(args), None),
+    "home": lambda args: (lambda told, line: (told, None, False, line))(*home.controller.ability(args)),
 }
 
 
@@ -3288,7 +3288,8 @@ async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
             await set_tracking(False)   # stop following now, not after the goodnight line
         await send_to_robot({"type": "emotion", "name": "sleepy"})
         line = lines["sleep"]
-        if woke and home.controller.wanted() and home.good_night(normalize(question)):
+        # (his name, a pause, then "good night" is one sentence to whoever says it)
+        if called and home.controller.wanted() and home.good_night(normalize(question)):
             line = await home_good_night(started_at, normalize(question))
             print(f"{config.ROBOT_NAME} [sleepy]: {line}")
         await say(line)
@@ -3395,7 +3396,8 @@ async def main() -> None:
         # Pictionary: he never names the drawing up now, and says nothing before checking a guess (he'd guess the
         # result, or the answer)
         unsayable=lambda sentence: game.playing and pictionary.names(game.secret, sentence),
-        wordless=lambda: {"pictionary"} if game.playing else set(),
+        wordless=lambda: {"pictionary"} if game.playing else (
+            {"home"} if home.controller.wanted() and home.about_home(eyes.last_heard or "") else set()),
         extra_prompt=lambda: first_hello.persona() + memory.store.prompt(memory.context))
     tracker = Tracker(eyes, lambda p, t, on: loop.call_soon_threadsafe(head_moves.put_nowait, (p, t, on)))
     tracker.tilt_locked = current_settings["rocky"]["tilt_locked"]

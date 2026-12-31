@@ -101,7 +101,7 @@ class Base(unittest.TestCase):
 class HomeTests(Base):
     def ask(self, may=True, **args):
         self.home.new_turn(may)
-        out = self.home.ability({"action": "cozy", **args})
+        out, self.line = self.home.ability({"action": "cozy", **args})
         time.sleep(0.12)      # the second infrared command
         return out
 
@@ -183,11 +183,30 @@ class HomeTests(Base):
                 self.ask(only=["music"])
             self.assertEqual(self.sonos.played[-1], ("dinner jazz", want))
 
+    def test_he_says_only_what_was_done_and_short(self):
+        self.ask()
+        self.assertEqual(self.line, "Lights cozy. Heat, sent. Music plays.")
+        self.assertIn("scene Rocky Heat (40 F outside)", self.log.getvalue())
+        self.outside = 70
+        self.ask(only=["climate"])
+        self.assertEqual(self.line, "Mild outside, heat I leave.")
+        self.sonos.on = True
+        no_lights = {"GOVEE_API_KEY": "", "GOVEE_LAN": "off"}
+        with mock.patch.dict(os.environ, no_lights):
+            self.ask()
+            self.assertIn("Problem: lights not work.", self.line)
+            self.ask(action="off")
+            self.assertEqual(self.line, "Heat off, sent. Music off.")
+            self.ask(action="off", only=["lights", "heat"])
+            self.assertEqual(self.line, "Heat off, sent. Problem: lights not turn off.")
+            self.ask(action="off", only=["lights"])
+            self.assertEqual(self.line, "Problem: lights not turn off.")
+
     def test_not_for_a_stranger_and_once_a_question(self):
         self.assertIn("Nothing done", self.ask(may=False))
         self.assertEqual((self.cloud.ran, self.cloud.set, self.sonos.played), ([], [], []))
         self.ask()
-        self.assertIn("already", self.home.ability({"action": "off"}))
+        self.assertIn("already", self.home.ability({"action": "off"})[0])
 
     def test_off(self):
         self.sonos.on = True
@@ -228,7 +247,8 @@ class HomeTests(Base):
         with mock.patch.object(home, "ENOUGH_S", 0.1):
             t = time.monotonic()
             self.home.new_turn(True)
-            out = self.home.ability({"action": "cozy"})
+            out, line = self.home.ability({"action": "cozy"})
+            self.assertIn("Still wait for heating.", line)
             self.assertLess(time.monotonic() - t, 0.25)
         self.assertIn("STILL GOING, so you don't know yet, and you must say so: heating", out)
         self.assertIn("the lights are cozy", out)
@@ -256,7 +276,7 @@ class HomeTests(Base):
         den = SimpleNamespace(player_name="Den", group=None, pause=lambda: paused.append(1),
                               get_current_transport_info=lambda: {"current_transport_state": "PLAYING"})
         self.home.sonos = music.Sonos(discover=lambda: [den])
-        self.assertIn("the music is paused", self.home.off(["music"]).good)
+        self.assertIn("the music is paused", self.home.off(["music"]).good.values())
         self.assertEqual(paused, [1])
 
     def test_without_a_govee_key_the_lights_go_over_the_wifi(self):
@@ -307,12 +327,14 @@ class PhraseTests(unittest.TestCase):
             self.assertFalse(home.good_night(normalize(text)), text)
 
     def test_the_line(self):
-        self.assertEqual(home.night_line(home.Result(["x"], [], [])), home.LINES["off"])
-        self.assertIn("heating not turn off", home.night_line(home.Result(["x"], ["heating: SwitchBot didn't answer"], [])))
-        self.assertEqual(home.night_line(home.Result([], ["lights: x"], [])), home.LINES["none"])
-        line = home.night_line(home.Result(["x"], ["music: y"], ["heating"]))
-        self.assertIn("wait for heating", line)
-        self.assertIn("Problem with music", line)
+        off = {"heating": "off command sent to the heating and cooling", "music": "the music is paused"}
+        self.assertEqual(home.night_line(home.Result(off, [], [])), "Heat off, sent. Music off. Good night, crew.")
+        self.assertIn("lights not turn off", home.night_line(home.Result(off, ["lights: no answer"], [])))
+        self.assertEqual(home.night_line(home.Result({}, ["lights: x"], [])), home.LINES["none"])
+        line = home.night_line(home.Result({"lights": "the lights are off"}, ["music: y"], ["heating"]))
+        self.assertEqual(line, "Lights off. Problem: music not turn off. Still wait for heating. Good night, crew.")
+        asked = home.Result({"lights": "the request to turn the lights off went out"}, [], [])
+        self.assertIn("Lights off, sent.", home.night_line(asked))
 
 
 class WhoTests(Base):
@@ -404,9 +426,34 @@ class WhoTests(Base):
     def test_good_night(self):
         self.sounds = "Alex"
         self.hear("Good night, Rocky.")
-        self.assertEqual(self.said, [home.LINES["off"]])
+        self.assertEqual(self.said, ["Lights off. Heat off, sent. Good night, crew."])
         self.assertEqual(self.cloud.ran, ["Rocky All Off"] * 2)
         self.model.assert_not_called()
+
+    def test_a_pause_after_his_name(self):
+        self.sounds = "Alex"
+        self.hear("Hey Rocky.")
+        self.hear("Good night.")
+        self.assertEqual(self.cloud.ran, ["Rocky All Off"] * 2)
+        self.model.assert_not_called()
+        self.hear("Hey Rocky.")
+        self.hear("I'm home, can we make it nice and cozy?")
+        self.model.assert_called_once()
+        self.assertTrue(self.model.call_args.kwargs["keep_up"])     # (as said to him by name)
+
+    def test_a_pause_after_his_name_from_a_stranger(self):
+        self.sounds = "Walter"
+        self.hear("Hey Rocky.")
+        self.hear("Good night.")
+        self.assertEqual((self.said, self.cloud.ran), ([home.LINES["who"]], []))
+
+    def test_good_night_long_after_his_name_only_sleeps(self):
+        self.sounds = "Alex"
+        self.hear("Hey Rocky.")
+        main._called_at -= 60
+        with mock.patch.object(main, "_meant", lambda *a: "a reply"):
+            self.hear("Good night.")
+        self.assertEqual((self.said, self.cloud.ran), ([main.personality.LINES["sleep"]], []))
 
     def test_good_night_from_the_tv(self):
         self.hear("Good night, Rocky.")

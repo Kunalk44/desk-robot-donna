@@ -235,9 +235,9 @@ class Govee:
 
 
 class Result(NamedTuple):
-    good: list[str]      # what worked
-    bad: list[str]       # "part: why not"
-    going: list[str]     # parts not finished when he stopped waiting
+    good: dict[str, str]     # what worked: {part: what happened}
+    bad: list[str]           # "part: why not"
+    going: list[str]         # parts not finished when he stopped waiting
 
 
 class Home:
@@ -287,15 +287,18 @@ class Home:
         if not self.switchbot.ready():
             raise NotDone("SwitchBot isn't set up")
         if mode == "off":
-            scene, said = "off", "off command sent to the heating and cooling"
+            scene, said, why = "off", "off command sent to the heating and cooling", "asked"
         elif mode == "cool":
-            scene, said = "cool", "cooling command sent"
+            scene, said, why = "cool", "cooling command sent", "asked for cooling"
         else:
             try:
                 f = self._outside()
             except NotDone:
                 if mode != "heat":
                     raise
+                f = None
+            why = "no weather, asked for heat" if f is None else f"{round(f)} F outside"
+            if f is None:
                 f = COLD_F
             if mode != "heat" and COLD_F < f <= HOT_F:
                 return f"it's a mild {round(f)} F outside, so the heating and cooling were left as they are"
@@ -303,6 +306,7 @@ class Home:
             said = "cooling command sent" if scene == "cool" else "heat command sent"
         if not newest():
             raise NotDone("they asked for something else meanwhile")
+        print(f"home: heating: scene {SCENES[scene]} ({why})")
         self.switchbot.run(SCENES[scene])
         threading.Thread(target=self._again, args=(SCENES[scene], newest), daemon=True, name="home-again").start()
         return said
@@ -350,9 +354,11 @@ class Home:
 
     # ── all of it ──
     @staticmethod
-    def _run(jobs: dict) -> Result:
+    def _run(jobs: dict, bad: list[str]) -> Result:
         """Do them side by side, and wait ENOUGH_S at most: one that takes longer goes on by itself."""
-        good, bad, going = [], [], []
+        if not jobs:
+            return Result({}, bad or ["all of it: that isn't set up"], [])
+        good, bad, going = {}, list(bad), []
         pool = concurrent.futures.ThreadPoolExecutor(len(jobs))
         futures = {n: pool.submit(fn) for n, fn in jobs.items()}
         pool.shutdown(wait=False)
@@ -363,13 +369,13 @@ class Home:
                 job.add_done_callback(lambda j, n=name: print(f"home: {n}, late: {j.exception() or j.result()}"))
                 continue
             try:
-                good.append(job.result())
+                good[name] = job.result()
             except NotDone as e:
                 bad.append(f"{name}: {e}")
             except Exception as e:      # a surprise in one part: the others still count
                 print(f"(home: {name}: {type(e).__name__}: {e})")
                 bad.append(f"{name}: something broke")
-        print(f"home: {'; '.join(good) or 'nothing done'}" + (f" | NOT done: {'; '.join(bad)}" if bad else "")
+        print(f"home: {'; '.join(good.values()) or 'nothing done'}" + (f" | NOT done: {'; '.join(bad)}" if bad else "")
               + (f" | still going: {', '.join(going)}" if going else ""))
         return Result(good, bad, going)
 
@@ -381,7 +387,7 @@ class Home:
             jobs["heating"] = lambda: self.climate(mode, newest["climate"])
         if "music" in parts and self.sonos.wanted():
             jobs["music"] = self.music
-        return self._run(jobs) if jobs else Result([], ["music: no Sonos is set up"], [])
+        return self._run(jobs, self._missing(parts, jobs))
 
     def off(self, parts=PARTS) -> Result:
         jobs, newest = {}, {p: self._ticket(p) for p in parts}
@@ -391,34 +397,44 @@ class Home:
             jobs["heating"] = lambda: self.climate("off", newest["climate"])
         if "music" in parts and self.sonos.wanted():
             jobs["music"] = self._pause
-        return self._run(jobs) if jobs else Result([], ["that isn't set up"], [])
+        return self._run(jobs, self._missing(parts, jobs))
 
-    def ability(self, args: dict) -> str:
-        """What the model calls (on a worker thread)."""
+    @staticmethod
+    def _missing(parts, jobs: dict) -> list[str]:
+        """Parts they asked for by name that aren't set up. ("Everything" is everything there is.)"""
+        if set(parts) == set(PARTS):
+            return []
+        return [f"{n}: that isn't set up" for p, n in zip(PARTS, ("lights", "heating", "music"))
+                if p in parts and n not in jobs]
+
+    def ability(self, args: dict) -> tuple[str, str]:
+        """What the model calls (on a worker thread). Returns what happened, for the model, and what he says about it,
+        word for word ("": the model finds the words)."""
         with self.lock:
             if not self.may:
                 return ("Nothing done: you only do this for the crew who live here, and you can't tell that this is one "
                         "of them. Say that, short, and that they can come closer, look at you, and ask again starting "
-                        "with your name.")
+                        "with your name."), ""
             if self._used:
-                return "You did that already for this question. Just say your line."
+                return "You did that already for this question. Just say your line.", ""
             self._used = True
         action, only = str(args.get("action") or ""), args.get("only")
         if action not in ("cozy", "off"):
-            return "Nothing done: action must be cozy or off."
+            return "Nothing done: action must be cozy or off.", ""
         if isinstance(only, str):
             only = [only]
         only = [str(o) for o in only or []]
         mode = next((o for o in only if o in ("heat", "cool")), "")
         parts = {"climate" if o in ("heat", "cool") else o for o in only} & set(PARTS) or set(PARTS)
-        good, bad, going = self.off(parts) if action == "off" else self.cozy(parts, mode)
-        out = f"Done: {'; '.join(good)}. " if good else "" if going else "Nothing worked. "
+        result = self.off(parts) if action == "off" else self.cozy(parts, mode)
+        good, bad, going = result
+        out = f"Done: {'; '.join(good.values())}. " if good else "" if going else "Nothing worked. "
         if bad:
             out += f"NOT done, and you must say so: {'; '.join(bad)}. "
         if going:
             out += f"STILL GOING, so you don't know yet, and you must say so: {', '.join(going)}. "
-        return out + ("Tell them in one short line. Heating commands go one way, so say it's sent or coming, never that "
-                      "it's running.")
+        line = short_line(result, action == "off")
+        return out + (f"Tell them just this: \"{line}\" Heating commands go one way: sent, never sure to be running."), line
 
 
 # ── What you say, without the model ─────────────────────────────────────────
@@ -440,28 +456,51 @@ def calls_him(norm: str) -> bool:
     return named and len(words) <= 25 and bool(_HOME.search(norm) or _NIGHT.fullmatch(norm))
 
 
+def about_home(text: str) -> bool:
+    """Likely one for the home ability: then words before it are held back, so his one line is all he says."""
+    return bool(re.search(r"\b(?:home|co[zs]e?y|warm|warmer|cold|cool|heat|heating|lights?|off|bed|comfortable)\b", text, re.I))
+
+
 def good_night(norm: str) -> bool:
     """The whole sentence is a good night: to somebody else by name, or about one, doesn't count."""
     return bool(_NIGHT.fullmatch(norm))
 
 
 LINES = {
-    "off": "All off. Lights, heat, music. Good night, crew.",
-    "some": "Problem: {what} not turn off. Rest is off. Good night.",
     "none": "Problem. Nothing turn off. Do it by hand, then sleep.",
-    "going": "I still wait for {what}. Check before sleep. {rest}Good night.",
     "who": "I sleep. But I turn house off only for my crew.",
 }
 
 
+def _done(part: str, what: str, off: bool) -> str:
+    """One part that worked, in a few words, and never more than is known: a command sent is only "sent"."""
+    if part == "heating":
+        return ("Heat off, sent." if "off command" in what else "Cool air, sent." if "cooling command" in what else
+                "Heat, sent." if "heat command" in what else "Mild outside, heat I leave.")
+    if part == "music":
+        return ("Your music stays." if "left alone" in what else "Music off." if "paused" in what else
+                "" if "no music" in what else "Music plays.")
+    if "request" in what:       # (a shortcut took it; no light to ask)
+        return "Lights off, sent." if off else "Lights, sent."
+    return "Lights off." if off else "Lights cozy."
+
+
+def short_line(result: Result, off: bool = False) -> str:
+    """What he says: each part that was really done, then what wasn't. Parts not set up aren't in it at all."""
+    good, bad, going = result
+    says = [_done(part, what, off) for part, what in good.items()]
+    if bad:
+        says.append(f"Problem: {' and '.join(b.split(':')[0] for b in bad)} not {'turn off' if off else 'work'}.")
+    if going:
+        says.append(f"Still wait for {' and '.join(going)}.")
+    return " ".join(s for s in says if s) or "No music on."
+
+
 def night_line(result: Result) -> str:
     good, bad, going = result
-    failed = " and ".join(b.split(":")[0] for b in bad)
-    if going:
-        return LINES["going"].format(what=" and ".join(going), rest=f"Problem with {failed}. " if bad else "")
-    if not bad:
-        return LINES["off"]
-    return LINES["some"].format(what=failed) if good else LINES["none"]
+    if bad and not good and not going:
+        return LINES["none"]
+    return f"{short_line(result, off=True)} Good night, crew."
 
 
 controller = Home()

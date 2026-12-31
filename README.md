@@ -514,7 +514,9 @@ lights, turns on the heating or cooling if it's cold or hot outside, and
 starts a jazz favorite on the Sonos at a medium volume. Music that's already
 playing is left alone. "Just the lights" or "just the heat" works too. "Good
 night, Rocky" turns the lights, heating and music off, and he goes to sleep.
-If a part fails, the others still happen and he says which one didn't.
+You can pause after "hey Rocky". If a part fails, the others still happen. His
+answer is one short line that names only what was really done or sent, and what
+didn't work.
 
 It uses SwitchBot's and Govee's cloud services. In the SwitchBot app, make
 manual scenes called **Rocky Heat Boost** (used below freezing), **Rocky
