@@ -145,8 +145,8 @@ class MusicTests(unittest.TestCase):
             self.c.music({"action": "next"})
 
     def test_pick(self):
-        names = ["Jazz Vibes", "Jazz Vibes in NYC", "Dinner"]
-        for asked, want in (("jazz vibes", "Jazz Vibes"), ("jazz vibes in nyc", "Jazz Vibes in NYC"), ("some jazz", "Jazz Vibes"),
+        names = ["Jazz Vibes", "Jazz Vibes in Rome", "Dinner"]
+        for asked, want in (("jazz vibes", "Jazz Vibes"), ("jazz vibes in rome", "Jazz Vibes in Rome"), ("some jazz", "Jazz Vibes"),
                             ("the diner playlist", "Dinner"), ("diner", "Dinner"), ("some music", None), ("", None)):
             self.assertEqual(music.pick(asked, names), want, asked)
 

@@ -3537,14 +3537,37 @@ def _view_log(start: float, end: float) -> str:
                f"{offs[-1]:.2f} (most)" if faces else "") + f"; {end - start:.1f} s of talk")
 
 
-def _meant(norm: str, started_at: float, ended_at: float) -> str:
+SHOW_VOICE = 0.33            # over a show: as alike as this to someone from the home. TV talk is hardly ever over 0.28
+_doubts = 0                  # sentences in a row that counted over a show with neither his name nor a voice he knows
+
+
+def _meant_over_show(norm: str, started_at: float, ended_at: float, level: float) -> str:
+    """The same while the Apple TV is on. A show talks all the time, and "replies" to him: it takes more than usual, and
+    without his name or a voice he knows, only two sentences in a row, so a show can't keep a talk with him going."""
+    if _SAYS_NAME.search(norm):
+        return "his name, over the TV"
+    looks, faces, turned = _in_view(started_at - 0.5, ended_at + 0.5)
+    recent, room = started_at < _reply_until, _background(started_at)
+    heard_as = voices.recognizer.turn(started_at, wait=0)      # (known by now: it takes less time than the words)
+    if heard_as is not None and (g := heard_as.guess).name and g.clear and g.score >= SHOW_VOICE \
+            and g.name.lower() in {n for n, p in people.roster().items() if p["home"]} \
+            and (recent or (turned >= 2 and turned >= 0.25 * looks)):       # (else they may be talking to each other)
+        return "a voice from the home, over the TV"
+    if turned >= 3 and turned >= 0.6 * looks and level >= 1.2 * room and _doubts < 2:
+        return "facing him, over the TV"
+    if recent and faces and level >= max(0.6 * _caller_level, 2 * room) and _doubts < 1:
+        return "a reply, over the TV"
+    return ""
+
+
+def _meant(norm: str, started_at: float, ended_at: float, level: float = 0.0) -> str:
     """Why a sentence without "hey Rocky" is for him, or "" if nothing says so: then it's people talking to each other,
     maybe in the next room. Their voices don't tell (it's the same people), nor does loudness (someone asking from
     across the room is no louder than the kitchen)."""
     if config.FOLLOW_UPS == "any" or ears is None or ears.source != "robot":
         return "anything counts"
-    if _over_show:                    # a show never stops, faces in it look at him, and it "replies" to him too
-        return "his name, over the TV" if _SAYS_NAME.search(norm) else ""
+    if _over_show:
+        return _meant_over_show(norm, started_at, ended_at, level)
     if started_at < _call_until or started_at - _stopped_him_at < CALLED_S:     # (or just stopped him)
         return "just called"
     if _NAMED.fullmatch(norm) or any(p in norm for p in config.SLEEP_PHRASES):
@@ -3645,7 +3668,7 @@ async def voice_loop() -> None:
 
 
 async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
-    global awake_until, _called_at, _music_down_until, _guessing, _in_talk, _checking_until, _checks
+    global awake_until, _called_at, _music_down_until, _guessing, _in_talk, _checking_until, _checks, _doubts
     _guessing = _in_talk = False
     text, started_at, ended_at, heard_at, level = item
     opener.sound(ended_at)   # people are talking, to him or not
@@ -3666,7 +3689,9 @@ async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
             and isinstance(ears, Ears) and ears.talk(started_at)[0] <= CALL_S and not await look_at_tv(0.5)):
         woke, question = True, ""
         print("  (written down as something else, but it sounds like \"hey Rocky\")")
-    if _dropped_as_faraway(item, woke or (started_at < awake_until and _NAMED.fullmatch(normalize(text)) is not None)):
+    # (over a show, how loud it has to be is up to _meant_over_show)
+    if _dropped_as_faraway(item, woke or _over_show
+                           or (started_at < awake_until and _NAMED.fullmatch(normalize(text)) is not None)):
         if started_at < awake_until:
             watcher.heard()   # ("the water is boiling!" - "coming!" from the kitchen still stops his reminders)
         return
@@ -3708,9 +3733,9 @@ async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
         if not woke:     # "um..." after his name: the question is still to come
             print("(nothing asked yet: still listening for your question)")
             return
-    answer = opener.answers(started_at)    # to what he started himself: as good as his name
+    answer, why = opener.answers(started_at), ""    # to what he started himself: as good as his name
     if not (called or answer or game.playing):
-        why = _meant(normalize(text), started_at, ended_at)
+        why = _meant(normalize(text), started_at, ended_at, level)
         if not why:
             if not show:
                 watcher.heard()   # ("the water is boiling!" - "coming!" stops his reminders, whoever it was for)
@@ -3719,7 +3744,8 @@ async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
             await _maybe_a_call(text, started_at, level)
             return
         print(f"  (without his name: {why}; {_view_log(started_at, ended_at)})")
-        _guessing = why == "a reply"
+        _guessing = why.startswith("a reply")
+        _doubts = _doubts + 1 if why.startswith(("a reply", "facing")) else 0
         _in_talk = why not in ("anything counts", "he can't see")
     searching = stop_search()
     await _question_first()
@@ -3733,6 +3759,7 @@ async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
     if called:
         _checking_until, _checks = 0.0, 0
     if woke:
+        _doubts = 0
         background = _background(started_at)
         _called(level, background)
         if _crowd_floor:
@@ -3845,7 +3872,9 @@ async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
         return           # they only wanted him quiet: he is
     _called_at = 0.0     # that was the question: the next thing said without his name is a follow-up
     try:
-        await _answer(question, ended_at, heard_at, started_at, called or answer or game.playing)
+        # (over a show he stays with them too: _doubts ends that if it was the show)
+        stay = why.endswith("over the TV") and not _guessing
+        await _answer(question, ended_at, heard_at, started_at, called or answer or game.playing or stay)
     finally:             # the music: back at once if it was about the music, else after time for a follow-up
         about_music = time.monotonic() - music.controller.used_at < time.time() - heard_at
         _music_down_until = time.time() + (1.0 if about_music else MUSIC_DOWN_S)
@@ -3868,7 +3897,7 @@ async def _answer(question: str, ended_at: float, heard_at: float, started_at: f
         if not again and addressed(text)[0] == "begins":
             again, more = True, addressed(text)[1]
         again = again or started_at == _named_turn
-        if not again and not game.playing and not _meant(normalize(text), started_at, ended_at):
+        if not again and not game.playing and not _meant(normalize(text), started_at, ended_at, level):
             # Others talking while he was thinking: he answers what he was asked, and they can't cut that off again.
             print("(heard talk that doesn't seem to be for him: dropped, its words not kept)")
             finished = await converse(question, keep_up=named, spoken_at=asked_at, interruptible=False)
