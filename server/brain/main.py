@@ -1456,9 +1456,11 @@ def _end_over_him() -> None:
 
 async def mic_watch() -> None:
     """A chosen computer input that wasn't plugged in: look for it again every 10 s (between turns: reopening
-    drops a moment of sound), and switch to it once it's there."""
+    drops a moment of sound), and switch to it once it's there. And if the listening thread ended, start it again."""
     while True:
         await asyncio.sleep(10)
+        if ears is not None and ears.revive():
+            print("(the listening thread had ended, so he was deaf: started it again. The reason is above this in the log)")
         if ears is None or not ears.device_missing or ears.hearing or ears.transcribing:
             continue
         await asyncio.get_running_loop().run_in_executor(None, ears.set_device, ears.device)
@@ -2866,6 +2868,8 @@ def console_state() -> dict:
         "listening": ears is not None,
         "mic": ears.source if ears is not None else None,
         "mic_device": ears.device_name if ears is not None and ears.has_mac_mic else None,
+        "deaf": isinstance(ears, Ears) and not ears.alive,     # the listening thread ended (mic_watch starts it again)
+        "mic_errors": ears.errors if isinstance(ears, Ears) else 0,
         "mic_missing": ears.device_missing if ears is not None else None,
         "level": ears.level if ears is not None else 0.0,
         "speech_prob": ears.speech_prob if ears is not None else 0.0,

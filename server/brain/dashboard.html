@@ -1844,8 +1844,10 @@ const FaceKit = (() => {
     $("temp").textContent = s.temperature_c != null ? s.temperature_c.toFixed(1) + " °C" : "—";
     $("temp").className = "v" + (s.temperature_c > 75 ? " warn" : "");
     $("state").textContent = s.speaking ? "speaking" : s.thinking ? "thinking" : s.awake ? "awake" : "asleep";
-    $("mic").textContent = !s.listening ? "off" : s.mic === "robot" ? "robot mic"
+    $("mic").textContent = !s.listening ? "off" : s.deaf ? "stopped, restarting" : s.mic === "robot" ? "robot mic"
       : (s.mic_device || "computer mic") + (s.mic_missing ? ` (${s.mic_missing} unplugged)` : "");
+    $("mic").className = "v" + (s.deaf ? " warn" : "");
+    $("mic").title = s.mic_errors ? `${s.mic_errors} listening errors since the start: see the log` : "";
     $("awakenote").textContent = s.awake ? "dozes off in " + Math.max(0, Math.round(s.awake_for)) + " s" : "asleep · say hey " + NAME;
     $("viewport").classList.toggle("dark", !fresh); $("viewport").classList.toggle("speaking", !!s.speaking);
     $("framenote").textContent = fresh ? "" : "no fresh frame";

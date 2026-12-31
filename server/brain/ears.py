@@ -22,6 +22,7 @@ import re
 import sys
 import threading
 import time
+import traceback
 from collections import deque
 from collections.abc import Callable
 from difflib import SequenceMatcher
@@ -143,6 +144,17 @@ class Segmenter:
         self._bump_room = 0.0
         self._eager_until = 0.0                     # he was just called: the question may come softly
         self._since_name: list[tuple[float, float, float]] = []   # (time, speech score, level) of each chunk since
+
+    def drop_turn(self) -> None:
+        """Forget what was going on, and listen for the next turn."""
+        self.speaking = self.announced = self.ran_on = False
+        self.gate, self.quiet_run = 0.0, 0
+        self.current, self.levels, self.missed, self._bump = [], [], [], []
+        self._pending = np.zeros(0, dtype=np.float32)
+        self.pre_roll.clear()
+        self.newest.clear()
+        if hasattr(self.vad, "reset"):
+            self.vad.reset()
 
     def expect_question(self) -> None:
         """Someone said his name and nothing else yet."""
@@ -601,6 +613,10 @@ class Ears:
         self._shown = (0.0, 0.0)        # the turn last handed to `voices` unfinished, and how much speech it had
         self._stream = None
         self._worker: threading.Thread | None = None
+        self._stopping = False
+        self.errors = 0                 # rounds of listening that failed (the log has the first of each 10 s)
+        self.restarts = 0               # times the listening thread had ended and was started again (revive)
+        self._error_at = 0.0            # when one was last logged
         self._highpass = HighPass()
         self._segmenter = Segmenter(SileroVAD(), SmartTurn(), on_speech_start, floor=floor)
         self.transcriber = Transcriber()
@@ -658,10 +674,31 @@ class Ears:
         failure is recorded in mac_error and start() still succeeds. If the
         input asked for isn't there, the system default opens instead and
         device_missing says which one was wanted."""
-        self._worker = threading.Thread(target=self._run, daemon=True)
-        self._worker.start()
+        self._start_worker()
         self._open_wanted()
         return self.device_name
+
+    def _start_worker(self) -> None:
+        self._worker = threading.Thread(target=self._run, daemon=True)
+        self._worker.start()
+
+    @property
+    def alive(self) -> bool:
+        """The listening thread is running. Without it he's deaf, however good the microphone."""
+        return self._worker is not None and self._worker.is_alive()
+
+    def revive(self) -> bool:
+        """Start the listening thread again if it ended by itself. True if it had."""
+        if self._worker is None or self._stopping or self.alive:
+            return False
+        with contextlib.suppress(queue.Empty):      # (what was said meanwhile is old by now)
+            while True:
+                self._blocks.get_nowait()
+        self._segmenter.drop_turn()
+        self.transcribing = False
+        self.restarts += 1
+        self._start_worker()
+        return True
 
     def set_device(self, device: str | None) -> str:
         """Switch to another input on this computer (None = the system default), live."""
@@ -723,6 +760,7 @@ class Ears:
         return self._stream is not None
 
     def stop(self) -> None:
+        self._stopping = True
         self._close()
         self._blocks.put(None)
 
@@ -747,7 +785,8 @@ class Ears:
         seg, now = self._segmenter, time.monotonic()
         if (self.on_name is None or not config.NAME_IN_NOISE or not seg.speaking or seg.gate or now < self._look_at
                 or seg.started_at == self._named_in
-                or (len(seg.current) * CHUNK_SECONDS < NAME_AFTER_S and not seg.ran_on)):
+                or (len(seg.current) * CHUNK_SECONDS < NAME_AFTER_S and not seg.ran_on)
+                or not seg.newest):     # (a turn still open from before he spoke, and no whole step of sound since)
             return
         audio = np.concatenate(seg.newest)
         audio = audio * min(0.9 / max(float(np.abs(audio).max()), 1e-4), 20.0)
@@ -806,43 +845,56 @@ class Ears:
                 self.voices.hear(np.concatenate(s.current), s.started_at, seconds, False)
 
     def _run(self) -> None:
-        segmenter = self._segmenter
+        """The listening thread. An error costs him the sentence it came in, never his hearing: each round takes the next
+        piece of sound, so errors can't come faster than sound does."""
         while True:
             block = self._blocks.get()
             if block is None:
                 return
-            utterance = segmenter.push(block)
-            self._show_voice(utterance)
-            while segmenter.missed:
-                sound = segmenter.missed.pop(0)
-                if self.on_missed is not None:
-                    self.on_missed(sound)
-            if utterance is None:
-                self._called_already()
-                self._listen_for_name()
-                continue
-            self._rooms.append((segmenter.started_at, segmenter.background))
-            self._talk.append((segmenter.started_at, len(segmenter.levels) * CHUNK_SECONDS, segmenter.score))
-            if self.on_turn_end is not None:
-                self.on_turn_end()
-            # Bring quiet speech up to a healthy level for the model.
-            peak = float(np.abs(utterance).max())
-            if peak > 0.001:
-                utterance = utterance * min(0.9 / peak, 20.0)
-            if config.DEBUG_SAVE_UTTERANCE:
-                _save_wav(utterance, config.DEBUG_SAVE_UTTERANCE)
-            t0 = time.time()
-            self.transcribing = True
             try:
-                text = self.transcriber.transcribe(utterance)
-            finally:
-                self.transcribing = False
-            heard_in = " in Hindi/Punjabi" if self.transcriber.language != "en" else ""
-            print(f"  (turn: {segmenter.last_decision}; transcribed{heard_in} in {time.time() - t0:.2f}s; "
-                  f"level {segmenter.level:.4f})")
-            if strip_wake_word(text)[0]:
-                segmenter.newest.clear()     # heard already: not again by _listen_for_name
-            if text:
-                self.on_utterance(text, segmenter.started_at, segmenter.ended_at, segmenter.level)
-            else:
-                print("  (no words in that)")
+                self._hear(block)
+            except Exception as e:
+                self.errors += 1
+                if time.time() - self._error_at > 10 or self._error_at > time.time():
+                    self._error_at = time.time()
+                    print(f"(listening: an error, dropping that sentence and listening on; {self.errors} so far: {e!r})")
+                    traceback.print_exc()
+                self._segmenter.drop_turn()
+
+    def _hear(self, block: np.ndarray) -> None:
+        segmenter = self._segmenter
+        utterance = segmenter.push(block)
+        self._show_voice(utterance)
+        while segmenter.missed:
+            sound = segmenter.missed.pop(0)
+            if self.on_missed is not None:
+                self.on_missed(sound)
+        if utterance is None:
+            self._called_already()
+            self._listen_for_name()
+            return
+        self._rooms.append((segmenter.started_at, segmenter.background))
+        self._talk.append((segmenter.started_at, len(segmenter.levels) * CHUNK_SECONDS, segmenter.score))
+        if self.on_turn_end is not None:
+            self.on_turn_end()
+        # Bring quiet speech up to a healthy level for the model.
+        peak = float(np.abs(utterance).max())
+        if peak > 0.001:
+            utterance = utterance * min(0.9 / peak, 20.0)
+        if config.DEBUG_SAVE_UTTERANCE:
+            _save_wav(utterance, config.DEBUG_SAVE_UTTERANCE)
+        t0 = time.time()
+        self.transcribing = True
+        try:
+            text = self.transcriber.transcribe(utterance)
+        finally:
+            self.transcribing = False
+        heard_in = " in Hindi/Punjabi" if self.transcriber.language != "en" else ""
+        print(f"  (turn: {segmenter.last_decision}; transcribed{heard_in} in {time.time() - t0:.2f}s; "
+              f"level {segmenter.level:.4f})")
+        if strip_wake_word(text)[0]:
+            segmenter.newest.clear()     # heard already: not again by _listen_for_name
+        if text:
+            self.on_utterance(text, segmenter.started_at, segmenter.ended_at, segmenter.level)
+        else:
+            print("  (no words in that)")
