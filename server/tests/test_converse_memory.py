@@ -20,7 +20,7 @@ ANN, ZED = np.eye(voices.SIZE, dtype=np.float32)[:2]
 
 
 class FakeReply:
-    text, pcm = "Answer: yes.", []
+    text, pcm, passed = "Answer: yes.", [], False
 
     def __init__(self, loop, tl):
         pass
@@ -87,6 +87,13 @@ class ConverseTests(unittest.TestCase):
             memory.context.speaker = None
         FakeReply.meanwhile = staticmethod(meanwhile)
         self.assertEqual(self.ask(ANN)[0], "Ann")
+
+    def test_talk_that_was_not_for_him_is_not_remembered_and_does_not_keep_him_up(self):
+        with mock.patch.object(FakeReply, "passed", True), mock.patch.object(FakeReply, "text", ""), \
+                mock.patch.object(main, "_unsure", True), mock.patch.object(main, "_doubts", 1):
+            before = len(self.notebook.turns)
+            self.assertTrue(asyncio.run(main.converse("the other one of", spoken_at=time.time() - 3)))
+            self.assertEqual((len(self.notebook.turns), main.awake_until, main._doubts), (before, 0.0, 0))
 
     def test_the_conversation_can_be_summarized(self):
         self.ask(ANN)

@@ -1397,7 +1397,7 @@ class LookAtMeTests(unittest.TestCase):
 
     def test_a_promise_without_the_ability_starts_the_search(self):
         class Reply:
-            stopped, text, pcm = False, "Yes! Searching for Sam!", []
+            stopped, passed, text, pcm = False, False, "Yes! Searching for Sam!", []
 
             def __init__(self, *a):
                 pass

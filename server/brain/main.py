@@ -58,7 +58,7 @@ from .body import Body
 from .dance import Dancer, length as dance_length
 from .turn import SileroVAD
 from .thinking import Interrupted, RobotBrain, from_us
-from .ears import Ears, addressed, almost_his_name, crowd_gate, like_his_name, normalize, strip_wake_word
+from .ears import Ears, addressed, almost_his_name, asks_sleep, crowd_gate, like_his_name, normalize, strip_wake_word
 from .eyes import Eyes, rotate_jpeg
 from . import places
 from .finder import Finder
@@ -1702,14 +1702,16 @@ class SpokenReply:
         self.asked_at: float | None = None      # when the turn that asked began
         self.speaking = False      # it's his turn to be heard: from here on he finishes it
         self.stopped = False       # someone talked over him and he stopped
+        self.passed = False        # it wasn't for him, he found: he says nothing
 
     @property
     def text(self) -> str:
         return " ".join(self.spoken)
 
     def think_and_speak(self, question: str, jpeg: bytes | None, camera_wanted: bool = False, notes: str = "",
-                        passive: bool = False) -> None:
-        threading.Thread(target=self._think, args=(question, jpeg, camera_wanted, notes, passive), daemon=True).start()
+                        passive: bool = False, may_pass: bool = False) -> None:
+        threading.Thread(target=self._think, args=(question, jpeg, camera_wanted, notes, passive, may_pass),
+                         daemon=True).start()
         threading.Thread(target=self._voice, daemon=True).start()
 
     def speak_fixed(self, text: str) -> None:
@@ -1726,9 +1728,10 @@ class SpokenReply:
         self.tl.mark("face")
         asyncio.run_coroutine_threadsafe(send_to_robot({"type": "emotion", "name": name}), self.loop)
 
-    def _think(self, question: str, jpeg: bytes | None, camera_wanted: bool, notes: str, passive: bool) -> None:
+    def _think(self, question: str, jpeg: bytes | None, camera_wanted: bool, notes: str, passive: bool,
+               may_pass: bool = False) -> None:
         gen = brain.reply(question, jpeg, on_emotion=self._on_emotion, cancelled=self.cancel,
-                          camera_wanted=camera_wanted, notes=notes, passive=passive)
+                          camera_wanted=camera_wanted, notes=notes, passive=passive, may_pass=may_pass)
         try:
             for sentence in gen:
                 if self.cancel.is_set():
@@ -1738,6 +1741,7 @@ class SpokenReply:
                 self.spoken.append(mouth.without_cues(sentence))   # the page shows his words, not voice directions
                 print(f"{config.ROBOT_NAME} [{brain.emotion}]: {sentence}")
                 self.sentences.put(sentence)
+            self.passed = brain.passed
         except Interrupted:
             pass
         except Exception as e:  # never let a brain hiccup kill the server
@@ -2695,7 +2699,7 @@ async def converse(question: str, ended_at: float | None = None, heard_at: float
     keep_up: he listens for AWAKE_SECONDS after it (unless he was put to sleep meanwhile).
     spoken_at: when the turn that asked began, so he can tell whose voice it was.
     hello: to someone who just came into view; anything you say goes first (_question_first)."""
-    global awake_until, _hello_reply, _search_next, _search_who, _search_other, _search_refused
+    global awake_until, _hello_reply, _search_next, _search_who, _search_other, _search_refused, _doubts
     _search_next, _search_who, _search_other, _search_refused = None, None, False, False
     sleeps = times_put_to_sleep
     computer.controller.new_turn(question)
@@ -2746,7 +2750,7 @@ async def converse(question: str, ended_at: float | None = None, heard_at: float
     reply.by_distance, reply.asked_at = True, spoken_at
     if hello:
         _hello_reply = reply
-    reply.think_and_speak(question, jpeg, camera_wanted, notes, passive)
+    reply.think_and_speak(question, jpeg, camera_wanted, notes, passive, _unsure and spoken_at is not None)
     if body is not None:
         body.ponder()   # after the picture: a glance up while he thinks
     global thinking
@@ -2765,6 +2769,11 @@ async def converse(question: str, ended_at: float | None = None, heard_at: float
               "  (you kept talking — Rocky will hear the rest and answer once)")
         await send_to_robot({"type": "emotion", "name": "neutral"})
         return False
+    if reply.passed:
+        print("  (it makes no sense as something said to him: he says nothing)")
+        _doubts = max(0, _doubts - 1)       # (he said nothing the show could go on from)
+        await send_to_robot({"type": "emotion", "name": "neutral"})
+        return True
     if reply.text:
         eyes.last_said = reply.text
         if spoken_at is not None:
@@ -3542,6 +3551,7 @@ def _view_log(start: float, end: float) -> str:
 
 
 SHOW_VOICE = 0.33            # over a show: as alike as this to someone from the home. TV talk is hardly ever over 0.28
+_unsure = False              # what he's answering may be the show, or people talking to each other: thinking.PASS_NOTE
 _doubts = 0                  # sentences in a row that counted over a show with neither his name nor a voice he knows
 
 
@@ -3553,10 +3563,11 @@ def _meant_over_show(norm: str, started_at: float, ended_at: float, level: float
     looks, faces, turned = _in_view(started_at - 0.5, ended_at + 0.5)
     recent, room = started_at < _reply_until, _background(started_at)
     heard_as = voices.recognizer.turn(started_at, wait=0)      # (known by now: it takes less time than the words)
-    if heard_as is not None and (g := heard_as.guess).name and g.clear and g.score >= SHOW_VOICE \
+    if heard_as is not None and (g := heard_as.guess).name and g.clear \
+            and g.score >= (SHOW_VOICE if faces else voices.SURE) \
             and g.name.lower() in {n for n, p in people.roster().items() if p["home"]} \
             and (recent or (turned >= 2 and turned >= 0.25 * looks)):       # (else they may be talking to each other)
-        return "a voice from the home, over the TV"
+        return f"{'' if g.score >= voices.SURE else 'maybe '}a voice from the home, over the TV"
     if turned >= 3 and turned >= 0.6 * looks and level >= 1.2 * room and _doubts < 2:
         return "facing him, over the TV"
     if recent and faces and level >= max(0.6 * _caller_level, 2 * room) and _doubts < 1:
@@ -3574,7 +3585,7 @@ def _meant(norm: str, started_at: float, ended_at: float, level: float = 0.0) ->
         return _meant_over_show(norm, started_at, ended_at, level)
     if started_at < _call_until or started_at - _stopped_him_at < CALLED_S:     # (or just stopped him)
         return "just called"
-    if _NAMED.fullmatch(norm) or any(p in norm for p in config.SLEEP_PHRASES):
+    if _NAMED.fullmatch(norm) or asks_sleep(norm, False):
         return "his name, or go to sleep"
     looks, _, turned = _in_view(started_at - 0.5, ended_at + 0.5)
     if not looks:
@@ -3672,8 +3683,8 @@ async def voice_loop() -> None:
 
 
 async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
-    global awake_until, _called_at, _music_down_until, _guessing, _in_talk, _checking_until, _checks, _doubts
-    _guessing = _in_talk = False
+    global awake_until, _called_at, _music_down_until, _guessing, _in_talk, _checking_until, _checks, _doubts, _unsure
+    _guessing = _in_talk = _unsure = False
     text, started_at, ended_at, heard_at, level = item
     opener.sound(ended_at)   # people are talking, to him or not
     woke, question = strip_wake_word(text)
@@ -3751,6 +3762,7 @@ async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
         print(f"  (without his name: {why}; {_view_log(started_at, ended_at)})")
         _guessing = why.startswith("a reply")
         _doubts = _doubts + 1 if why.startswith(("a reply", "facing")) else 0
+        _unsure = why.endswith("over the TV") and why.startswith(("a reply", "facing", "maybe"))
         _in_talk = why not in ("anything counts", "he can't see")
     searching = stop_search()
     await _question_first()
@@ -3836,7 +3848,7 @@ async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
         await send_to_robot({"type": "emotion", "name": "neutral"})
         await say(lines["track_off"])
         return
-    if any(p in norm for p in config.SLEEP_PHRASES):
+    if asks_sleep(question or text, called or _SAYS_NAME.search(norm) is not None):
         # "Rocky, sleep": goodnight line, sleepy face, and only "hey Rocky"
         # wakes him. No brain call.
         awake_until = 0.0
@@ -3886,7 +3898,7 @@ async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
 
 
 async def _answer(question: str, ended_at: float, heard_at: float, started_at: float, named: bool) -> None:
-    global awake_until
+    global awake_until, _unsure
     asked_at = started_at
     finished = await converse(question, ended_at, heard_at, keep_up=named, spoken_at=started_at)
     while not finished:
@@ -3908,11 +3920,11 @@ async def _answer(question: str, ended_at: float, heard_at: float, started_at: f
             finished = await converse(question, keep_up=named, spoken_at=asked_at, interruptible=False)
             continue
         asked_at = started_at
-        if any(p in normalize(text) for p in config.SLEEP_PHRASES):
+        if asks_sleep(text, again):
             await _handle_heard(item)   # "no, go to sleep": that, not one long question with it at the end
             return
         if again:
-            named = True
+            named, _unsure = True, False
             _called(level, _background(started_at))
         print(f"{config.HUMAN_NAME}: {text}")
         question = f"{question} {more}".strip()

@@ -504,6 +504,30 @@ def _name_patterns() -> tuple[re.Pattern, re.Pattern, re.Pattern, re.Pattern]:
 _BEGINS, _INSIDE, _ENDS, _BEGINS_HI = _name_patterns()
 
 
+# "Go to sleep" is for him when it's what he's asked, not when it's mentioned ("... and then I'm going to go to sleep").
+_SLEEP = (rf"(?:{'|'.join(map(re.escape, sorted(config.SLEEP_PHRASES, key=len, reverse=True)))}|go back to sleep)")
+_LIGHTS_OFF = (r"(?:(?:turn|switch|shut) (?:it|everything|all|the lights?)(?: all)? off|"
+               r"(?:turn|switch|shut) off (?:everything|it all|the lights?))")
+_SLEEP_HIM = rf"(?:{re.escape(normalize(config.ROBOT_NAME))}|buddy|my friend)"
+_SLEEP_LEAD = (rf"(?:(?:{_SLEEP_HIM}|hey|hi|ok|okay|alright|all right|well|so|no|yes|yeah|oh|and|now|then|just|please|thanks|thank you|"
+               rf"that ?'?s (?:all|it|enough)|we ?'?re done|never ?mind|enough|{_LIGHTS_OFF}|(?:can|could|will|would) you|i said) )*")
+_SLEEP_TAIL = (rf"(?: (?:{_SLEEP_HIM}|{_LIGHTS_OFF}|now|please|then|again|for now|for tonight|tonight|everyone|thanks|thank you|okay|ok|"
+               r"sleep well|see you tomorrow|time for bed|(?:i ?'?m|we ?'?re) going to (?:bed|sleep)))*")
+_ASKS_SLEEP = re.compile(rf"{_SLEEP_LEAD}{_SLEEP}{_SLEEP_TAIL}")
+_ASKS_SLEEP_NAMED = re.compile(rf"{_SLEEP_LEAD}(?:(?:you (?:can|should|may)|(?:it ?'?s )?time to|say) )?(?:{_SLEEP}|sleep){_SLEEP_TAIL}")
+_CLAUSE = re.compile(r"[.!?;:,]+(?:\s+|$)")
+
+
+def asks_sleep(text: str, named: bool) -> bool:
+    """He's told to go to sleep. `named`: they were talking to him by name, so it may come after something else too."""
+    norm = normalize(text)
+    if not any(p in norm for p in config.SLEEP_PHRASES) and not (named and re.search(r"\bsleep\b", norm)):
+        return False
+    if (_ASKS_SLEEP_NAMED if named else _ASKS_SLEEP).fullmatch(norm):
+        return True
+    return named and any(_ASKS_SLEEP_NAMED.fullmatch(normalize(c)) for c in _CLAUSE.split(text) if c.strip())
+
+
 def addressed(text: str) -> tuple[str, str]:
     """"Rocky, pause the TV" -> ("begins", "pause the TV"); "pause the TV, Rocky" -> ("ends", the whole of it); "Rocky." ->
     ("begins", ""). ("", text) when he's only talked about: "Rocky is asleep", "a rocky start", "the Rocky films"."""

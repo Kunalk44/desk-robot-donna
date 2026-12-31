@@ -294,7 +294,7 @@ OPENERS_OFF_PHRASES = ["stop starting conversations", "don't start conversations
                        "only talk when i talk to you", "only speak when i speak to you"]
 OPENERS_ON_PHRASES = ["start conversations again", "you can start conversations", "you may start conversations"]
 HUSH_PHRASES = ["be quiet", "stop talking", "quiet please", "leave me alone", "shut up", "not now"]   # for an hour
-SLEEP_PHRASES = [        # any of these puts him to sleep until the next "hey <name>"
+SLEEP_PHRASES = [        # asking for any of these puts him to sleep until the next "hey <name>" (ears.asks_sleep)
     f"{_NAME} sleep",
     f"{_NAME} go to sleep",
     "go to sleep",

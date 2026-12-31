@@ -96,6 +96,22 @@ class LongAnswerTests(unittest.TestCase):
             self.assertEqual(list(self.brain(0, short).reply("tell me a story")), [s.strip() for s in short])
             self.assertEqual(list(self.brain(0, full).reply("tell me a story")), [s.strip() for s in full[:most]] + [cut])
 
+    def test_he_may_find_that_it_was_not_for_him(self):
+        with mock.patch("builtins.print"):
+            for words in (["[pa", "ss]"], ["[neutral] ", "[pass]"], ["[pass] They talk to TV."]):
+                b, faces = self.brain(0, words), []
+                self.assertEqual(list(b.reply("the other one of", on_emotion=faces.append, may_pass=True)), [])
+                self.assertTrue(b.passed)
+                self.assertEqual(b.history, [])
+                self.assertIn("only [pass]", str(self.asked[0]["messages"]))
+            b = self.brain(0, ["[happy] ", "Good. ", "I wait."])
+            self.assertEqual(list(b.reply("yes", may_pass=True)), ["Good.", "I wait."])
+            self.assertFalse(b.passed)
+            self.assertNotIn("[pass]", str(b.history))
+            b = self.brain(0, ["[happy] Good."])
+            list(b.reply("yes"))
+            self.assertNotIn("[pass]", str(self.asked[0]["messages"]))
+
     def test_an_answer_that_fits_gets_no_extra_words(self):
         with mock.patch("builtins.print"):
             for last in ("Three.", "Three. "):
