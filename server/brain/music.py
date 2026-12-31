@@ -4,8 +4,9 @@ He plays your Sonos Favorites by name: whatever you saved in the Sonos app, like
 speaker straight over your WiFi (the SoCo library) and the speaker fetches the music with the account it's already
 signed in to, so there is no key here and nothing to log in to.
 
-Why not any song by name: that needs a Spotify developer key, and Spotify's developer policy (III.3) doesn't allow
-those for voice control or assistants. Sonos's own "Hey Sonos" is the way to ask for any song.
+Any other song, artist, album or playlist goes through anysong.py, once someone has signed in to Sonos there. A
+Spotify developer key isn't a way to do it: Spotify's developer policy (III.3) doesn't allow those for voice control or
+assistants.
 
 Off until SONOS_SPEAKER is set in server/.env: "auto" (the first speaker found) or a room's name from the Sonos app.
 Try it: python -m brain.music               (the speakers and favorites he can see; plays nothing)
@@ -22,10 +23,13 @@ import threading
 import time
 from pathlib import Path
 
+from . import anysong
+
 TIMEOUT_S = 4.0
 FIND_S = 3.0           # how long to listen for speakers
 KEEP_S = 10 * 60.0     # favorites are read again after this long
 MAX_NAMES = 60
+START_S = 5.0          # how long a song from anysong.py may take to be heard
 STEP = 6               # "louder" / "quieter", of 100
 MAX_VOLUME = 60        # the loudest he sets it, however it's asked: anyone (or a TV) can talk to him
 HUSH = 0.3             # while someone talks to him, the music goes down to this share of its volume...
@@ -85,7 +89,8 @@ def pick(asked: str, names: list[str], people: list[str] | None = None) -> str |
 
 
 class Sonos:
-    def __init__(self, discover=None, hush_file: Path | None = None) -> None:
+    def __init__(self, discover=None, hush_file: Path | None = None, any_song: anysong.AnySong | None = None) -> None:
+        self.any_song = any_song or anysong.service
         self._discover = discover or _discover      # () -> speakers. Tests swap it.
         self.lock = threading.RLock()
         self._speaker = None
@@ -126,7 +131,67 @@ class Sonos:
         if action not in ACTIONS:
             raise NotDone(f"action must be one of {', '.join(ACTIONS)}")
         self.used_at = time.monotonic()
+        if action == "play" and self._beyond_favorites(args):
+            try:
+                return self._play_any(args)
+            finally:
+                self.used_at = time.monotonic()      # (it takes a few seconds)
         return self._ask(lambda s: self._do(s, action, args))
+
+    def _beyond_favorites(self, args: dict) -> bool:
+        """Whether to look for it in all of the music: he named a kind of thing, or no favorite fits."""
+        name = str(args.get("name") or "").strip()
+        if not name or not self.any_song.ready():
+            return False
+        if str(args.get("kind") or "favorite") != "favorite":
+            return True
+        return self._ask(lambda s: self._named(s, name[:80]) or "") == ""
+
+    def _play_any(self, args: dict) -> str:
+        kind = str(args.get("kind") or "")
+        name, artist = (re.sub(r"\s+", " ", re.sub(r"[\x00-\x1f\x7f]", " ", str(args.get(k) or ""))).strip()[:120]
+                        for k in ("name", "artist"))
+        before = self._ask(self._ready_to_start)
+        try:       # without the lock: it takes a few seconds, and the volume has to go back up meanwhile
+            self.any_song.play(name, kind if kind in anysong.KINDS else "song, artist, album or playlist", artist,
+                               room=before["room"])
+        except anysong.SignedOut as e:
+            raise NotDone(f"{e}. Until then you can only play their favorites. Say that, short") from e
+        except anysong.Failed as e:
+            raise NotDone(f"that didn't work: {e}. Say so in a few plain words") from e
+        except Exception as e:       # the language model's service, or a surprise: the details are for the log
+            print(f"(anysong: {type(e).__name__}: {e})")
+            raise NotDone("something went wrong while looking for it. Say that") from e
+        end = time.monotonic() + START_S
+        while True:       # what the speaker itself says counts, not what the cloud says
+            now = self._ask(self._now)
+            if now["on"] and (not before["on"] or now["track"] != before["track"]):
+                return "Playing" + (f" {now['title']}" if now["title"] else "") + " on the Sonos."
+            if time.monotonic() > end:
+                break
+            time.sleep(0.4)
+        if now["on"]:
+            return "Sonos says it started, but the speaker still shows the same song."
+        raise NotDone("Sonos said yes, but no music came on. Say that")
+
+    def _ready_to_start(self, s) -> dict:
+        """The speaker's name and what's on, with the volume brought down to the limit first."""
+        if self._hushed:
+            for kept in self._hushed.values():
+                kept[0] = min(kept[0], MAX_VOLUME)
+            self._keep()
+        for m in self._together(s):
+            if int(m.volume) > MAX_VOLUME:
+                m.volume = MAX_VOLUME
+        return {"room": s.player_name, **self._now(s)}
+
+    @staticmethod
+    def _now(s) -> dict:
+        t = s.get_current_track_info()
+        title, artist = str(t.get("title") or "")[:100], str(t.get("artist") or "")[:100]
+        return {"on": s.get_current_transport_info().get("current_transport_state") == "PLAYING",
+                "track": (t.get("uri"), title, artist),
+                "title": f"\"{title}\"" + (f" by {artist}" if artist else "") if title else ""}
 
     def playing(self, args: dict) -> str:
         return self._ask(self._what)
@@ -400,20 +465,30 @@ def tools(c: Sonos = controller) -> list[dict]:
     if not c.wanted():
         return []
     names = c.names()
+    everything = c.any_song.ready()
     have = ("Their favorites: " + "; ".join(names) + ".") if names else "You find out which they have when you try."
     return [
         {"type": "function", "function": {
             "name": "music",
             "description": "Play and control music on the Sonos speaker in the room. Use it whenever someone asks for "
                            "music, to pause, skip, or make the music louder or quieter. You can do this yourself: it "
-                           "needs no computer and no switch. You can only play their saved favorites: pick the one that "
-                           "fits what they ask (\"some jazz\"; \"our playlist\" is the one with their own names in it, if there is "
-                           "one). If none fits, don't pretend: say so and offer one. "
+                           "needs no computer and no switch. Anyone in the room may ask. " + (
+                               "You can play anything: any song, artist, album or playlist. Pass on what they asked for "
+                               "and its kind, spelled the way it's really written, with the artist only if they said "
+                               "one or you are sure. If they mean one of their favorites (\"our playlist\" is the one "
+                               "with their own names in it), kind is favorite. "
+                               if everything else
+                               "You can only play their saved favorites: pick the one that fits what they ask (\"some "
+                               "jazz\"; \"our playlist\" is the one with their own names in it, if there is one). If none "
+                               "fits, don't pretend: say so and offer one. ")
                            + have + " \"Louder\" while music plays means the music, not your voice. Say one short line "
                            "as you call it.",
             "parameters": {"type": "object", "properties": {
                 "action": {"type": "string", "enum": list(ACTIONS)},
-                "name": {"type": "string", "description": "with play: the favorite's name; leave out to carry on"},
+                "name": {"type": "string", "description": "with play: " + (
+                    "what to play" if everything else "the favorite's name") + "; leave out to carry on"},
+                **({"kind": {"type": "string", "enum": ["favorite", *anysong.KINDS], "description": "with play and a name"},
+                    "artist": {"type": "string", "description": "with a song or album: who it's by"}} if everything else {}),
                 "level": {"type": "number", "description": "with volume: 0-100"}}, "required": ["action"]}}},
         {"type": "function", "function": {
             "name": "music_playing",

@@ -487,7 +487,17 @@ and ask for it by name. There is no key to set up; the computer and the
 speaker have to be on the same WiFi. He never sets it louder than 60%.
 `python -m brain.music` in `server/` lists the speakers and favorites he sees.
 
-He can't look up any song by name: that takes a Spotify developer key, and
+**Any song by name.** Run `python -m brain.anysong login` in `server/` once
+and sign in with your Sonos account in the browser that opens, then restart
+the server. Now "play Mr. Blue Sky", "put on some Daft Punk" and "play the
+album Discovery" work too, for anyone in the room. This uses
+[Sonos 27mcp](https://support.sonos.com/en-us/article/control-your-sonos-system-with-ai-using-sonos-27mcp),
+the connection Sonos offers for AI assistants: Sonos finds the music and plays
+it with the Spotify account linked in the Sonos app. It is Sonos's early
+access, in English, and needs a Sonos S2 system. It takes a few seconds longer
+than a favorite, and a few extra calls to the language model. The sign-in is
+kept in `server/.env.sonos`; `python -m brain.anysong logout` removes it. A
+Spotify developer key is not used:
 [Spotify's developer policy](https://developer.spotify.com/policy) doesn't
 allow those for voice control.
 
@@ -1197,7 +1207,9 @@ Nothing is unlocked by voice; who may install an update still goes by face.
   With "make it cozy" set up, commands for your lights and heating go to
   Govee and SwitchBot, only when someone asks.
   With a Sonos set up, the names of your Sonos Favorites go to the language
-  model with each question, so he can pick one.
+  model with each question, so he can pick one. If you signed in to Sonos for
+  any song by name, what you ask for goes to Sonos's service, and the rooms
+  and speakers it answers with go to the language model.
   **During a focus session or a "tell me when" watch**, a camera picture
   goes to OpenAI every 3 seconds, and only then. It is the same picture you see on the Live tab,
   with you in it. OpenAI's API data policy covers what it keeps and for how
