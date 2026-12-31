@@ -42,7 +42,7 @@ import uuid
 from pathlib import Path
 from typing import NamedTuple
 
-from . import lan_lights, music, weather
+from . import appletv, lan_lights, music, weather
 
 ENV_FILE = Path(__file__).resolve().parent.parent / ".env"
 SWITCHBOT = "https://api.switch-bot.com/v1.1"
@@ -242,7 +242,8 @@ class Result(NamedTuple):
 
 class Home:
     def __init__(self, switchbot: SwitchBot | None = None, govee: Govee | None = None, sonos=None,
-                 nearby: lan_lights.Lights | None = None) -> None:
+                 nearby: lan_lights.Lights | None = None, tv=None) -> None:
+        self.tv = tv or appletv.controller
         self.nearby = nearby or lan_lights.Lights()      # the lights without a key
         self.switchbot, self.govee = switchbot or SwitchBot(), govee or Govee()
         self.sonos = sonos or music.controller
@@ -387,7 +388,7 @@ class Home:
             jobs["heating"] = lambda: self.climate(mode, newest["climate"])
         if "music" in parts and self.sonos.wanted():
             jobs["music"] = self.music
-        return self._run(jobs, self._missing(parts, jobs))
+        return self._then_tv(self._run(jobs, self._missing(parts, jobs)), newest)
 
     def off(self, parts=PARTS) -> Result:
         jobs, newest = {}, {p: self._ticket(p) for p in parts}
@@ -397,7 +398,24 @@ class Home:
             jobs["heating"] = lambda: self.climate("off", newest["climate"])
         if "music" in parts and self.sonos.wanted():
             jobs["music"] = self._pause
-        return self._run(jobs, self._missing(parts, jobs))
+        return self._then_tv(self._run(jobs, self._missing(parts, jobs)), newest)
+
+    def _then_tv(self, result: Result, newest: dict) -> Result:
+        """Lights behind the TV that follow its picture don't any more once they were set or switched off here. If
+        there's a shortcut that lets them (TV_WAKE_SHORTCUT), it runs when the Apple TV next wakes up, once, unless
+        something else was asked of the lights by then."""
+        name = _env("TV_WAKE_SHORTCUT")
+        if name and lan_lights.enabled() and ("lights" in result.good or "lights" in result.going):
+            self.tv.on_next_wake(lambda: self._tv_woke(name), newest["lights"])
+        return result
+
+    def _tv_woke(self, name: str) -> None:
+        # (run directly: nearby.all() would stop the lamp's fade)
+        code, _, err = self.nearby.run(["shortcuts", "run", name], lan_lights.SHORTCUT_S)
+        print(f"home: the TV is on: ran the shortcut {name}" if code == 0 else
+              f"(home: the TV is on, but the shortcut {name} "
+              + ("isn't done; macOS may be asking about it on the Mac's screen)" if code is None else
+                 f"failed: {err.strip()[:120]})"))
 
     @staticmethod
     def _missing(parts, jobs: dict) -> list[str]:

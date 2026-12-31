@@ -7,12 +7,13 @@ import io
 import os
 import tempfile
 import threading
+import time
 import unittest
 from ipaddress import IPv4Address
 from pathlib import Path
 from unittest import mock
 
-from brain import appletv, main
+from brain import appletv, home, main
 
 APPS = {"com.netflix.Netflix": "Netflix", "com.google.ios.youtube": "YouTube", "com.google.ios.youtubekids": "YouTube Kids",
         "com.spotify.client": "Spotify", "com.apple.TVMusic": "Music", "com.apple.TVWatchList": "TV",
@@ -179,6 +180,112 @@ class StandInTests(unittest.TestCase):
         self.do("louder", steps="lots")
         self.assertEqual(self.tv.got, ["volume up"] * 2)
 
+    # ── waiting for it to wake ──
+
+    def wait(self, going=lambda: True):
+        woke = threading.Event()
+        with mock.patch("builtins.print"):
+            self.remote.on_next_wake(woke.set, going)
+        self.addCleanup(self.finish)
+        return woke
+
+    def finish(self):
+        self.tv.stop()
+        self.tv.gone = True
+
+    def until(self, what):
+        end = time.monotonic() + 5
+        while not what() and time.monotonic() < end:
+            time.sleep(0.01)
+        self.assertTrue(what())
+
+    def test_it_waits_for_the_next_time_it_wakes(self):
+        self.paired()
+        links = self.tv.listening
+        woke = self.wait()                     # it's awake already: that doesn't count
+        self.until(lambda: self.tv.listening > links)
+        self.assertFalse(woke.wait(0.2))
+        self.tv.push(1)
+        self.assertFalse(woke.wait(0.2))
+        self.tv.push(3)
+        self.assertTrue(woke.wait(3))
+        self.assertEqual(self.tv.got, [])      # only listened
+
+    def test_it_finds_out_when_the_signal_never_came(self):
+        self.paired()
+        self.tv.state = 1
+        with mock.patch.object(appletv, "LOOK_S", 0.1):
+            links = self.tv.listening
+            woke = self.wait()
+            self.until(lambda: self.tv.listening > links)
+            self.tv.state = 3
+            self.assertTrue(woke.wait(3))
+
+    def test_the_connection_breaks_while_it_sleeps(self):
+        self.paired()
+        self.tv.state = 1
+        links = self.tv.listening
+        woke = self.wait()
+        self.until(lambda: self.tv.listening > links)
+        self.tv.cut(3)
+        self.assertTrue(woke.wait(4))
+
+    def test_nothing_happens_once_something_else_was_asked(self):
+        self.paired()
+        self.tv.state = 1
+        going = [True]
+        links = self.tv.listening
+        woke = self.wait(lambda: going[0])
+        self.until(lambda: self.tv.listening > links)
+        going[0] = False
+        self.tv.push(3)
+        self.assertFalse(woke.wait(0.5))
+
+
+class LightsTests(unittest.TestCase):
+    """The shortcut home.py runs on that wake."""
+
+    def setUp(self):
+        self.waits, self.ran = [], []
+        tv = mock.Mock()
+        tv.on_next_wake = lambda act, going: self.waits.append((act, going))
+        nearby = mock.Mock()
+        nearby.all = lambda on, newest: "cozy and on: the lamp"
+        nearby.run = lambda argv, timeout: (self.ran.append(argv), (0, "", ""))[1]
+        sonos = mock.Mock()
+        sonos.wanted.return_value = ""
+        self.home = home.Home(sonos=sonos, nearby=nearby, tv=tv)
+        self.set({"TV_WAKE_SHORTCUT": "TV back", "GOVEE_LAN": "", "GOVEE_API_KEY": "", "SWITCHBOT_TOKEN": ""})
+        p = mock.patch("builtins.print")
+        p.start()
+        self.addCleanup(p.stop)
+
+    def set(self, env):
+        p = mock.patch.dict(os.environ, env)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_after_cozy_and_after_off_only_the_newest_counts(self):
+        self.home.cozy(("lights",))
+        self.home.off(("lights",))
+        self.assertEqual([going() for _, going in self.waits], [False, True])
+        self.waits[1][0]()
+        self.assertEqual(self.ran, [["shortcuts", "run", "TV back"]])
+
+    def test_off_by_default_and_with_the_lights_off_limits(self):
+        for env in ({"TV_WAKE_SHORTCUT": ""}, {"TV_WAKE_SHORTCUT": "TV back", "GOVEE_LAN": "off"}):
+            self.set(env)
+            self.home.cozy(("lights",))
+        self.assertEqual(self.waits, [])
+
+    def test_not_when_the_lights_failed_or_werent_asked_for(self):
+        def broken(on, newest):
+            raise home.lan_lights.LanError("no light answered")
+        self.home.nearby.all = broken
+        self.home.cozy(("lights",))
+        self.home.cozy(("climate",))
+        self.assertEqual(self.waits, [])
+
 
 class StandIn:
     """An Apple TV on 127.0.0.1, in a thread of its own."""
@@ -186,7 +293,7 @@ class StandIn:
     def __init__(self):
         self.got, self.state, self.apps, self.gone, self.silent = [], 3, APPS, False, False
         self.loop, up = asyncio.new_event_loop(), threading.Event()
-        self.links = []
+        self.links, self.talks, self.listening = [], [], 0
 
         def run():
             asyncio.set_event_loop(self.loop)
@@ -199,6 +306,24 @@ class StandIn:
         self.thread = threading.Thread(target=run, daemon=True)
         self.thread.start()
         up.wait(5)
+
+    def push(self, state):
+        """It wakes (3) or falls asleep (1), and tells whoever listens."""
+        def go():
+            from pyatv.protocols.companion.connection import FrameType
+            self.state = state
+            for link in self.talks:
+                if link.box and not link.transport.is_closing():
+                    link.send_to_client(FrameType.E_OPACK, {"_i": "TVSystemStatus", "_t": 1, "_x": 9, "_c": {"state": state}})
+        self.loop.call_soon_threadsafe(go)
+
+    def cut(self, state):
+        """Every connection breaks, and it's in that state after."""
+        def go():
+            self.state = state
+            for t in self.links:
+                t.abort()
+        self.loop.call_soon_threadsafe(go)
 
     def stop(self):
         if self.thread.is_alive():
@@ -226,6 +351,7 @@ class StandIn:
             def connection_made(self, transport):
                 self.transport = transport
                 tv.links.append(transport)
+                tv.talks.append(self)
 
             def enable_encryption(self, output_key, input_key):
                 self.box = chacha20.Chacha20Cipher(output_key, input_key, nonce_length=12)
@@ -250,6 +376,8 @@ class StandIn:
 
             def message(self, m):
                 what, c = m["_i"], m.get("_c") or {}
+                if what == "_interest" and "TVSystemStatus" in c.get("_regEvents", []):
+                    tv.listening += 1
                 if tv.silent or m["_t"] != 2:        # (2: a request)
                     return
                 answer = {}

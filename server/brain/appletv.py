@@ -23,9 +23,10 @@ import os
 import re
 import sys
 import threading
+import time
 import warnings
 
-from . import home, music
+from . import music
 
 SCAN_S = 3             # how long to listen for it
 SETUP_SCAN_S = 6
@@ -34,6 +35,9 @@ WAKE_S = 2.0           # from asleep to ready to open an app
 PRESS_S = 0.15         # between two presses of a volume button
 STEPS, MAX_STEPS = 2, 5     # presses for "louder", and the most in one request: the TV can't say how loud it is
 MAX_NAMES = 60
+LOOK_S = 30.0          # waiting for it to wake: a new connection this often, as an open one can go dead unnoticed
+RETRY_S = 60.0         # ... or this long after it couldn't be reached
+WATCH_HOURS = 24       # ... and at most this long
 SAID = {"on": "The Apple TV was told to wake up.", "off": "The Apple TV was told to go to sleep.",
         "play": "Play was sent to the TV.", "pause": "Pause was sent to the TV.",
         "next": "Next was sent to the TV.", "previous": "Previous was sent to the TV.",
@@ -96,6 +100,22 @@ def _remote(device):
     return device.get_service(Protocol.Companion)
 
 
+class _Ears:
+    """What an open connection tells by itself: a new power state, or None when it's gone."""
+
+    def __init__(self) -> None:
+        self.heard: asyncio.Queue = asyncio.Queue()
+
+    def powerstate_update(self, old_state, new_state) -> None:
+        self.heard.put_nowait(new_state)
+
+    def connection_lost(self, exception) -> None:
+        self.heard.put_nowait(None)
+
+    def connection_closed(self) -> None:
+        self.heard.put_nowait(None)
+
+
 class AppleTV:
     def __init__(self, scan=None) -> None:
         self.scan = scan or _scan        # Tests swap it.
@@ -133,7 +153,59 @@ class AppleTV:
         self._ask(self._read_apps)
         return list(self.apps)
 
+    def on_next_wake(self, act, going=lambda: True) -> None:
+        """Run `act` once, in the background, the next time it wakes up (its remote, an app on a phone, or Rocky), as
+        long as `going()`. Awake already: it has to sleep first. A restart of the brain forgets it."""
+        if wanted():
+            threading.Thread(target=self._wait_for_wake, args=(act, going), daemon=True, name="appletv-wake").start()
+
+    def _wait_for_wake(self, act, going) -> None:
+        try:
+            if asyncio.run(AppleTV(self.scan)._next_wake(going)) and going():
+                print("Apple TV: it woke up")
+                act()
+        except Exception as e:
+            print(f"(Apple TV: waiting for it to wake: {type(e).__name__}: {e})")
+
+    async def _next_wake(self, going) -> bool:
+        from pyatv.const import PowerState
+        slept, told, end = False, False, time.monotonic() + WATCH_HOURS * 3600
+        while going() and time.monotonic() < end:
+            try:
+                tv = await asyncio.wait_for(self._connect(), ENOUGH_S)
+            except (NotDone, TimeoutError) as e:
+                if not told:
+                    print(f"(Apple TV: can't see if it wakes, still trying: {e or 'no answer'})")
+                told = True
+                self._at = None
+                await asyncio.sleep(RETRY_S)
+                continue
+            told = False
+            ears = _Ears()
+            try:
+                tv.listener = tv.power.listener = ears      # (kept only weakly there)
+                state, until = tv.power.power_state, time.monotonic() + LOOK_S
+                while state is not None:                    # (None: the connection is gone)
+                    if state == PowerState.Off:
+                        slept = True
+                    elif state == PowerState.On and slept:
+                        return True
+                    try:
+                        state = await asyncio.wait_for(ears.heard.get(), max(0, until - time.monotonic()))
+                    except TimeoutError:
+                        break
+            finally:
+                await self._hang_up(tv)
+            if state is None:
+                await asyncio.sleep(1)
+        return False
+
     # ── helpers ──
+
+    @staticmethod
+    async def _hang_up(tv) -> None:
+        if left := tv.close():
+            await asyncio.wait(left, timeout=2)
 
     async def _do(self, tv, action: str, app: str, steps: int) -> str:
         from pyatv.const import PowerState
@@ -204,8 +276,7 @@ class AppleTV:
             self._at = None
             raise NotDone("the Apple TV wouldn't do that right now. Say that, short") from e
         finally:
-            if left := tv.close():
-                await asyncio.wait(left, timeout=2)
+            await self._hang_up(tv)
 
     async def _connect(self):
         """Where it was last, else look for it. Only connecting is tried twice, so nothing is ever pressed twice."""
@@ -315,10 +386,11 @@ async def _setup(scan, ask) -> dict[str, str]:
     return {"APPLE_TV_ID": device.identifier, "APPLE_TV_KEY": await _pair(device, ask)}
 
 
-def setup(scan=_scan, ask=input, file=home.ENV_FILE) -> bool:
+def setup(scan=_scan, ask=input, file=None) -> bool:
+    from . import home      # (which uses this file)
     _library()
     given = asyncio.run(_setup(scan, ask))
-    home.save_env(given, file)
+    home.save_env(given, file or home.ENV_FILE)
     os.environ.update(given)
     print("Paired, and saved in server/.env. Rocky uses it after a restart.")
     return check()
