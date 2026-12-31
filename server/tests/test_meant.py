@@ -10,6 +10,7 @@ from unittest import mock
 
 import numpy as np
 
+from brain.ears import asks_sleep
 from brain import config, main
 from brain.tracker import turned_here
 from tests.test_nearby import FakeEars
@@ -155,6 +156,23 @@ class MeantTests(Listening):
             self.look(5)
             self.assertFalse(main._meant("they say rocky roads are fun", self.now + 1, self.now + 3))
 
+    def test_asked_to_sleep_or_only_mentioned(self):
+        for text in ("Go to sleep.", "Okay, go to sleep now please.", "No, go to sleep", "Good night!", "Can you go to sleep?",
+                     "Good night, everyone.", "Stop listening.", "Turn off the lights and go to sleep.",
+                     "That's all, thanks. Go to sleep.", "Rocky sleep", "Good night, Rocky, turn everything off please"):
+            for named in (False, True):
+                self.assertTrue(asks_sleep(text, named), text)
+        for text in ("Rocky, I'm tired. Go to sleep.", "You can go to sleep now, Rocky.", "Time to sleep, Rocky",
+                     "I'm going to bed, good night Rocky"):
+            self.assertTrue(asks_sleep(text, True), text)
+        for text in ("I feed the cat, and then I'm going to go to sleep.", "I want to go to sleep.", "Did Leo go to sleep?",
+                     "I go to sleep at ten", "Tell me a story before I go to sleep.", "It was a good night.",
+                     "Turn off the lights. How do cats go to sleep?", "I need more sleep", "Say good night to Alex",
+                     "How did you sleep?", "Remind me to go to sleep at ten.", "Let's watch this and then go to sleep"):
+            for named in (False, True):
+                self.assertFalse(asks_sleep(text, named), text)
+        self.assertFalse(asks_sleep("You can go to sleep, I clean up.", False))
+
     def test_go_to_sleep_from_anywhere(self):
         self.hear("Hey Rocky, hello.")
         self.hear("Okay, go to sleep.", wait=30)
@@ -235,7 +253,7 @@ class OverAShowTests(Listening):
         self.awake = mock.Mock(return_value=True)
         for target, name, value in ((main.appletv, "wanted", lambda: True), (main.appletv.controller, "awake", self.awake),
                                     (main, "_over_show", False), (main, "_tv_look", None), (main, "_caller_level", 0.0),
-                                    (main, "_doubts", 0)):
+                                    (main, "_doubts", 0), (main, "_unsure", False)):
             p = mock.patch.object(target, name, value)
             p.start()
             self.addCleanup(p.stop)
@@ -298,6 +316,25 @@ class OverAShowTests(Listening):
         self.assertEqual(main.awake_until, self.now + config.AWAKE_SECONDS)      # he stays with them
         self.assertFalse(self.counted("And what else?", 0.012, wait=2, voice=("Nora", 0.4)))
         self.assertFalse(self.counted("Pass me the salt.", 0.012, wait=15, voice=("Alex", 0.6)))   # to each other
+
+    def test_a_voice_only_a_bit_like_theirs_needs_a_face(self):
+        self.say("Hey Rocky, hello.", 0.025)
+        self.assertFalse(self.counted("And then the other", 0.02, wait=2, looks=0, voice=("Alex", 0.44)))
+        self.assertTrue(self.counted("And what else?", 0.02, wait=1, looks=0, voice=("Alex", 0.55)))
+        self.assertFalse(main._unsure)
+        self.assertTrue(self.counted("And what else?", 0.02, wait=2, turned=5, voice=("Alex", 0.34)))
+        self.assertTrue(main._unsure)                     # so he may find it wasn't for him, by its words
+        for turned, unsure in ((9, True), (1, True)):
+            self.say("Hey Rocky, hello.", 0.025, wait=30)
+            self.assertFalse(main._unsure)
+            self.assertTrue(self.counted("The other one of?", 0.02, wait=2, turned=turned))
+            self.assertTrue(main._unsure)
+
+    def test_going_to_sleep_oneself_does_not_put_him_to_sleep(self):
+        self.say("Hey Rocky, hello.", 0.025)
+        text = "I wash the dishes, I feed the cat, and then I'm going to go to sleep."
+        self.assertTrue(self.counted(text, 0.0287, wait=2, turned=10, voice=("Alex", 0.64)))
+        self.assertGreater(main.awake_until, self.now)
 
     def test_a_show_cannot_keep_a_talk_going(self):
         for turned, most in ((10, 2), (2, 1)):       # they watch TV with their faces to him, or away; it's a loud scene

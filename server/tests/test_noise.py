@@ -291,6 +291,8 @@ class SleepSticksTests(unittest.TestCase):
             pcm = []
 
             def __init__(self, *a): self.text = text
+            passed = False
+
             def think_and_speak(self, *a): pass
 
             async def play(self, interruptible):

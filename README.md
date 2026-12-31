@@ -892,7 +892,8 @@ in that time only if one of these is true:
 
 - it starts within 8 seconds of the end of his answer,
 - someone in view is turned to him while it's said,
-- it starts or ends with "Rocky", or tells him to go to sleep.
+- it starts or ends with "Rocky", or tells him to go to sleep (only
+  mentioning it, "then I go to sleep", doesn't count).
 
 Anything else is dropped on your computer, before the language model, and its
 words aren't logged; with nobody in view he then goes to sleep within 10
@@ -903,12 +904,14 @@ While the Apple TV is on ([your Apple TV](#your-apple-tv)), a show may be talkin
 After "Hey Rocky" alone, one request counts if it's at least 40% as loud as the call. Later on, a sentence counts if
 
 - it has "Rocky" in it,
-- the voice is like that of someone from the home, right after his answer or with someone turned to him,
+- the voice is like that of someone from the home, right after his answer or with someone turned to him (with no face in
+  view it has to be them for sure),
 - someone is turned to him in most pictures while it's said, and it's louder than the room, or
 - it comes right after his answer, about as loud as the call, with someone in view.
 
 The last two are guesses: after two in a row (one of the last kind) he wants his name or a voice he knows again, so a
-show can't keep a talk with him going. Talk doesn't stop him while he answers, only a raised hand does. He asks the
+show can't keep a talk with him going. And unless he's sure whose voice it is, the language model may find that the words
+make no sense as something said to him: then he says nothing. Talk doesn't stop him while he answers, only a raised hand does. He asks the
 Apple TV whether it's on, not whether something plays: a paused show counts too.
 
 What he still gets wrong:

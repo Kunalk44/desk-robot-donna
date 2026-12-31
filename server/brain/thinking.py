@@ -30,6 +30,11 @@ import openai
 from . import config
 from . import personality
 
+_PASS = re.compile(r"\s*(?:\[\w+\]\s*)?\[pass\]", re.I)     # "that wasn't for me": see reply(), may_pass
+PASS_NOTE = ("(The TV is on and nobody said your name, so this may be the TV, or people talking to each other. If it's a "
+             "question, a request or a remark that makes sense said to you, or an answer to what you just said, even one "
+             "word, reply as always. If it's a fragment that makes no sense said to you, don't ask what they meant and "
+             "do nothing: write only [pass].)")
 _EMOTION_TAG = re.compile(r"^\s*\[(\w+)\]\s*", re.S)
 # A sentence ends at . ! ? or a Hindi/Punjabi danda (। ॥) followed by a space — but not at an ellipsis
 # ("just... clear answer." is one sentence, not two) or a title like "Mr."
@@ -316,6 +321,7 @@ class RobotBrain:
         )
         self._extra = reasoning_switch()
         self.history: list[dict] = []
+        self.passed = self._may_pass = False
         self.actions = actions or {}
         self.extra_tools = extra_tools or (lambda: [])
         self.quick = quick or set()
@@ -337,6 +343,7 @@ class RobotBrain:
         camera_wanted: bool = False,
         notes: str = "",
         passive: bool = False,
+        may_pass: bool = False,
     ) -> Iterator[str]:
         """Rocky's reply, one sentence at a time as the model writes it.
 
@@ -348,10 +355,13 @@ class RobotBrain:
         was about seeing but the camera had no fresh picture; he's told so,
         otherwise he answers from memory and claims to see things. `notes` is perception's line about what the
         camera's detectors notice; `passive` = the picture came along for context, not because he was asked to look.
+        `may_pass`: it may not have been said to him, and then he may say nothing. It's forgotten, and `passed` is True.
         """
         content: list[dict] = [{"type": "text", "text": question}]
         if notes:
             content.append({"type": "text", "text": notes})
+        if may_pass:
+            content.append({"type": "text", "text": PASS_NOTE})
         if jpeg is not None and passive:
             content.append({"type": "text", "text": "(Live picture from your camera, taken just now, for context. Use it if it helps; don't describe it unless the question is about it.)"})
             content.append(_image_part(jpeg))
@@ -364,7 +374,8 @@ class RobotBrain:
         self.history.append(user_msg)
         mark = len(self.history) - 1
         self._inflight = (mark, user_msg)
-        self._stopped = False
+        self._stopped = self.passed = False
+        self._may_pass = may_pass
         self.emotion = "neutral"
         spoken: list[str] = []
         error: tuple[str, str] | None = None
@@ -393,6 +404,7 @@ class RobotBrain:
             error = (f"Ow. Brain hurts. API error {e.status_code}.", "sad")
         finally:
             gen.close()
+            content[:] = [part for part in content if part.get("text") != PASS_NOTE]     # (only for this question)
 
         if error is not None:
             self._forget(mark, user_msg)
@@ -402,6 +414,9 @@ class RobotBrain:
             yield error[0]
             return
 
+        if self.passed:
+            self._forget(mark, user_msg)
+            return
         if spoken:
             # Remember what was actually said, so he can't refer back to a
             # part that got cut.
@@ -496,6 +511,9 @@ class RobotBrain:
                         continue
                     raw.append(delta.content)
                     buf += delta.content
+                    if self._may_pass and not said and _PASS.match("".join(raw)):
+                        self.passed = True
+                        return
                     if not tag_decided:
                         buf, tag_decided = self._take_emotion_tag(buf, final=False)
                         if not tag_decided:
