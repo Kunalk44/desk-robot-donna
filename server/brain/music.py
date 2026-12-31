@@ -131,9 +131,9 @@ class Sonos:
     def playing(self, args: dict) -> str:
         return self._ask(self._what)
 
-    def play_if_quiet(self, asked: str) -> str:
-        """Start a favorite, only if nothing is playing: for something that runs by itself (arrival.py), not for
-        someone asking. Raises Busy, NoSuchFavorite, or NotDone when the speaker doesn't cooperate."""
+    def play_if_quiet(self, asked: str, volume: int | None = None) -> str:
+        """Start a favorite, only if nothing is playing, at this volume if one is given: for something that runs by
+        itself (arrival.py) or along with other things (home.py). Raises Busy, NoSuchFavorite, or NotDone when the speaker doesn't cooperate."""
         def go(s) -> str:
             if s.get_current_transport_info().get("current_transport_state") not in ("STOPPED", "PAUSED_PLAYBACK",
                                                                                      "NO_MEDIA_PRESENT"):
@@ -141,8 +141,8 @@ class Sonos:
             if self._named(s, asked) is None:
                 raise NoSuchFavorite("That isn't one of the Sonos Favorites.")
             for m in self._together(s):
-                if int(m.volume) > MAX_VOLUME:
-                    m.volume = MAX_VOLUME
+                if volume is not None or int(m.volume) > MAX_VOLUME:
+                    m.volume = MAX_VOLUME if volume is None else min(volume, MAX_VOLUME)
             return self._play(s, asked)
         return self._ask(go)
 

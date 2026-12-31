@@ -1,0 +1,353 @@
+"""Making it cozy and "good night" (brain/home.py): made-up SwitchBot, Govee and Sonos. Nothing real is called."""
+import asyncio
+import base64
+import contextlib
+import hashlib
+import hmac
+import io
+import os
+import tempfile
+import time
+import unittest
+import urllib.error
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+from brain import home, main, music, people, voices, weather, who
+from brain.ears import normalize
+
+KEYS = {"SWITCHBOT_TOKEN": "tok-secret-1", "SWITCHBOT_SECRET": "sec-secret-2", "GOVEE_API_KEY": "gov-secret-3",
+        "SONOS_SPEAKER": "auto", "COZY_MUSIC": "", "COZY_VOLUME": "", "GOVEE_COZY": ""}
+
+
+class Cloud:
+    """Both services."""
+
+    def __init__(self):
+        self.ran, self.set, self.headers = [], [], []
+        self.scenes = {"1": "Rocky Heat", "2": "Rocky Heat Boost", "3": "Rocky Cool", "4": "Rocky All Off"}
+        self.effects = {"lamp": {"Cozy sunset": 5, "Cozy embers lamp": 7}, "box": {"Cozy embers TV": 9}}
+        self.offline, self.fail = set(), {}
+
+    def __call__(self, url, headers, body=None, post=False):
+        self.headers.append(headers)
+        for part, error in self.fail.items():
+            if part in url:
+                raise error
+        if url.endswith("/scenes"):
+            return {"statusCode": 100, "body": [{"sceneId": k, "sceneName": v} for k, v in self.scenes.items()]}
+        if url.endswith("/execute"):
+            assert post
+            self.ran.append(self.scenes[url.split("/")[-2]])
+            return {"statusCode": 100, "body": {}}
+        if url.endswith("/user/devices"):
+            can = [{"instance": "powerSwitch"}, {"instance": "colorRgb"}]
+            return {"code": 200, "data": [
+                {"sku": "H6076", "device": "lamp", "deviceName": "Lamp", "capabilities": can},
+                {"sku": "H6604", "device": "box", "deviceName": "TV box", "capabilities": can},
+                {"sku": "SameModeGroup", "device": "9", "deviceName": "Group", "capabilities": can},
+                {"sku": "H5080", "device": "plug", "deviceName": "Plug", "capabilities": can[:1]}]}
+        p = body["payload"]
+        if url.endswith("/diy-scenes"):
+            options = [{"name": n, "value": v} for n, v in self.effects.get(p["device"], {}).items()]
+            return {"code": 200, "payload": {"capabilities": [
+                {"type": "devices.capabilities.diy_color_setting", "instance": "diyScene",
+                 "parameters": {"options": options}}]}}
+        if url.endswith("/state"):
+            return {"code": 200, "payload": {"capabilities": [
+                {"instance": "online", "state": {"value": p["device"] not in self.offline}}]}}
+        c = p["capability"]
+        self.set.append((p["device"], c["type"].split(".")[-1], c["instance"], c["value"]))
+        return {"code": 200}
+
+
+class Sonos:
+    def __init__(self):
+        self.played, self.error, self.on, self.paused = [], None, False, 0
+
+    def wanted(self):
+        return "auto"
+
+    def play_if_quiet(self, name, volume=None):
+        if self.error:
+            raise self.error
+        self.played.append((name, volume))
+        return f"Playing {name} on the Sonos."
+
+    def is_playing(self):
+        return self.on
+
+    def music(self, args):
+        assert args == {"action": "pause"}
+        self.paused += 1
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.cloud, self.sonos, self.outside = Cloud(), Sonos(), 40.0
+        self.home = home.Home(home.SwitchBot(self.cloud), home.Govee(self.cloud), self.sonos)
+        self.home.govee.settle = 0
+        self.log = io.StringIO()
+        for p in (mock.patch.dict(os.environ, KEYS), mock.patch.object(home, "AGAIN_S", 0.05),
+                  mock.patch.object(home, "controller", self.home), contextlib.redirect_stdout(self.log),
+                  mock.patch.object(weather, "_home", {"lat": 1.0, "lon": 2.0, "units": "f"}),
+                  mock.patch.object(weather, "_forecast", lambda *a: {"current": {"temperature_2m": self.outside}})):
+            p.__enter__()
+            self.addCleanup(p.__exit__, None, None, None)
+
+
+class HomeTests(Base):
+    def ask(self, may=True, **args):
+        self.home.new_turn(may)
+        out = self.home.ability({"action": "cozy", **args})
+        time.sleep(0.12)      # the second infrared command
+        return out
+
+    def test_all_of_it(self):
+        out = self.ask()
+        self.assertEqual(self.cloud.ran, ["Rocky Heat", "Rocky Heat"])
+        self.assertEqual(self.sonos.played, [("jazz", 30)])
+        for device, effect in (("lamp", 7), ("box", 9)):
+            self.assertEqual([c[1:] for c in self.cloud.set if c[0] == device], [
+                ("on_off", "powerSwitch", 1), ("diy_color_setting", "diyScene", effect), ("range", "brightness", 40)])
+        self.assertEqual({c[0] for c in self.cloud.set}, {"lamp", "box"})
+        self.assertNotIn("NOT done", out)
+
+    def test_heat_or_cool_by_the_weather(self):
+        for f, want in ((10, ["Rocky Heat Boost"] * 2), (31.9, ["Rocky Heat Boost"] * 2), (60, ["Rocky Heat"] * 2),
+                        (70, []), (85, ["Rocky Cool"] * 2)):
+            self.outside, self.cloud.ran = f, []
+            self.ask(only=["climate"])
+            self.assertEqual(self.cloud.ran, want, f)
+        self.outside, self.cloud.ran = 70, []
+        self.ask(only=["heat"])         # asked for by name
+        self.assertEqual(self.cloud.ran, ["Rocky Heat"] * 2)
+        self.cloud.ran = []
+        weather._home["units"], self.outside = "c", 5
+        self.ask(only=["climate"])
+        self.assertEqual(self.cloud.ran, ["Rocky Heat"] * 2)
+
+    def test_no_weather(self):
+        with mock.patch.object(weather, "_forecast", side_effect=OSError):
+            self.assertIn("heating: the weather service didn't answer", self.ask())
+            self.assertEqual(self.cloud.ran, [])
+            self.assertEqual(len(self.sonos.played), 1)
+            self.ask(only=["heat"])
+        self.assertEqual(self.cloud.ran, ["Rocky Heat"] * 2)
+
+    def test_only_a_part(self):
+        self.ask(only=["lights"])
+        self.assertEqual((self.cloud.ran, self.sonos.played), ([], []))
+        self.assertTrue(self.cloud.set)
+
+    def test_one_part_fails_and_the_others_happen(self):
+        cases = (("switch-bot", OSError("no net"), "heating: SwitchBot didn't answer"),
+                 ("govee", urllib.error.HTTPError("u", 401, "no", {}, None), "lights: Govee doesn't accept the key"))
+        for part, error, said in cases:
+            self.setUp()
+            self.cloud.fail[part] = error
+            out = self.ask()
+            self.assertIn(said, out)
+            self.assertIn("Done: ", out)
+            self.assertEqual(len(self.sonos.played), 1)
+            self.assertEqual(bool(self.cloud.ran), part == "govee")
+            self.assertEqual(bool(self.cloud.set), part != "govee")
+        self.setUp()
+        self.sonos.error = music.NoSuchFavorite("x")
+        self.assertIn("music: no Sonos Favorite matches", self.ask())
+        self.assertTrue(self.cloud.ran and self.cloud.set)
+
+    def test_a_missing_scene_or_an_offline_lamp_is_said(self):
+        self.cloud.scenes = {"1": "Movie"}
+        self.cloud.offline = {"lamp"}
+        out = self.ask()
+        self.assertIn("no SwitchBot scene called Rocky Heat", out)
+        self.assertIn("Lamp is offline (the other light worked)", out)
+
+    def test_a_light_without_the_effect_turns_orange(self):
+        self.cloud.effects = {}
+        self.ask(only=["lights"])
+        self.assertIn(("box", "color_setting", "colorRgb", home.ORANGE), self.cloud.set)
+
+    def test_music_already_on_is_no_failure(self):
+        self.sonos.error = music.Busy("x")
+        out = self.ask()
+        self.assertIn("left alone", out)
+        self.assertNotIn("NOT done", out)
+
+    def test_volume_setting(self):
+        for given, want in (("45", 45), ("100", music.MAX_VOLUME), ("loud", 30)):
+            with mock.patch.dict(os.environ, {"COZY_VOLUME": given, "COZY_MUSIC": "dinner jazz"}):
+                self.ask(only=["music"])
+            self.assertEqual(self.sonos.played[-1], ("dinner jazz", want))
+
+    def test_not_for_a_stranger_and_once_a_question(self):
+        self.assertIn("Nothing done", self.ask(may=False))
+        self.assertEqual((self.cloud.ran, self.cloud.set, self.sonos.played), ([], [], []))
+        self.ask()
+        self.assertIn("already", self.home.ability({"action": "off"}))
+
+    def test_off(self):
+        self.sonos.on = True
+        self.assertNotIn("NOT done", self.ask(action="off"))
+        self.assertEqual(self.cloud.ran, ["Rocky All Off"] * 2)
+        self.assertEqual({c for c in self.cloud.set}, {(d, "on_off", "powerSwitch", 0) for d in ("lamp", "box")})
+        self.assertEqual(self.sonos.paused, 1)
+
+    def test_heat_then_off_sends_no_late_heat(self):
+        with mock.patch.object(home, "AGAIN_S", 0.1):
+            self.home.climate("heat")
+            self.home.climate("off")
+            time.sleep(0.3)
+        self.assertEqual(self.cloud.ran, ["Rocky Heat", "Rocky All Off", "Rocky All Off"])
+
+    def test_the_signature_and_no_key_in_what_he_says_or_logs(self):
+        out = self.ask()
+        h = next(h for h in self.cloud.headers if "sign" in h)
+        want = hmac.new(b"sec-secret-2", f"tok-secret-1{h['t']}{h['nonce']}".encode(), hashlib.sha256).digest()
+        self.assertEqual(base64.b64decode(h["sign"]), want)
+        self.cloud.fail["http"] = urllib.error.HTTPError("https://x", 500, "tok-secret-1", {}, None)
+        self.assertNotIn("secret", out + self.ask() + self.log.getvalue())
+
+    def test_no_keys_no_ability(self):
+        with mock.patch.dict(os.environ, {k: "" for k in home.KEYS}):
+            self.assertEqual(home.tools(self.home), [])
+        self.assertEqual(len(home.tools(self.home)), 1)
+
+    def test_setup(self):
+        with tempfile.TemporaryDirectory() as d:
+            file = Path(d) / ".env"
+            file.write_text("LLM_API_KEY=keep\nGOVEE_API_KEY=\n#end")
+            answers = iter(["token-aaaa", "secret-bbbb", "govee-\\1-cccc"])
+            self.assertTrue(home.setup(lambda q: next(answers), file))
+            self.assertEqual(file.read_text(), "LLM_API_KEY=keep\nGOVEE_API_KEY=govee-\\1-cccc\n#end\n"
+                                               "SWITCHBOT_TOKEN=token-aaaa\nSWITCHBOT_SECRET=secret-bbbb\n")
+            self.assertEqual(file.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(os.listdir(d), [".env"])
+        self.assertNotIn("aaaa", self.log.getvalue())
+        self.assertEqual((self.cloud.ran, self.cloud.set), ([], []))      # it only looked
+
+
+class PhraseTests(unittest.TestCase):
+    def test_calling_him_without_the_hey(self):
+        for text in ("Rocky, I'm home, can we make it nice and cozy?", "Rocky, we're home!", "I'm home, Rocky.",
+                     "Rocky, can you make it cozy in here", "Okay Rocky, I just got home", "Good night, Rocky.",
+                     "Rocky, goodnight"):
+            self.assertTrue(home.calls_him(normalize(text)), text)
+        for text in ("I'm home!", "Rocky is a great movie", "Good night, Sandra", "I watched Rocky, then I'm home alone",
+                     "We made it cozy", "Rocky, what's nine times nine?"):
+            self.assertFalse(home.calls_him(normalize(text)), text)
+
+    def test_good_night(self):
+        for text in ("Good night", "Goodnight, Rocky!", "Okay, good night Rocky, turn everything off please"):
+            self.assertTrue(home.good_night(normalize(text)), text)
+        for text in ("Good night, Sandra", "It was a good night", "Say good night to Alex", "Go to sleep"):
+            self.assertFalse(home.good_night(normalize(text)), text)
+
+    def test_the_line(self):
+        self.assertEqual(home.night_line(["x"], []), home.LINES["off"])
+        self.assertIn("heating not turn off", home.night_line(["x"], ["heating: SwitchBot didn't answer"]))
+        self.assertEqual(home.night_line([], ["lights: x"]), home.LINES["none"])
+
+
+class WhoTests(Base):
+    """Who may, and what "good night, Rocky" does, through his real listening code."""
+
+    def setUp(self):
+        super().setUp()
+        self.view, self.speaker, self.said = [], None, []
+        self.model = mock.AsyncMock(return_value=True)
+
+        async def nothing(*a, **k):
+            return None
+
+        async def say(line):
+            self.said.append(line)
+        roster = {"alex": {"name": "Alex", "home": True, "human": True},
+                  "walter": {"name": "Walter", "home": False, "human": False}}
+        for target, name, value in (
+                (people, "roster", lambda: roster), (people.recognizer, "during", lambda a, b: (self.view, False)),
+                (people.recognizer, "ready", True), (who, "asker", SimpleNamespace(
+                    current=lambda: self.speaker, hear=lambda turn, norm, at: self.is_(self.sounds, at=at))),
+                (main, "_call_until", 0.0), (main, "_home_ok_at", -1e9), (main, "awake_until", 0.0),
+                (main, "_called_at", 0.0), (main, "say", say), (main, "converse", self.model),
+                (main, "send_to_robot", nothing), (main, "wake_up", nothing), (main, "fall_asleep", nothing),
+                (main, "voice_turn", nothing), (main, "tracker", None),
+                (main, "game", main.pictionary.Game()), (main, "focus", main.focus_mode.Focus()),
+                (main, "watcher", main.watch_mode.Watcher()), (main, "first_hello", main.FirstHello(""))):
+            p = mock.patch.object(target, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+        self.sounds = None
+
+    def is_(self, name, how="voice", at=100.0):
+        self.speaker = who.Speaker(name, 0.9 if name else 0.0, None, how if name else "a voice he can't place", at, at)
+
+    def may(self, at=100.0, text="make it cozy"):
+        return main.home_allowed(at, text)
+
+    def test_by_voice(self):
+        for name, how, want in (("Alex", "voice", True), ("Walter", "voice", False), ("Alex", "said so", False),
+                                (None, "", False)):
+            self.is_(name, how)
+            self.assertEqual(self.may(), want, (name, how))
+
+    def test_an_unplaced_voice_needs_his_name_and_a_face(self):
+        self.is_(None)
+        self.view = ["Alex"]
+        self.assertFalse(self.may())                       # the TV, with Alex on the sofa
+        main._call_until = 105.0
+        self.assertTrue(self.may())
+        self.view = ["Walter"]
+        self.assertFalse(self.may())
+
+    def test_a_short_yes_right_after(self):
+        yes = lambda: setattr(self, "speaker", who.Speaker(None, 0.45, "Alex", "just spoke", 110.0, 110.0))
+        yes()
+        self.assertFalse(self.may(110.0, "yes please"))
+        self.is_("Alex")
+        self.assertTrue(self.may())
+        yes()
+        self.assertTrue(self.may(110.0, "yes please"))
+        self.assertFalse(self.may(110.0, "make it as warm as you can in here"))
+
+    def test_typed_yes_his_own_notes_no(self):
+        self.assertTrue(self.may(None))
+        self.assertFalse(self.may(None, "(Nobody said anything. Start a talk.)"))
+
+    def hear(self, text):
+        now = time.time()
+        asyncio.run(main._handle_heard((text, now, now, now, 1.0)))
+        time.sleep(0.12)
+
+    def test_he_wakes_for_im_home(self):
+        self.hear("Rocky, I'm home, can we make it nice and cozy?")
+        self.model.assert_called_once()
+
+    def test_he_sleeps_on_without_keys(self):
+        with mock.patch.dict(os.environ, {k: "" for k in home.KEYS}):
+            self.hear("Rocky, I'm home!")
+        self.model.assert_not_called()
+
+    def test_good_night(self):
+        self.sounds = "Alex"
+        self.hear("Good night, Rocky.")
+        self.assertEqual(self.said, [home.LINES["off"]])
+        self.assertEqual(self.cloud.ran, ["Rocky All Off"] * 2)
+        self.model.assert_not_called()
+
+    def test_good_night_from_the_tv(self):
+        self.hear("Good night, Rocky.")
+        self.assertEqual(self.said, [home.LINES["who"]])
+        self.assertEqual(self.cloud.ran, [])
+
+    def test_plain_sleep_leaves_the_house_alone(self):
+        self.sounds = "Alex"
+        self.hear("Hey Rocky, go to sleep.")
+        self.assertEqual(self.said, [main.personality.LINES["sleep"]])
+        self.assertEqual(self.cloud.ran, [])
+
+
+if __name__ == "__main__":
+    unittest.main()
