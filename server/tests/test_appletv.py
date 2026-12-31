@@ -35,13 +35,13 @@ class PickTests(unittest.TestCase):
 class HeardTests(unittest.TestCase):
     def test_misheard_requests(self):
         with mock.patch.dict(os.environ, {"APPLE_TV_ID": "x", "APPLE_TV_KEY": "y"}):
-            for said in ("posta TV", "Paws for TV.", "Pause the T.V.", "pose the TV please", "Here are Rocky's paws the TV"):
+            for said in ("posta TV", "Paws for TV.", "Pause the T.V.", "pose the TV please", "Paul the TV", "Paul's the TV", "Boswell TV", "Here are Rocky's paws the TV"):
                 self.assertEqual(appletv.heard(said), "Pause the TV.", said)
             self.assertEqual(appletv.heard("Here are Rocky's turn on the TV."), "Turn on the tv.")
             self.assertEqual(appletv.heard("He Rocky switch the TV off"), "Switch the tv off.")
             for said in ("Don't pause the TV", "Why did you pause the TV?", "What is a paws?", "Post a letter",
                          "Did Rocky turn on the TV", "Alex asked Rocky to turn on the TV", "Turn on the TV",
-                         "Is there a post about TV?", "I paused the TV", ""):
+                         "Is there a post about TV?", "I paused the TV", "Play the TV", "Prime TV", "Put the TV on", "Open Pluto TV", "Pluto TV", "What about TV", ""):
                 self.assertEqual(appletv.heard(said), said)
         self.assertEqual(appletv.heard("posta TV"), "posta TV")       # no Apple TV here
 
@@ -57,7 +57,7 @@ class StandInTests(unittest.TestCase):
         self.env = Path(self.dir.name) / ".env"
         self.env.write_text("OTHER=kept\n")
         for p in (mock.patch.dict(os.environ, {"APPLE_TV_ID": "", "APPLE_TV_KEY": "", "APPLE_TV_VOLUME": ""}),
-                  mock.patch.object(appletv, "PRESS_S", 0), mock.patch.object(appletv, "FLAGS_S", 0.3), mock.patch.object(appletv, "WAKE_S", 0)):
+                  mock.patch.object(appletv, "PRESS_S", 0), mock.patch.object(appletv, "FLAGS_S", 0.3), mock.patch.object(appletv, "SETTLE_S", 0.05), mock.patch.object(appletv, "WAKE_S", 0)):
             p.start()
             self.addCleanup(p.stop)
         self.remote = appletv.AppleTV(self.scan, Path(self.dir.name) / "count")
@@ -83,7 +83,8 @@ class StandInTests(unittest.TestCase):
 
     def do(self, action, **args):
         with contextlib.redirect_stdout(io.StringIO()):
-            return self.remote.ability({"action": action, **args})
+            told, self.line = self.remote.ability({"action": action, **args})
+            return told
 
     def paired(self):
         self.assertTrue(self.pair())
@@ -108,6 +109,7 @@ class StandInTests(unittest.TestCase):
 
     def test_buttons(self):
         self.paired()
+        self.tv.state = None
         for action, sent in {"on": ["wake"], "off": ["sleep"], "play": ["play/pause"], "pause": ["play/pause"], "next": ["next"],
                              "previous": ["previous"], "home": ["home"], "back": ["menu"],
                              "louder": ["volume up"] * 6, "quieter": ["volume down"] * 6}.items():
@@ -138,8 +140,9 @@ class StandInTests(unittest.TestCase):
         self.tv.got.clear()
         self.assertIn("from 17 to 10", self.do("volume", level=10))
         self.assertEqual(self.tv.got, ["volume down"] * 7)
-        self.assertIn("from 10 to 25", said := self.do("volume", level=90))   # never far up at once
-        self.assertIn("as far as you go", said)
+        self.assertIn("from 10 to 25", self.do("volume", level=90))   # never far up at once
+        self.assertIn("as far as I go", self.line)
+        self.assertIn("I count TV at 25", self.line)
         self.tv.got.clear()
         self.assertIn("shows 40", self.do("volume", now=40))
         self.assertEqual(self.tv.got, [])
@@ -158,18 +161,38 @@ class StandInTests(unittest.TestCase):
             self.assertEqual(self.tv.got, ["wake", "volume to 35"])
             self.tv.got.clear()
             self.tv.state, self.tv.volume = 3, 0.2
-            self.do("on")                                  # on already: they may have set it so
+            with self.assertRaisesRegex(appletv.NotDone, "on already.*pause"):
+                self.do("on")                              # on already: they may have set it so
             self.assertEqual(self.tv.got, ["wake"])
+
+    def test_whether_its_awake(self):
+        self.assertIsNone(self.remote.awake())
+        self.paired()
+        self.assertTrue(self.remote.awake())
+        self.tv.state = 1
+        self.assertTrue(self.remote.awake())               # asked a moment ago
+        self.do("off")
+        self.assertFalse(self.remote.awake())
+        self.remote._awake = None
+        self.tv.silent = True
+        with mock.patch.object(appletv, "AWAKE_WAIT_S", 0.3):
+            self.assertIsNone(self.remote.awake())
+        self.assertEqual(self.tv.got, ["sleep"])
 
     def test_a_number_where_it_can(self):
         self.paired()
         self.tv.volume = 0.10
-        self.assertIn("to 20.", self.do("volume", level=20))
+        self.assertIn("at 20.", self.do("volume", level=20))
+        self.assertEqual(self.line, "TV says 20 now.")
         self.assertEqual(self.tv.got, ["volume to 20"])
-        self.assertIn("as far up as you go", self.do("volume", level=90))
+        self.assertIn("at 35", self.do("volume", level=90))
+        self.assertIn("as far up as I go", self.line)
         self.assertEqual(self.tv.got[1:], ["volume to 35"])
         self.do("volume", level=0)
-        self.assertEqual(self.tv.got[2:], ["volume to 0"])
+        self.assertEqual((self.tv.got[2:], self.line), (["volume to 0"], "TV says 0 now."))
+        self.tv.volume, self.tv.stuck = 0.3, True
+        self.do("volume", level=20)
+        self.assertEqual(self.line, "I ask for 20. TV says 30.")      # only what it says itself
         for level in (None, "loud"):
             with self.assertRaises(appletv.NotDone):
                 self.do("volume", level=level)
@@ -412,6 +435,7 @@ class StandIn:
     def __init__(self):
         self.got, self.state, self.apps, self.gone, self.silent = [], 3, APPS, False, False
         self.loop, up = asyncio.new_event_loop(), threading.Event()
+        self.stuck = False
         self.links, self.talks, self.listening, self.volume = [], [], 0, None     # (volume: 0 to 1, or it has none)
 
         def run():
@@ -519,8 +543,8 @@ class StandIn:
                 elif what == "_mcc" and c["_mcc"] == 5:
                     answer = {"_vol": tv.volume}
                 elif what == "_mcc" and c["_mcc"] == 6:
-                    tv.volume = c["_vol"]
-                    tv.got.append(f"volume to {round(tv.volume * 100)}")
+                    tv.volume = tv.volume if tv.stuck else c["_vol"]
+                    tv.got.append(f"volume to {round(c['_vol'] * 100)}")
                     self.offers()
                 elif what == "_mcc":
                     tv.got.append(media[c["_mcc"]])

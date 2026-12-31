@@ -1220,7 +1220,9 @@ ABILITIES = {
     # the computer abilities (computer.py) are plain functions: no event loop, nothing sent to the robot
     **{name: (lambda fn: lambda args: (fn(args), None))(fn) for name, fn in computer.ACTIONS.items()},
     **{name: (lambda fn: lambda args: (fn(args), None))(fn) for name, fn in music.ABILITIES.items()},
-    **{name: (lambda fn: lambda args: (fn(args), None))(fn) for name, fn in appletv.ABILITIES.items()},
+    # (his line comes last, whether he said something before or not: only for a volume number)
+    "apple_tv": lambda args: (lambda told, line: (told, None, False, line) if line else (told, None))(
+        *appletv.controller.ability(args)),
     "home": lambda args: (lambda told, line: (told, None, False, line))(*home.controller.ability(args)),
 }
 
