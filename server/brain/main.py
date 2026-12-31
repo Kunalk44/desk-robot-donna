@@ -2106,7 +2106,8 @@ def home_allowed(spoken_at: float | None, question: str) -> bool:
 
 def home_known(spoken_at: float | None, question: str) -> bool:
     """Whether whoever asked may change things at home (home.py): someone who lives here, by their voice; or, when he
-    can't place the voice, one of them in view and his name said. Saying "I'm Alex" isn't enough. Typed on this
+    can't place the voice, one of them in view and his name said. Saying "I'm Alex" isn't enough, and neither is his name
+    alone while he can't tell people apart (right after a start). Typed on this
     computer: yes; a note from the brain itself, that nobody asked: no."""
     if spoken_at is None:
         return not from_us(question)
@@ -2116,8 +2117,6 @@ def home_known(spoken_at: float | None, question: str) -> bool:
         return s.name.lower() in crew
     if spoken_at >= _call_until:
         return False         # (without his name, a voice he can't place could be the TV)
-    if not voices.recognizer.voices.prints and not people.recognizer.ready:
-        return True          # he can't tell anyone apart: his name has to do
     view, _ = people.recognizer.during(spoken_at, time.time())
     return any(n.lower() in crew for n in view)
 
@@ -2127,7 +2126,7 @@ async def home_good_night(started_at: float, norm: str) -> str:
     who.asker.hear(await voice_turn(started_at), norm, started_at)
     if not home_allowed(started_at, norm):
         return home.LINES["who"]
-    return home.night_line(*await asyncio.get_running_loop().run_in_executor(None, home.controller.off))
+    return home.night_line(await asyncio.get_running_loop().run_in_executor(None, home.controller.off))
 
 
 def _ask_for_summary(prompt: str) -> str:
