@@ -9,3 +9,6 @@ numpy==2.5.2
 opencv-contrib-python==5.0.0.93  # face tracking (YuNet model in models/); the edition mediapipe needs, so only one
                                  # OpenCV gets installed (two editions side by side break each other)
 mediapipe==1.1.0        # what Rocky notices: faces, and hands for a wave (brain/perception.py)
+soco==0.33.4            # music on a Sonos speaker, over the home WiFi (brain/music.py)
+pyatv==0.18.0           # the Apple TV's remote, over the home WiFi (brain/appletv.py)
+srptools==1.0.1         # for pyatv: pairing breaks with 2.0.0

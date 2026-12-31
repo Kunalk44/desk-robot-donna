@@ -39,6 +39,9 @@ class Link {
 
   bool connected() const { return connected_; }
 
+  // Let the radio rest between the router's beacons (cooler, a little slower to hear the brain).
+  void setRest(bool on);
+
   // Robot → server. Text is sent as-is (should be JSON).
   void sendJson(const String& json);
   void sendState(float panDeg, const char* emotion);

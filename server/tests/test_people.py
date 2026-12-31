@@ -22,7 +22,10 @@ class FakeGallery:
     def second_best(self, feature, name):
         return -1.0
 
-    def add(self, name, feature):
+    def like(self, name, feature, *kinds):
+        return -1.0
+
+    def add(self, name, feature, kind="given"):
         self.added = getattr(self, "added", []) + [name]
 
 
@@ -38,32 +41,32 @@ def row(w=80):
 class NameTests(unittest.TestCase):
     def setUp(self):
         self.saved = config.HUMAN_NAME, config.HOUSEHOLD_RAW, config.FAMILY_RAW
-        config.HUMAN_NAME = "Kunal"
-        config.HOUSEHOLD_RAW = "Sonia (wife)"
-        config.FAMILY_RAW = "Ashwani (dad), Anjana (mom), Rahul (big brother), Harsh (little brother)"
+        config.HUMAN_NAME = "Alex"
+        config.HOUSEHOLD_RAW = "Sandra (wife)"
+        config.FAMILY_RAW = "Walter (dad), Nora (mom), Leo (uncle), Felix (cousin)"
 
     def tearDown(self):
         config.HUMAN_NAME, config.HOUSEHOLD_RAW, config.FAMILY_RAW = self.saved
 
     def test_parse(self):
-        self.assertEqual(people.parse("Ashwani (dad), Anjana (mom),Rahul, (x)"),
-                         [("Ashwani", "dad"), ("Anjana", "mom"), ("Rahul", "")])
+        self.assertEqual(people.parse("Walter (dad), Nora (mom),Leo, (x)"),
+                         [("Walter", "dad"), ("Nora", "mom"), ("Leo", "")])
         self.assertEqual(people.parse("Priya (friend, from work)"), [("Priya", "friend, from work")])
         self.assertEqual(people.parse(""), [])
 
     def test_roster_and_describe(self):
         r = people.roster()
-        self.assertEqual(list(r)[:2], ["kunal", "sonia"])
-        self.assertTrue(r["sonia"]["home"])
-        self.assertFalse(r["harsh"]["home"])
-        self.assertEqual(people.describe("Kunal"), "Kunal, your human")
-        self.assertEqual(people.describe("harsh"), "Harsh, Kunal's little brother")
+        self.assertEqual(list(r)[:2], ["alex", "sandra"])
+        self.assertTrue(r["sandra"]["home"])
+        self.assertFalse(r["felix"]["home"])
+        self.assertEqual(people.describe("Alex"), "Alex, your human")
+        self.assertEqual(people.describe("felix"), "Felix, Alex's cousin")
 
     def test_persona(self):
         text = people.persona()
-        self.assertIn("Sonia (Kunal's wife) also lives here and is crew", text)
-        self.assertIn("Ashwani (Kunal's dad), Anjana (Kunal's mom), Rahul (Kunal's big brother), "
-                      "Harsh (Kunal's little brother)", text)
+        self.assertIn("Sandra (Alex's wife) also lives here and is crew", text)
+        self.assertIn("Walter (Alex's dad), Nora (Alex's mom), Leo (Alex's uncle), "
+                      "Felix (Alex's cousin)", text)
         self.assertIn("Anyone else is a guest", text)
 
     def test_note_and_arrival(self):
@@ -73,17 +76,17 @@ class NameTests(unittest.TestCase):
         arrived = []
         r.on_arrival = arrived.append
         now = time.time()
-        r.gallery = FakeGallery([("Sonia", 0.8), (None, 0.1)])
+        r.gallery = FakeGallery([("Sandra", 0.8), (None, 0.1)])
         r.see(None, [row(), row(), row(w=20)], now)            # the tiny face is ignored
-        self.assertEqual(arrived, ["Sonia"])
-        self.assertEqual(r.note(now), "(Faces your camera recognizes right now, may be wrong: Sonia, Kunal's wife, "
+        self.assertEqual(arrived, ["Sandra"])
+        self.assertEqual(r.note(now), "(Faces your camera recognizes right now, may be wrong: Sandra, Alex's wife, "
                                       "and one person you don't recognize.)")
-        r.gallery = FakeGallery([("Sonia", 0.8)])
+        r.gallery = FakeGallery([("Sandra", 0.8)])
         r.see(None, [row()], now + 60)                          # still here a minute later: no second hello
-        self.assertEqual(arrived, ["Sonia"])
-        r.gallery = FakeGallery([("Sonia", 0.8)])
+        self.assertEqual(arrived, ["Sandra"])
+        r.gallery = FakeGallery([("Sandra", 0.8)])
         r.see(None, [row()], now + 60 + config.GREET_AFTER_S)   # back after a long while: hello again
-        self.assertEqual(arrived, ["Sonia", "Sonia"])
+        self.assertEqual(arrived, ["Sandra", "Sandra"])
         self.assertEqual(r.note(now + 10_000), "")              # no one in view lately: nothing to say
 
     def test_off_says_nothing(self):
@@ -100,6 +103,9 @@ class LearnTests(unittest.TestCase):
         self.dir = tempfile.TemporaryDirectory()
         self.patch = mock.patch.object(people, "PEOPLE_DIR", Path(self.dir.name))
         self.patch.start()
+        human = mock.patch.object(config, "HUMAN_NAME", "Alex")
+        human.start()
+        self.addCleanup(human.stop)
         self.saved = config.LEARN_FACES
         config.LEARN_FACES = True
         self.r = people.Recognizer()
@@ -116,31 +122,31 @@ class LearnTests(unittest.TestCase):
         self.r.gallery = FakeGallery(answers)
         with mock.patch("builtins.print"):
             self.r.see(self.img, rows, now)
-        return sorted(p.name for p in (Path(self.dir.name) / "Kunal").glob("auto-*.jpg"))
+        return sorted(p.name for p in (Path(self.dir.name) / "Alex").glob("auto-*.jpg"))
 
     def test_learns_when_sure_and_alone(self):
         now = 1_800_000_000.0
-        self.assertEqual(len(self.look([("Kunal", 0.65)], [row(100)], now)), 1)
-        self.assertEqual(self.r.gallery.added, ["Kunal"])
-        self.assertEqual(len(self.look([("Kunal", 0.65)], [row(100)], now + 60)), 1)       # not again so soon
-        self.assertEqual(len(self.look([("Kunal", 0.65)], [row(100)], now + people.LEARN_EVERY + 1)), 2)
+        self.assertEqual(len(self.look([("Alex", 0.65)], [row(100)], now)), 1)
+        self.assertEqual(self.r.gallery.added, ["Alex"])
+        self.assertEqual(len(self.look([("Alex", 0.65)], [row(100)], now + 60)), 1)       # not again so soon
+        self.assertEqual(len(self.look([("Alex", 0.65)], [row(100)], now + people.LEARN_EVERY + 1)), 2)
 
     def test_skips_unsure_crowded_small_or_same(self):
         now = 1_800_000_000.0
-        self.assertEqual(self.look([("Kunal", 0.45)], [row(100)], now), [])                # not sure enough
-        self.assertEqual(self.look([("Kunal", 0.95)], [row(100)], now), [])                # nothing new in it
-        self.assertEqual(self.look([("Kunal", 0.65)], [row(50)], now), [])                 # too small
-        self.assertEqual(self.look([("Kunal", 0.65), ("Kunal", 0.65)], [row(100), row(100)], now), [])  # two faces
+        self.assertEqual(self.look([("Alex", 0.45)], [row(100)], now), [])                # not sure enough
+        self.assertEqual(self.look([("Alex", 0.95)], [row(100)], now), [])                # nothing new in it
+        self.assertEqual(self.look([("Alex", 0.65)], [row(50)], now), [])                 # too small
+        self.assertEqual(self.look([("Alex", 0.65), ("Alex", 0.65)], [row(100), row(100)], now), [])  # two faces
         config.LEARN_FACES = False
-        self.assertEqual(self.look([("Kunal", 0.65)], [row(100)], now), [])                # turned off
+        self.assertEqual(self.look([("Alex", 0.65)], [row(100)], now), [])                # turned off
 
     def test_keeps_only_the_newest(self):
-        folder = Path(self.dir.name) / "Kunal"
+        folder = Path(self.dir.name) / "Alex"
         folder.mkdir()
         for i in range(people.LEARN_KEEP):
             (folder / f"auto-20260101-0000{i:02d}.jpg").write_bytes(b"x")
         (folder / "mine.jpg").write_bytes(b"x")                                           # his own photos stay
-        autos = self.look([("Kunal", 0.65)], [row(100)], 1_800_000_000.0)
+        autos = self.look([("Alex", 0.65)], [row(100)], 1_800_000_000.0)
         self.assertEqual(len(autos), people.LEARN_KEEP)
         self.assertNotIn("auto-20260101-000000.jpg", autos)
         self.assertTrue((folder / "mine.jpg").exists())
@@ -153,9 +159,9 @@ class RememberTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d, mock.patch.object(people, "PEOPLE_DIR", Path(d)):
             r = people.Recognizer()
             blank = cv2.imencode(".jpg", np.full((240, 320, 3), 128, np.uint8))[1].tobytes()
-            self.assertEqual(r.remember("Harsh", [blank], "little brother"), (0, 0))
-            self.assertEqual((Path(d) / "Harsh" / "relation.txt").read_text().strip(), "little brother")
-            self.assertEqual(people.describe("Harsh", {}), "Harsh, little brother")
+            self.assertEqual(r.remember("Felix", [blank], "cousin"), (0, 0))
+            self.assertEqual((Path(d) / "Felix" / "relation.txt").read_text().strip(), "cousin")
+            self.assertEqual(people.describe("Felix", {}), "Felix, cousin")
 
 
 if __name__ == "__main__":

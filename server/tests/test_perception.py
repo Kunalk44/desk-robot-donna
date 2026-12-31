@@ -64,6 +64,29 @@ class FakeHands:
         return SimpleNamespace(hand_landmarks=[lm], gestures=[[SimpleNamespace(category_name=self.category, score=0.9)]])
 
 
+class StopSignTests(unittest.TestCase):
+    def test_a_hand_held_up_while_he_talks(self):
+        def stops(looks):
+            p = P.Perception(eyes=None)
+            return [i for i, (palm, talking) in enumerate(looks) if p._stop_sign(palm, talking)]
+        self.assertEqual(stops([(True, True)] * 8), [2])                  # once
+        self.assertEqual(stops([(True, False)] * 8), [])                  # he isn't talking
+        self.assertEqual(stops([(True, True), (True, True), (False, True)] * 3), [])    # just passing by
+
+    def test_only_a_hand_near_a_face(self):
+        p, face = P.Perception(eyes=None), (300, 100, 50, 60)
+        self.assertFalse(p._by_a_face((380, 120, 40, 60), 100.0))          # nobody seen
+        p.heads = lambda: (99.0, [face])
+        self.assertTrue(p._by_a_face((380, 120, 40, 60), 100.0))
+        self.assertTrue(p._by_a_face((290, 60, 120, 170), 100.0))          # held out, in front of it
+        self.assertFalse(p._by_a_face((10, 400, 40, 60), 100.0))           # across the room
+        p.heads = lambda: (99.0, [(200, 100, 18, 24)])                    # someone three meters away
+        self.assertTrue(p._by_a_face((225, 110, 16, 22), 100.0))
+        p.heads = lambda: (99.0, [face])
+        self.assertFalse(p._by_a_face((380, 120, 10, 12), 100.0))          # far too small
+        self.assertFalse(p._by_a_face((380, 120, 40, 60), 105.0))          # they've been gone a while
+
+
 class WaveTests(unittest.TestCase):
     def run_looks(self, hands, awake=False):
         import cv2

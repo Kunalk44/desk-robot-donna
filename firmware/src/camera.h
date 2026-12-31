@@ -25,10 +25,13 @@ class Camera {
   bool setStreamSize(const char* size);
   const char* streamSize() const;
   bool streaming() const { return streaming_; }
+  // The sensor's clock in MHz (the camera task applies it). It takes pictures all the time and we send only some, so
+  // a slower clock is what makes the sensor itself work less.
+  void setClock(int mhz) { clockWanted_ = mhz; }
 
   // Copies the newest unsent JPEG into `out` (capacity `cap`); returns its
-  // size, or 0 if there's nothing new or it didn't fit.
-  size_t takeFrame(uint8_t* out, size_t cap);
+  // size, or 0 if there's nothing new or it didn't fit. `takenMs`: when the sensor began it, in millis().
+  size_t takeFrame(uint8_t* out, size_t cap, uint32_t* takenMs = nullptr);
 
   uint32_t framesCaptured() const { return captured_; }
 
@@ -57,12 +60,17 @@ class Camera {
   uint8_t* latest_ = nullptr;      // PSRAM
   size_t latestCap_ = 0;
   volatile size_t latestLen_ = 0;
+  volatile uint32_t latestMs_ = 0;
   volatile bool fresh_ = false;
   volatile uint32_t captured_ = 0;
   portMUX_TYPE lock_ = portMUX_INITIALIZER_UNLOCKED;
   volatile int snapWanted_ = -1;   // a framesize_t, or -1
   volatile int streamSize_ = 0;    // framesize_t of the stream (set to FRAMESIZE_QVGA in begin())
   volatile bool streamSizeChanged_ = false;
+  volatile int clockWanted_ = 20;  // MHz
+  int clock_ = 20;                 // what the sensor runs at now
+  void standby(bool on);           // camera task only
+  bool standby_ = false;           // sensor powered down: nobody wants pictures
   uint8_t* snap_ = nullptr;        // PSRAM
   volatile size_t snapLen_ = 0;
   volatile bool snapReady_ = false;

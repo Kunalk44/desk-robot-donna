@@ -17,12 +17,12 @@ class CharacterTests(unittest.TestCase):
     def test_household_is_crew(self):
         saved = config.HOUSEHOLD_RAW, config.FAMILY_RAW
         try:
-            config.HOUSEHOLD_RAW, config.FAMILY_RAW = "Sonia", ""
-            self.assertIn("Sonia also lives here and is crew", personality._household())
-            config.HOUSEHOLD_RAW, config.FAMILY_RAW = "Sonia (wife)", "Ashwani (dad), Harsh (little brother)"
+            config.HOUSEHOLD_RAW, config.FAMILY_RAW = "Sandra", ""
+            self.assertIn("Sandra also lives here and is crew", personality._household())
+            config.HOUSEHOLD_RAW, config.FAMILY_RAW = "Sandra (wife)", "Walter (dad), Felix (cousin)"
             text = personality._household()
-            self.assertIn(f"Sonia ({config.HUMAN_NAME}'s wife) also lives here", text)
-            self.assertIn(f"Ashwani ({config.HUMAN_NAME}'s dad), Harsh ({config.HUMAN_NAME}'s little brother)", text)
+            self.assertIn(f"Sandra ({config.HUMAN_NAME}'s wife) also lives here", text)
+            self.assertIn(f"Walter ({config.HUMAN_NAME}'s dad), Felix ({config.HUMAN_NAME}'s cousin)", text)
             config.HOUSEHOLD_RAW, config.FAMILY_RAW = "", ""
             self.assertIn("Anyone else is a guest", personality._household())
         finally:

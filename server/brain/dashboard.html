@@ -637,6 +637,12 @@
         </div>
         <div class="card">
           <h2 class="label"><span>Head</span><span class="sub" id="headnote"></span></h2>
+          <div class="notice" id="tiltlock" role="status" hidden>
+            <p>His head didn't tilt when told to, twice in a row, so it stays still until a tilt check passes. Is something blocking it, or loose? Watch him during both of these.</p>
+            <p class="hint" id="tiltnote"></p>
+            <div class="row"><button type="button" id="tiltcheck">Check the tilt</button>
+            <button type="button" id="tiltfree">Try to free it slowly</button></div>
+          </div>
           <div class="field"><label class="k" for="pan">Pan</label><input type="range" id="pan" min="-95" max="95" step="1" value="0"><span class="v" id="panv">0°</span></div>
           <div class="field"><label class="k" for="tilt">Tilt</label><input type="range" id="tilt" min="-85" max="85" step="1" value="0"><span class="v" id="tiltv">0°</span></div>
           <div class="row">
@@ -652,6 +658,24 @@
             <button type="button" class="astro" id="sleepbtn">Go to sleep</button>
           </div>
           <p class="hint">Asleep, his screen shows the clock and weather.</p>
+        </div>
+        <div class="card" id="hellocard" hidden>
+          <h2 class="label"><span>First hello</span><span class="sonar-state" id="hellostate">—</span></h2>
+          <div class="row">
+            <button type="button" class="primary" id="hellobtn">Get ready</button>
+            <button type="button" id="hellotry">Practice out loud</button>
+          </div>
+          <p class="hint" id="hellonote"></p>
+        </div>
+        <div class="card" id="memcard" hidden>
+          <h2 class="label"><span>Long memory</span><span class="sonar-state" id="memstate">—</span></h2>
+          <h3 class="label">People</h3>
+          <ul class="results" id="mempeople" aria-live="polite"></ul>
+          <h3 class="label">Notes and talks</h3>
+          <ul class="results" id="memlist" aria-live="polite"></ul>
+          <p class="hint">Notes and conversation summaries, kept only on this computer. Private ones show only whose they
+            are; only their person hears them. Deleting a person deletes their profile and memories (a guest's voice,
+            and the face pictures he took, too); face photos you added stay in server/people/. Delete anything here; by voice: "forget that", "what do you know about me?"</p>
         </div>
         <div class="card">
           <h2 class="label"><span>Focus</span><span class="sonar-state" id="focusstate">—</span></h2>
@@ -726,6 +750,22 @@
           <div class="set"><label class="check"><input type="checkbox" name="vision.perception" aria-describedby="vphint"> Notice faces and waves</label>
             <p class="hint" id="vphint">Two small models on this computer (nothing leaves it): faces (smiling, looking at him, how far; a one-line note next to the picture when you ask what he sees) and hands, for a wave. Objects and what you hold he reads from the picture itself.</p>
             <label class="check"><input type="checkbox" name="vision.gestures"> A wave wakes him</label></div>
+          <div class="set"><label for="panleft">Furthest he turns to his left</label>
+            <div class="slide"><input type="range" id="panleft" name="vision.pan_left" min="20" max="95" step="1"><output for="panleft" data-unit="°"></output></div>
+            <label for="panright">Furthest he turns to his right</label>
+            <div class="slide"><input type="range" id="panright" name="vision.pan_right" min="20" max="95" step="1" aria-describedby="panhint"><output for="panright" data-unit="°"></output></div>
+            <p class="hint" id="panhint">For every move of his head, from the next one on. 95° is all his neck can do.</p></div>
+          <div class="set"><label for="tiltup">Highest he looks up</label>
+            <div class="slide"><input type="range" id="tiltup" name="vision.tilt_up" min="15" max="85" step="1"><output for="tiltup" data-unit="°"></output></div>
+            <label for="tiltdown">Lowest he looks down</label>
+            <div class="slide"><input type="range" id="tiltdown" name="vision.tilt_down" min="15" max="85" step="1" aria-describedby="tilthint"><output for="tiltdown" data-unit="°"></output></div>
+            <p class="hint" id="tilthint">For every move of his head. 85° is all his neck can do.</p></div>
+          <div class="set"><label class="check"><input type="checkbox" name="rocky.openers" aria-describedby="ophint"> Starts a conversation when you look at him</label>
+            <p class="hint" id="ophint">After about 2 seconds, at most every 10 minutes, less often if nobody answers, and not within 5 minutes of a talk with him, unless it's to go on with that talk. Not while people are talking or music plays, not in the night hours, and not for an hour after "be quiet". Needs "Notice faces and waves".</p>
+            <label class="check"><input type="checkbox" name="rocky.openers_asleep" aria-describedby="oahint"> Also while he sleeps</label>
+            <p class="hint" id="oahint">His camera comes on for a few seconds, about 5 times a minute, so he can take up to 15 seconds to notice you. It warms him up; he stops by himself at 70 °C.</p></div>
+          <div class="set"><label class="check"><input type="checkbox" name="vision.face_talker" aria-describedby="fthint"> Turn to whoever talks to him</label>
+            <p class="hint" id="fthint">Spoken to with no one he knows in view, he looks round until he finds a face he recognizes, then stays on it. "Rocky, stop following me" turns it off; "look at us when we talk" turns it on.</p></div>
           <fieldset class="set"><legend class="k">Camera stream</legend>
             <div class="choices"><label><input type="radio" name="vision.stream" value="vga"> Sharp (640×480)</label>
               <label><input type="radio" name="vision.stream" value="qvga"> Light (320×240, less WiFi)</label></div></fieldset>
@@ -778,8 +818,13 @@
             <div class="choices"><label><input type="radio" name="rocky.languages" value="en" aria-describedby="langhint"> English</label>
               <label><input type="radio" name="rocky.languages" value="en_hi_pa" aria-describedby="langhint"> English, Hindi and Punjabi</label></div>
             <p class="hint" id="langhint">With Hindi and Punjabi he answers in whichever you spoke, still as himself. He takes about a second to hear you instead of a third of one, and the first start downloads a bigger speech model (about 500 MB).</p></fieldset>
+          <fieldset class="set"><legend class="k">Who can say yes to an update</legend>
+            <div class="choices"><label><input type="radio" name="rocky.updates_by" value="household" aria-describedby="updhint"> Your household</label>
+              <label><input type="radio" name="rocky.updates_by" value="owner" aria-describedby="updhint"> Only you</label>
+              <label><input type="radio" name="rocky.updates_by" value="anyone" aria-describedby="updhint"> Anyone</label></div>
+            <p class="hint" id="updhint">Say "hey Rocky, check for updates". He only ever installs versions you approved beforehand. The first two need him to see a face he knows. Anyone can ask him to restart.</p></fieldset>
           <div class="set"><label class="check"><input type="checkbox" name="rocky.body_language" aria-describedby="bodyhint"> Body language</label>
-            <p class="hint" id="bodyhint">Small head moves that go with how he feels while he talks, and a glance up while he thinks. He keeps still while asleep, while following your face, and while he takes a picture.</p></div>
+            <p class="hint" id="bodyhint">Small head moves while he talks, bigger ones with his catchphrases ("amaze amaze"), and a glance up while he thinks. He keeps still while asleep, while following your face, and while he takes a picture.</p></div>
         </fieldset>
 
         <fieldset class="card">
@@ -1373,6 +1418,7 @@ const FaceKit = (() => {
     { sec: "listening", key: "VAD_THRESHOLD",    name: "Hears speech above",   help: "lower = more sensitive",       min: 0.1, max: 0.95, step: 0.05 },
     { sec: "listening", key: "TURN_THRESHOLD",   name: "Sure you're finished", help: "raise if he cuts you off",     min: 0.1, max: 0.95, step: 0.05 },
     { sec: "listening", key: "TURN_MAX_SILENCE", name: "Longest pause",        help: "seconds he waits when unsure", min: 0.5, max: 6,    step: 0.1, unit: " s" },
+    { sec: "listening", key: "NEARBY_LEVEL",     name: "Ignores talk quieter than", help: "0 = hears the whole room · \u201chey\u201d + his name always works", min: 0, max: 0.2, step: 0.001 },
   ];
   const VOICE = [
     { sec: "voice", key: "TTS_LEVEL",       name: "Voice level", help: "loudness he's held to",                  min: 0.08, max: 0.40, step: 0.01 },
@@ -1609,6 +1655,8 @@ const FaceKit = (() => {
     clearTimeout(headTimer);
     headTimer = setTimeout(() => act("head", { pan: +$("pan").value, tilt: +$("tilt").value }), 120);
   }
+  $("tiltcheck").onclick = () => act("neck_check", { axis: "tilt", reach: 30 });
+  $("tiltfree").onclick = () => act("tilt_free", {});
   for (const id of ["pan", "tilt"]) {
     $(id).addEventListener("input", headChanged);
     $(id).addEventListener("pointerdown", () => dragging.add(id));
@@ -1626,6 +1674,77 @@ const FaceKit = (() => {
   $("sleepbtn").onclick = () => act("sleep", { on: true }, NAME + " is going to sleep");
   $("focusbtn").onclick = () => status.focus?.active ? act("focus", { on: false }, "Focus session ended")
     : act("focus", { on: true, minutes: +$("focusmin").value }, "Focus session started");
+
+  // ── the first hello ────────────────────────────────────────────────────
+  $("hellobtn").onclick = () => act("first_hello", { do: status.first_hello?.armed ? "cancel" : "arm" },
+    status.first_hello?.armed ? "Called off" : NAME + " is watching");
+  $("hellotry").onclick = () => act("first_hello", { do: "practice" }, "Practicing");
+  function renderHello(h) {
+    $("hellocard").hidden = !h;
+    if (!h) return;
+    const st = $("hellostate");
+    st.textContent = h.armed ? mmss(h.left_s) + " left" : h.done ? "done" : "not yet";
+    st.className = "sonar-state" + (h.armed ? " hot" : "");
+    $("hellobtn").textContent = h.armed ? "Call it off" : h.done ? "Set it up again" : "Get ready";
+    $("hellonote").textContent = h.armed ? `He looks asleep, and watches for ${h.name}. If he doesn't notice, say "hey ${NAME}, meet ${h.name}".`
+      : h.done ? `He has met ${h.name}.`
+      : (h.stopped ? `Stopped watching: ${h.stopped}. ` : "") + `One special greeting for ${h.name}, once. Practicing doesn't use it up.`;
+  }
+
+  // ── long memory ────────────────────────────────────────────────────────
+  let memShown = ""; let memPeopleShown = "";
+  function renderMemory(m) {
+    $("memcard").hidden = !m || !m.on;
+    if (!m || !m.on) return;
+    const items = [...m.notes.map(n => ({ id: n.id, at: n.confirmed || n.created,
+                     text: (n.about === "household" ? "Household" : n.about) + (n.private ? ": a private note" : ": " + n.text) })),
+                   ...m.summaries.map(x => ({ id: x.id, at: x.at,
+                     text: new Date(x.at * 1000).toLocaleDateString() + " talk with " + ((x.people || []).join(", ") || "someone")
+                           + (x.private ? ": private" : ": " + x.text) }))].sort((a, b) => b.at - a.at);
+    $("memstate").textContent = (m.mode === "full" ? "full: " : "only when asked: ") + m.notes.length + " notes"
+      + (m.mode === "full" || m.summaries.length ? ", " + m.summaries.length + " talks" : "");
+    const day = t => t ? new Date(t * 1000).toLocaleDateString() : "";
+    const ppl = (m.people || []).map(p => {
+      const mine = m.notes.filter(n => n.about.toLowerCase() === p.name.toLowerCase());
+      const likes = mine.filter(n => n.kind === "like" && !n.private).map(n => n.text);
+      const follow = mine.filter(n => n.kind === "follow_up" && !n.private).map(n => n.text);
+      const hidden = mine.filter(n => n.private).length;
+      return { name: p.name, kind: p.kind, text: [
+        p.name + (p.relation ? " (" + p.relation + ")" : "") + (p.kind === "guest" ? ", guest" : ""),
+        p.kind === "owner" ? "built Rocky" : p.first_met ? "met " + day(p.first_met) : "not met yet",
+        p.last_talked ? "last talked " + day(p.last_talked) : "",
+        likes.length ? "likes: " + likes.join("; ") : "",
+        follow.length ? "follow up: " + follow.join("; ") : "",
+        mine.length - likes.length - follow.length - hidden > 0 ? (mine.length - likes.length - follow.length - hidden) + " other notes" : "",
+        hidden ? hidden + " private" : "",
+        "face: " + (p.face_photos ? p.face_photos + " photos" : "no photos") + (p.face_learned ? " + learned" : ""),
+        "voice: " + (p.voice ? "known" : "not taught")].filter(Boolean).join(" · ") };
+    });
+    const pkey = ppl.map(p => p.text).join("|");
+    if (pkey !== memPeopleShown) {
+      memPeopleShown = pkey;
+      $("mempeople").replaceChildren(...ppl.map(p => {
+        const li = document.createElement("li"), span = document.createElement("span"), b = document.createElement("button");
+        span.textContent = p.text; b.type = "button"; b.textContent = "Delete";
+        const keeps = p.kind === "guest" ? "Their voice, the pictures he took of them and what he learned of their face go too; photos you added stay."
+          : "Their voice and face stay. To delete a voice, they say: Hey Rocky, forget my voice.";
+        b.onclick = () => { if (confirm("Delete " + p.name + "'s profile and everything Rocky remembers about them?\n\n" + keeps))
+          act("memory", { person: p.name }, "Deleted " + p.name + "'s profile and memories"); };
+        li.append(span, " ", b); return li;
+      }));
+    }
+    const key = items.map(i => i.id).join();
+    if (key === memShown) return;   // only redraw when something changed
+    memShown = key;
+    const ul = $("memlist");
+    ul.replaceChildren(...items.map(i => {
+      const li = document.createElement("li"), span = document.createElement("span"), b = document.createElement("button");
+      span.textContent = i.text; b.type = "button"; b.textContent = "Delete";
+      b.onclick = () => act("memory", { delete: i.id }, "Deleted");
+      li.append(span, " ", b); return li;
+    }));
+    if (!items.length) { const li = document.createElement("li"); li.textContent = "Nothing remembered yet."; ul.append(li); }
+  }
 
   // ── focus mode ─────────────────────────────────────────────────────────
   const mmss = s => Math.floor(s / 60) + ":" + String(Math.floor(s % 60)).padStart(2, "0");
@@ -1718,7 +1837,7 @@ const FaceKit = (() => {
     const pc = s.computer?.last;
     if (pc && pcSeen !== undefined && pc[1] !== pcSeen) toast(`${NAME} on your computer: ${pc[0]}`);
     pcSeen = pc ? pc[1] : null;
-    renderFocus(s.focus);
+    renderFocus(s.focus); renderHello(s.first_hello); renderMemory(s.memory);
     const linked = !!s.robot, fresh = s.frame_age_s != null && s.frame_age_s < 3;
     $("link").textContent = linked ? "on WiFi" : "not connected"; $("link").className = "v" + (linked ? " good" : " warn");
     $("fps").textContent = fresh ? s.fps + " fps" : "no signal"; $("fps").className = "v" + (fresh ? "" : " warn");
@@ -1731,6 +1850,10 @@ const FaceKit = (() => {
     $("viewport").classList.toggle("dark", !fresh); $("viewport").classList.toggle("speaking", !!s.speaking);
     $("framenote").textContent = fresh ? "" : "no fresh frame";
     const pan = s.pan ?? 0, tilt = s.tilt ?? 0;
+    $("tiltlock").hidden = !s.tilt_locked;
+    $("tiltcheck").disabled = $("tiltfree").disabled = !!s.neck_busy || !linked;
+    $("tiltnote").textContent = s.neck_busy ? "Trying…" : s.tilt_free ? (s.tilt_free.ok ? "It moves again. Check the tilt next." : "Last try: " + s.tilt_free.why + ".")
+      : s.neck_check && !s.neck_check.ok ? "Last check: " + s.neck_check.why + "." : "";
     $("rpan").textContent = "pan " + Math.round(pan) + "°"; $("rtilt").textContent = "tilt " + Math.round(tilt) + "°";
     $("rtrack").textContent = s.tracking ? "face locked" : s.tracking_enabled ? "looking for a face" : s.head_held ? "holding" : "not tracking";
     $("rtrack").className = s.tracking ? "" : "off";
@@ -1738,11 +1861,11 @@ const FaceKit = (() => {
     if (!dragging.has("pan")) { $("pan").value = Math.round(pan); $("panv").textContent = Math.round(pan) + "°"; }
     if (!dragging.has("tilt")) { $("tilt").value = Math.round(tilt); $("tiltv").textContent = Math.round(tilt) + "°"; }
     if (s.camera_rotate != null) $("rotv").textContent = s.camera_rotate + "°";
-    if (s.limits) { $("pan").min = -s.limits.pan; $("pan").max = s.limits.pan; $("tilt").min = s.limits.tilt[0]; $("tilt").max = s.limits.tilt[1]; }
+    if (s.limits) { $("pan").min = s.limits.pan[0]; $("pan").max = s.limits.pan[1]; $("tilt").min = s.limits.tilt[0]; $("tilt").max = s.limits.tilt[1]; }
     paintRange($("pan")); paintRange($("tilt"));
     // the camera HUD: pan along the bottom, tilt up the side, the reticle locks on a face
-    const pl = s.limits?.pan || 95, [t0, t1] = s.limits?.tilt || [-85, 85];
-    $("pangauge").style.left = Math.min(100, Math.max(0, (pan + pl) / (2 * pl) * 100)) + "%";
+    const [p0, p1] = s.limits?.pan || [-95, 95], [t0, t1] = s.limits?.tilt || [-85, 85];
+    $("pangauge").style.left = Math.min(100, Math.max(0, (pan - p0) / (p1 - p0) * 100)) + "%";
     $("tiltgauge").style.top = Math.min(100, Math.max(0, (t1 - tilt) / (t1 - t0 || 1) * 100)) + "%";
     $("viewport").classList.toggle("locked", !!s.tracking);
     $("hudfps").textContent = fresh ? s.fps + " fps" : "";
@@ -1776,7 +1899,7 @@ const FaceKit = (() => {
     wrap.innerHTML = `<label class="k" for="${id}">${d.name}</label>
       <div class="slide"><input type="range" id="${id}" name="${d.sec}.${d.key}" min="${d.min}" max="${d.max}" step="${d.step}"><output for="${id}"></output></div>
       <p class="hint" style="margin:0">${d.help}</p>`;
-    const out = wrap.querySelector("output"); out.dataset.unit = d.unit || ""; out.dataset.fixed = d.step >= 1 ? "0" : d.step < 0.1 ? "2" : "1";
+    const out = wrap.querySelector("output"); out.dataset.unit = d.unit || ""; out.dataset.fixed = d.step >= 1 ? "0" : d.step < 0.01 ? "3" : d.step < 0.1 ? "2" : "1";
     into.appendChild(wrap);
   }
   TUNES.forEach(d => sliderRow($("tunes"), d)); VOICE.forEach(d => sliderRow($("voicetunes"), d));
@@ -1881,7 +2004,7 @@ const FaceKit = (() => {
   form.addEventListener("change", ev => { if (ev.target.type !== "range") changed(ev.target, 0); });
   form.addEventListener("submit", ev => ev.preventDefault());
   $("advanced").addEventListener("input", ev => changed(ev.target, 350));
-  $("advreset").onclick = () => save({ listening: { VAD_THRESHOLD: null, TURN_THRESHOLD: null, TURN_MAX_SILENCE: null },
+  $("advreset").onclick = () => save({ listening: { VAD_THRESHOLD: null, TURN_THRESHOLD: null, TURN_MAX_SILENCE: null, NEARBY_LEVEL: null },
                                        voice: { TTS_LEVEL: null, TTS_HIGHPASS_HZ: null, TTS_PRESENCE_DB: null } }, "listening")
                                  .then(() => toast("Back to the defaults · restart the server to apply them"));
   $("tzauto").onclick = () => { $("tz").value = ""; save({ clock: { timezone: "" } }, "clock"); };

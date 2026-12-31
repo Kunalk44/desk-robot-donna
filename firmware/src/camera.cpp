@@ -72,6 +72,8 @@ bool Camera::initSensor() {
   cfg.pin_pwdn = PIN_PWDN;
   cfg.pin_reset = PIN_RESET;
   cfg.xclk_freq_hz = 20000000;
+  clock_ = 20;
+  standby_ = false;
   cfg.pixel_format = PIXFORMAT_JPEG;
   // Buffers sized for the biggest still (UXGA, 1600x1200); the stream runs at VGA or QVGA (the brain picks) and a
   // snapshot switches up for one frame.
@@ -105,12 +107,13 @@ void Camera::setStreaming(bool on, float fps) {
   streaming_ = on;
 }
 
-size_t Camera::takeFrame(uint8_t* out, size_t cap) {
+size_t Camera::takeFrame(uint8_t* out, size_t cap, uint32_t* takenMs) {
   size_t n = 0;
   portENTER_CRITICAL(&lock_);
   if (fresh_ && latestLen_ <= cap) {
     n = latestLen_;
     memcpy(out, latest_, n);
+    if (takenMs != nullptr) *takenMs = latestMs_;
     fresh_ = false;
   }
   portEXIT_CRITICAL(&lock_);
@@ -172,9 +175,29 @@ void Camera::takeSnapshot() {
   lastGoodMs_ = millis();
 }
 
+// The sensor takes pictures nonstop (and gets hot) even when nobody reads them, so while there's no stream it powers
+// down. OV5640 only: its SYSTEM_CTRL0 register, bit 6. If it doesn't come back, the no-frames check restarts it.
+void Camera::standby(bool on) {
+  sensor_t* s = esp_camera_sensor_get();
+  if (s == nullptr || s->id.PID != OV5640_PID) return;
+  s->set_reg(s, 0x3008, 0x40, on ? 0x40 : 0);
+  standby_ = on;
+  if (!on) {
+    vTaskDelay(pdMS_TO_TICKS(30));
+    for (int i = 0; i < 3; ++i) {   // an old one, then exposure settling
+      camera_fb_t* fb = esp_camera_fb_get();
+      if (fb == nullptr) break;
+      esp_camera_fb_return(fb);
+    }
+  }
+  lastGoodMs_ = millis();
+  Serial.printf("camera: %s\n", on ? "off" : "on");
+}
+
 void Camera::taskEntry(void* self) { static_cast<Camera*>(self)->task(); }
 
 void Camera::task() {
+  uint32_t idleSinceMs = millis();
   for (;;) {
     uint32_t now = millis();
     if (!ok_) {                                   // not up yet (or a restart failed): retry every 3 s
@@ -182,6 +205,7 @@ void Camera::task() {
       vTaskDelay(pdMS_TO_TICKS(100));
       continue;
     }
+    if (standby_ && (streaming_ || snapWanted_ >= 0)) standby(false);
     if (snapWanted_ >= 0) {
       takeSnapshot();
       continue;
@@ -195,18 +219,30 @@ void Camera::task() {
       lastGoodMs_ = millis();
       continue;
     }
+    if (clock_ != clockWanted_) {
+      clock_ = clockWanted_;
+      sensor_t* s = esp_camera_sensor_get();
+      if (s != nullptr && s->set_xclk != nullptr) s->set_xclk(s, LEDC_TIMER_2, clock_);
+      lastGoodMs_ = millis();
+      continue;
+    }
     if (!streaming_) {
       lastGoodMs_ = now;                          // idle is not a stall
+      if (!standby_ && now - idleSinceMs > 2000) standby(true);
       vTaskDelay(pdMS_TO_TICKS(50));
       continue;
     }
+    idleSinceMs = now;
     uint32_t t0 = millis();
     camera_fb_t* fb = esp_camera_fb_get();
     if (fb != nullptr) {
+      // The driver stamps a frame when the sensor starts it, with the clock millis() counts.
+      uint32_t takenMs = static_cast<uint32_t>(fb->timestamp.tv_sec * 1000LL + fb->timestamp.tv_usec / 1000);
       if (fb->len <= latestCap_) {
         portENTER_CRITICAL(&lock_);
         memcpy(latest_, fb->buf, fb->len);
         latestLen_ = fb->len;
+        latestMs_ = takenMs;
         fresh_ = true;
         portEXIT_CRITICAL(&lock_);
         captured_ = captured_ + 1;

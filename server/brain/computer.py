@@ -351,8 +351,11 @@ class Computer:
     def switched_off(self, args: dict) -> str:
         if self.enabled:
             return "Computer control is on now: use the computer abilities you have."
-        return ("Computer control is switched off. Tell your human they can turn on \"Let Rocky use my computer\" in "
-                "the dashboard settings.")
+        return ("You can't do that yet: opening things on the computer is switched off, and looking things up online is "
+                "something you haven't learned. Your WiFi and internet are fine, so never say they are off. Say plainly, "
+                "in one short line, that you can't look that up (or open that) yet, then answer from what you know if "
+                "you can. Only if they wanted something opened or played on the computer: they can turn on \"Let Rocky "
+                "use my computer\" in the dashboard settings.")
 
     # ── helpers ──
 
@@ -529,8 +532,10 @@ def tools(c: Computer) -> list[dict]:
     of pretending."""
     if not c.enabled:
         return [_fn("use_computer", "Call this whenever your human asks you to do something on their computer "
-                    "(look something up online, open a website or app, music, volume). You can, but the switch for it "
-                    "is off right now. Call it before saying anything; the result says how they turn it on.",
+                    "(open a website or app, music, volume) or to look something up online. Not for the weather: that "
+                    "is your weather ability. Not to check your WiFi: if you can hear them, you are connected; just say "
+                    "so. You can't do these right now. Call it before saying anything; the result "
+                    "says what to tell them.",
                     {"what": {"type": "string", "description": "what they asked for"}}, [])]
     sites = list({**SITES, **c.bookmarks})
     out = [

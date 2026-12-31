@@ -1,12 +1,13 @@
 """Body language (brain/body.py): the moves it sends, that he always comes back, and when he must keep still."""
 
 import asyncio
+import time
 import unittest
 from unittest.mock import patch
 
 from brain import body as body_mod, config
 from brain.body import Body
-from brain.tracker import Motion
+from brain.tracker import Motion, Tracker, View
 
 
 class FakeTracker:
@@ -14,6 +15,15 @@ class FakeTracker:
         self.pan, self.tilt = pan, tilt
         self.motion = {"pan": Motion(config.TRACK_PAN_SPEED, config.TRACK_PAN_ACCEL),
                        "tilt": Motion(config.TRACK_TILT_SPEED, config.TRACK_TILT_ACCEL)}
+        self.enabled = self.attending = self.tilt_locked = False
+        self._move = self._rescue = self._top = self._check = None
+        self.stuck_until = 0.0
+        self.view, self.offset = View(), (0.0, 0.0)
+
+    def may_tilt(self, to=None):
+        return True
+
+    lean, _offset, _aim_tilt, clock = Tracker.lean, Tracker._offset, Tracker._aim_tilt, staticmethod(time.time)
 
 
 class Robot:
@@ -188,7 +198,7 @@ class BodyTests(unittest.TestCase):
             await asyncio.sleep(0.3)
             n = len(robot.sent)
             b.feel("sad")
-            await asyncio.sleep(0.5)
+            await asyncio.sleep(1.5)        # (a small move already under way ends first: up to 1.1 s)
             later = robot.sent[n:]
             b.quiet()
             await asyncio.sleep(0.2)
@@ -198,7 +208,7 @@ class BodyTests(unittest.TestCase):
         self.assertEqual(robot.last("tilt"), 0.0)
 
     def test_stays_inside_the_neck_limits(self):
-        robot, _, b = self.make(pan=config.TRACK_PAN_LIMIT, tilt=config.TRACK_TILT_MAX)
+        robot, _, b = self.make(pan=config.TRACK_PAN_MAX, tilt=config.TRACK_TILT_MAX)
 
         async def go():
             b.speaking("excited")
@@ -208,9 +218,19 @@ class BodyTests(unittest.TestCase):
         run(go())
         for axis, deg in robot.sent:
             if axis == "pan":
-                self.assertLessEqual(abs(deg), config.TRACK_PAN_LIMIT)
+                self.assertLessEqual(abs(deg), config.TRACK_PAN_MAX)
             else:
                 self.assertLessEqual(deg, config.TRACK_TILT_MAX)
+
+    def test_a_nod_that_is_back_where_it_began_was_no_rest(self):
+        m = Motion(config.TRACK_TILT_SPEED, config.TRACK_TILT_ACCEL)
+        t = m.t
+        m.set_target(-7.0, t + 1.0)
+        m.set_target(0.0, t + 1.3)
+        m.advance(t + 1.7)
+        self.assertEqual(m.pos, 0.0)
+        self.assertFalse(m.rested(t + 1.0))
+        self.assertTrue(m.rested(t + 1.62))
 
 
 if __name__ == "__main__":

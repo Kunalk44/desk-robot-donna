@@ -53,10 +53,16 @@ def rotate_jpeg(jpeg: bytes, deg: int, mirror: bool = False) -> bytes:
     return out.tobytes() if ok else jpeg
 
 
+def upright(jpeg: bytes) -> bytes:
+    """A picture as it came from the robot, turned the way the head is built."""
+    return rotate_jpeg(jpeg, config.CAMERA_ROTATE, config.CAMERA_MIRROR)
+
+
 class Eyes:
     def __init__(self) -> None:
         self.jpeg: bytes = b""          # newest raw frame from the robot
         self.frame_at = 0.0
+        self.taken_at: float | None = None   # when the camera took it, if the robot says (but not the WiFi's share)
         self.frame_seq = 0
         self.display: bytes = b""       # what the browser shows (annotated if a tracker runs)
         self.display_seq = 0
@@ -73,12 +79,14 @@ class Eyes:
         self._cond = threading.Condition()
 
     # ── robot → server ──────────────────────────────────────────────────────
-    def push_frame(self, jpeg: bytes) -> None:
+    def push_frame(self, jpeg: bytes, age: float | None = None) -> None:
+        """age: how old the picture was when the robot sent it, in seconds (firmware 0.4.7; None: it didn't say)."""
         jpeg = rotate_jpeg(jpeg, config.CAMERA_ROTATE, config.CAMERA_MIRROR)
         now = time.time()
         with self._cond:
             self.jpeg = jpeg
             self.frame_at = now
+            self.taken_at = now - age if age is not None and age < 5 else None
             self.frame_seq += 1
             self.frames += 1
             self._fps_window.append(now)
@@ -207,6 +215,7 @@ class Eyes:
                 elif self.path == "/status":
                     st = {
                         "fps": round(eyes.fps(), 1),
+                        "frame_late_s": round(eyes.frame_at - eyes.taken_at, 3) if eyes.taken_at else None,
                         "frame_age_s": round(time.time() - eyes.frame_at, 1) if eyes.frame_at else None,
                         "frames": eyes.frames,
                         "temperature_c": eyes.temperature,

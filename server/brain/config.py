@@ -33,12 +33,12 @@ ROBOT_NAME = CHARACTER["name"] if CHARACTER else "Rocky"
 # HUMAN_NAME in server/.env; "friend" until you do. Read once at start: the character prompt is built from it.
 HUMAN_NAME = _settings.load()["rocky"]["human_name"] or os.environ.get("HUMAN_NAME", "friend")
 
-# Other people who live with you (comma-separated, e.g. "Sonia"), as HOUSEHOLD in server/.env. Rocky treats them as
-# crew he knows by name, not as guests. He can't tell voices apart yet, so he asks when it matters who is talking.
-# Each name can say who they are in brackets: "Sonia (wife)".
+# Other people who live with you (comma-separated, e.g. "Sandra"), as HOUSEHOLD in server/.env. Rocky treats them as
+# crew he knows by name, not as guests. He asks when it matters who is talking and he can't tell.
+# Each name can say who they are in brackets: "Sandra (wife)".
 HOUSEHOLD_RAW = os.environ.get("HOUSEHOLD", "")
 HOUSEHOLD = [re.sub(r"\s*\(.*", "", n).strip() for n in re.split(r",(?![^()]*\))", HOUSEHOLD_RAW) if n.strip()]
-# Family who don't live with you, same way: "Ashwani (dad), Anjana (mom)". Rocky knows them by name (and, with
+# Family who don't live with you, same way: "Walter (dad), Nora (mom)". Rocky knows them by name (and, with
 # photos in server/people/, by face: brain/people.py).
 FAMILY_RAW = os.environ.get("FAMILY", "")
 
@@ -47,10 +47,31 @@ FAMILY_RAW = os.environ.get("FAMILY", "")
 # GREET_AFTER_S away (only while he's awake and not busy).
 FACE_RECOGNITION = os.environ.get("FACE_RECOGNITION", "on").strip().lower() not in ("off", "0", "false", "no")
 GREET_AFTER_S = 30 * 60
+# The first hello (brain/first_hello.py): FIRST_HELLO=<name> in server/.env gives that person (their folder's name in
+# server/people/) one special greeting, once, when you say you're ready. FIRST_HELLO_SCRIPT picks the words.
+FIRST_HELLO = os.environ.get("FIRST_HELLO", "").strip()
+FIRST_HELLO_SCRIPT = os.environ.get("FIRST_HELLO_SCRIPT", "eyes").strip().lower()
+# He's a gift for them: what for ("Christmas"). He learns that only once the first hello has happened.
+FIRST_HELLO_GIFT = os.environ.get("FIRST_HELLO_GIFT", "").strip()
+FIRST_HELLO_MINUTES = 60    # how long he watches for them once you've said so
+FIRST_HELLO_FPS = 2         # pictures a second meanwhile: he's asleep, so he stays cool
+FIRST_HELLO_SIZE = "vga"    # bigger pictures than the everyday stream: he knows a face from about twice as far
 # Rocky keeps learning faces: now and then, when he's sure who he's looking at, he saves that camera picture to their
 # folder (server/people/<name>/auto-*.jpg, the newest 20 kept), so he keeps up with haircuts, glasses and light.
 # LEARN_FACES=off in server/.env turns it off.
 LEARN_FACES = os.environ.get("LEARN_FACES", "on").strip().lower() not in ("off", "0", "false", "no")
+
+# A face he can't place (across the room it's only some 30 pixels) gets a sharp still, now and then, to tell who it is
+# (brain/closer.py). CLOSER_LOOKS=off in server/.env turns it off.
+CLOSER_LOOKS = os.environ.get("CLOSER_LOOKS", "on").strip().lower() not in ("off", "0", "false", "no")
+
+# Voice recognition (brain/voices.py): who is talking, for whoever recorded their voice ("hey Rocky, learn my voice").
+# All on this computer. VOICE_RECOGNITION=off in server/.env turns it off.
+VOICE_RECOGNITION = os.environ.get("VOICE_RECOGNITION", "on").strip().lower() not in ("off", "0", "false", "no")
+
+# He gets better at voices by himself: moments when the voice and the face are both surely the same person become
+# examples (numbers only, 12 a person; brain/who.py). LEARN_VOICES=off in server/.env turns it off.
+LEARN_VOICES = os.environ.get("LEARN_VOICES", "on").strip().lower() not in ("off", "0", "false", "no")
 
 # Language model. The brain speaks the OpenAI-style chat API, which
 # OpenRouter, Anthropic and OpenAI all serve, so pick a provider and put its
@@ -91,6 +112,10 @@ PORT = 8765
 #   REPLY_MAX_SENTENCES
 #                 the prompt asks for at most this many, and the server cuts
 #                 anything past it before it's spoken (keeps voice cost down).
+#   REPLY_FULL_WORDS
+#                 fewer words than this in those sentences ("Wrong. Was kite.
+#                 Two of five.") and he may go on, to twice as many sentences.
+#                 A story or a long answer: in proportion to its own limit.
 #   TTS_LEVEL     loudness the voice is held to (RMS, 0..1; see TTS_MAX_GAIN).
 #   TTS_HIGHPASS_HZ
 #                 bass cut before the speaker (24 dB/octave), 0 = off. Set for
@@ -109,6 +134,9 @@ TTS_ACTING = False  # the voice model performs [directions] and <whisper>...</wh
 TTS_TEMPERATURE = 0.4
 TTS_TOP_P = 0.6
 REPLY_MAX_SENTENCES = 3
+REPLY_FULL_WORDS = 30
+REPLY_STORY_SENTENCES = 8    # when they ask for a story
+REPLY_LONG_SENTENCES = 12    # when they ask for a long one ("tell me a long story", "in detail")
 TTS_LEVEL = 0.12
 TTS_HIGHPASS_HZ = 300.0
 TTS_PRESENCE_DB = 0.0
@@ -139,6 +167,13 @@ TTS_MAX_GAIN = 6.0
 # 9 dB gain asks for about 1.6 W into an 8 ohm speaker at full scale but stays clean only to about 1.4 W, and less
 # when the servos pull the 5 V supply down, so the very top is reserved: peaks stop about 2 dB short of it.
 TTS_PEAK = 0.8
+# Quieter to someone close by (loudness.py). The volume that's set is for LOUDNESS_FULL_M and farther.
+LOUDNESS_BY_DISTANCE = True
+LOUDNESS_FULL_M = 2.5
+LOUDNESS_DB = 3.0           # this much quieter each time the distance halves ...
+LOUDNESS_CLOSE_DB = 6.0     # ... and never more than this
+LOUDNESS_STEP_DB = 2.0      # the most it changes from one answer to the next
+LOUDNESS_NOISY = 0.008      # the room this loud when he was asked (a TV, music): no quieter than set
 # Diagnostics, both off by default so nothing is written to disk. DEBUG_SAVE_TTS
 # saves each spoken clip and its text to server/debug/tts/ (git-ignored, keeps
 # the last 30); DEBUG_TTS_CHECK also transcribes each clip afterwards to flag
@@ -181,7 +216,7 @@ STT_REVISIONS = {"base.en": "3d3d5dee26484f91867d81cb899cfcf72b96be6c",
 STT_REVISION = STT_REVISIONS.get(STT_MODEL)
 STT_THREADS = 8          # CPU threads for transcription (0 = library default of 4)
 # Name hint for the speech model: the robot's name, and the people in your life (HUMAN_NAME, HOUSEHOLD, FAMILY), so
-# "Sonia" doesn't come out as "Sony" or "Ashwani" as "a swanny".
+# "Sandra" doesn't come out as "Saundra" or "Nora" as "an aura".
 _STT_NAMES = [n for n in dict.fromkeys(
     [HUMAN_NAME if HUMAN_NAME != "friend" else ""] + HOUSEHOLD
     + [re.sub(r"\s*\(.*", "", n).strip() for n in re.split(r",(?![^()]*\))", FAMILY_RAW)]) if n]
@@ -216,10 +251,49 @@ TURN_THRESHOLD = 0.5
 # If you start talking again while Rocky is still thinking (before he speaks),
 # speech that lasts this long cancels his reply and he listens to the rest.
 CANCEL_MIN_SPEECH = 0.3
+# Only people nearby: talk quieter than this at the robot's mic counts as faraway (the next room) and is dropped on this
+# computer, never sent to the language model and its words never logged, unless it has "hey Rocky" in it: that works
+# from any distance, and for CALLED_S after it so does whoever said it. 0 = off: he takes in the whole room.
+# Homes differ: `python -m brain.nearby` measures yours; the dashboard has a slider (Settings > Advanced). The
+# computer's own mic has its own loudness, so there this doesn't apply.
+NEARBY_LEVEL = 0.0
+CALLED_S = 12.0
+CALLED_VAD = 0.25        # in that time speech begins at this score already, not VAD_THRESHOLD: a very soft question counts
+# While he's awake, a sentence without his name is for him only if something says so (main.py, _meant): it follows
+# what he said himself, or someone in view is turned to him while it's said. The rest is people talking to each other:
+# dropped like faraway talk. FOLLOW_UPS=any in server/.env: he answers everything he hears while awake.
+FOLLOW_UPS = os.environ.get("FOLLOW_UPS", "signs").strip().lower()
+REPLY_S = 8.0            # s after he stops talking in which what someone begins to say answers him ...
+UNSEEN_S = 10.0          # ... and s he stays up after talk that wasn't for him, with nobody in view
+# A TV or music with singing is speech that never pauses: he also looks for "hey Rocky" in the middle of it, about
+# twice a second, on this computer (ears.py). False = only once the sound pauses, or after 15 s of it.
+NAME_IN_NOISE = True
+# Stopping when someone talks over him (interrupt.py; needs firmware 0.4.7): "off", "measure" (he talks on, and
+# `python -m brain.interrupt` shows how well his own voice could be taken out of what he hears) or "on".
+INTERRUPT = os.environ.get("INTERRUPT", "off").strip().lower()
+INTERRUPT_S = 0.35            # talk over him this long stops him
+INTERRUPT_PAUSE_S = 0.5       # he leaves this much quiet between his sentences: his own voice hides yours otherwise ...
+INTERRUPT_PAUSE_TALK_S = 0.16 # ... and this much talk in such a quiet moment stops him,
+INTERRUPT_PAUSE_MORE_S = 0.5  # how much longer the next one is once someone seems to be talking in one
+INTERRUPT_AGAIN_S = 7.0       # half of that in two pauses in a row, no further apart, also does
+INTERRUPT_PAUSE_MIN = 0.006   # at least this loud (and INTERRUPT_OVER_ROOM)
+INTERRUPT_OVER_SELF = 2.5     # it has to be this many times as loud as what's usually left of his own voice,
+INTERRUPT_OVER_ROOM = 2.2     # ...as the TV or music was before he began,
+INTERRUPT_MIN = 0.012         # ...and at least this loud (the ears' levels, as in the log)
+MIC_GAIN = 6.0                # the firmware's (config.h): what it sends while he talks comes without it
 DEBUG_SAVE_UTTERANCE = ""  # set to "debug/last_utterance.wav" to keep the last thing heard, for mic tuning
 AWAKE_SECONDS = 60.0     # after "hey Rocky" he stays awake; each thing you say
                          # resets this clock, and when it runs out he dozes off
+STAY_UP_S = 120.0        # ... but not while he's facing someone he recognizes: this much later at most (0 = off),
+STAY_UP_MAX_C = 73.0     # and only while his chip is cooler than this
 _NAME = ROBOT_NAME.lower()
+# Openers (opener.py): look at him for a couple of seconds and he starts talking. Dashboard: Rocky card.
+OPENERS = True
+OPENERS_ASLEEP = False   # also while he's asleep: his camera then comes on briefly every few seconds (some heat)
+OPENERS_OFF_PHRASES = ["stop starting conversations", "don't start conversations", "do not start conversations",
+                       "only talk when i talk to you", "only speak when i speak to you"]
+OPENERS_ON_PHRASES = ["start conversations again", "you can start conversations", "you may start conversations"]
+HUSH_PHRASES = ["be quiet", "stop talking", "quiet please", "leave me alone", "shut up", "not now"]   # for an hour
 SLEEP_PHRASES = [        # any of these puts him to sleep until the next "hey <name>"
     f"{_NAME} sleep",
     f"{_NAME} go to sleep",
@@ -236,7 +310,14 @@ from .faces import EMOTIONS  # noqa: E402
 
 # Camera. The robot streams JPEGs while connected; the live view
 # is at http://localhost:<LIVE_VIEW_PORT>/ on this computer.
-CAMERA_FPS = 10
+CAMERA_FPS = 10             # pictures a second while the head follows a face, he watches for something, or focus mode
+# The rest of the time he sends fewer: sending them is what heats the chip most (it reached 84 C in the closed head
+# at a steady 10). See pace.py. "hey Rocky" always wakes him.
+CAMERA_FPS_AWAKE = 5
+CAMERA_FPS_ASLEEP = 0       # 0 = camera off (it gets hot): no waking him with a wave, no hello when you come back
+CAMERA_FPS_HOT = 2          # from CAMERA_HOT_C up, whatever he's doing, until he's down to CAMERA_COOL_C
+CAMERA_HOT_C = 75.0
+CAMERA_COOL_C = 70.0
 CAMERA_STREAM_SIZE = "vga"   # "vga" 640x480 (sharper face tracking, ~170 KB/s of WiFi) or "qvga" 320x240
 LIVE_VIEW_PORT = 8767   # the brain's own page + API. The launcher (server/launcher.py) serves the dashboard on 8766
                         # and passes these through; without the launcher, open this port directly
@@ -253,8 +334,8 @@ SEND_CAMERA_TO_BRAIN = True  # let Rocky see the camera at all (False = no pictu
 #                          stream frame: a sharp one makes every answer ~0.4 s slower
 #   PERCEPTION             watch the stream with two small local models (brain/perception.py): faces (a short
 #                          note next to the picture with questions about seeing) and hands (for a wave)
-#   GESTURE_REACTIONS      a wave wakes him (objects and what you hold come from the picture, read by the model)
-VISION_EVERY_QUESTION = True
+#   GESTURE_REACTIONS      a wave wakes him, an open hand held up while he talks stops him (objects and what you hold come from the picture, read by the model)
+VISION_EVERY_QUESTION = False
 SNAPSHOT_SIZE = "xga"
 PERCEPTION = True
 PERCEPTION_FPS = 8.0         # looks per second (hands every look; faces every other)
@@ -278,13 +359,16 @@ CAMERA_WORDS = [
     "who is this", "who is that", "who's this", "who's that", "who is here", "who's here", "who is with me",
     "recognize me", "recognise me", "recognize this", "recognise this", "recognize that", "recognise that",
     "describe what", "describe this", "describe that", "describe me", "describe my",
+    "my outfit", "my dress", "my shirt", "my hair", "my makeup", "my nails", "my sweater", "am i smiling",
+    "what do you think of this", "do you like this", "anyone here", "anybody here",
     # the camera, and places in view
+    "behind me", "next to me",
     "your camera", "the camera", "a picture", "a photo", "in front of you", "behind you", "on my desk",
     "on the desk", "in the room", "whiteboard", "on the screen", "on my screen",
     "read this", "read that", "read what", "can you read",
 ]
 
-# Body language (body.py): small head moves that go with his emotion while he talks, and a thinking glance while he
+# Body language (body.py): small head moves that go with his emotion and his catchphrases while he talks, and a thinking glance while he
 # works out a reply. Never while asleep, tracking, or while a look is taking its picture. Dashboard: Rocky card.
 BODY_LANGUAGE = True
 
@@ -342,14 +426,38 @@ PICTIONARY_IDLE_S = 300.0          # no new drawing for this long: the game is o
 # brain call, and Rocky can also switch it himself when asked in other words.
 TRACKING = False
 TRACK_ON_PHRASES = ["track me", "follow me", "watch me", "keep your eyes on me", "look at me"]
+# ... and these, said by themselves ("can you find me?", not "find me a recipe"), make him look for whoever says it.
+FIND_ME = (r"(?:(?:hey|rocky|please|can you|could you|will you|try to|now|just|okay|ok|no|come on|and|but|so) )*"
+           r"(?:(?:look at|look for|find|turn to|turn around to|turn towards|turn toward|face) (?:me|us)|"
+           r"(?:can|do) you see (?:me|us)|look (?:over )?here|where am i|(?:i am|i.?m|we are|we.?re) (?:over |right )?here|"
+           r"(?:why )?(?:are|aren.?t) you (?:not )?looking at (?:me|us)|you(?:.re| are)(?: not|n.?t) looking at (?:me|us))"
+           r"(?: (?:rocky|please|now|again|over here|right here|here|then|when i(?: am|.?m) talking))*")
+# "Find Sam", "can you look for Sam?" by itself: he looks for that person, if it's a name he knows (main.wanted_person).
+FIND_WHO = (r"(?:(?:hey|rocky|please|can you|could you|will you|would you|try to|go|now|just|okay|ok|no|not me|come on|and|"
+            r"but|so) )*(?:look at|look for|find|search for|turn to|(?:can|do) you see) (?P<who>\w+(?: \w+)??)"
+            r"(?: (?:for me|rocky|please|now|again|over there|there|here|then))*")
+# ... or somewhere in a longer sentence. The model answers that one, and he looks if it says so (main.promised_search).
+SEEK_WHO = (r"\b(?:look(?:ing)? (?:at|around for|for)|find(?:ing)?|search(?:ing)?(?: around| the room)?(?: for)?|turn to|see|"
+            r"where is|where.?s|locate|spot) (?:\w+ )?(?P<who>%s)\b(?!.?s\b)")
+# "No, turn around", "the other side": whoever he's looking at isn't the one, so he searches the other side first.
+_NO = r"(?:(?:hey|rocky|please|can you|could you|will you|now|just|okay|ok|no|not me|not there|wrong|and|but|so) )*"
+FIND_OTHER = (_NO + r"(?:turn (?:all the way )?around|(?:(?:look|turn|go|check|try|search) )?(?:(?:to|on|at|in) )?(?:the )?other "
+              r"(?:side|way|direction)|(?:i am|i.?m|we are|we.?re) (?:over )?(?:on the other side|behind you)|behind you|"
+              r"wrong (?:side|way|direction))(?: (?:rocky|please|now|again))*")
+# ... and these, only right after a search (main.OTHER_S): "that's not me".
+FIND_OTHER_AFTER = _NO + r"(?:not me|not there|wrong|(?:that is|that.?s|it.?s|i am|i.?m) not (?:me|there|here))(?: rocky)*"
+SEARCH_PROMISE = r"\b(?:search\w*|look|looking|find|finding|scan\w*|hunt\w*|seek\w*|check|checking)\b"
+SEARCH_YOU = r"\b(?:search\w*|look|looking|scan\w*|hunt\w*) (?:around )?for you\b|\bfind you(?: now| again)?$"
+SEARCH_DENIED = r"\b(?:not|no|never|cannot|can.?t|won.?t|don.?t|didn.?t|if|you find|you look|when)\b"
 TRACK_OFF_PHRASES = ["stop tracking", "stop following", "stop watching", "stop looking at me"]
 # What he says when tracking starts/stops: personality.py, LINES.
 # Camera field of view in HEAD degrees (how far the head turns to move something edge to edge), along the sensor's
-# long and short sides; the tracker swaps them itself when CAMERA_ROTATE turns the picture 90 degrees. Measured on
-# the V2 head by moving the head and matching the room between frames (the lens is much wider than its data sheet's
-# 62 / 48).
-TRACK_HFOV = 104.0
-TRACK_VFOV = 92.0
+# long and short sides; the brain swaps them itself when CAMERA_ROTATE turns the picture 90 degrees. Measured on this
+# robot on 2026-12-30 by turning the head and matching the room between pictures: 5.8 to 6.6 pixels a degree at the
+# middle of a 480 pixel wide picture. (The template's 104 / 92 is another lens: with it, every turn onto a face went
+# half as far again as it should.) neck.py measures it.
+TRACK_HFOV = 86.0
+TRACK_VFOV = 70.0
 # The V2 head holds the camera on its side, so the brain turns every frame upright as it arrives (before the
 # live view, face tracking and Rocky's own look at the camera use it). Degrees clockwise: 0, 90, 180 or 270.
 # The live view's Rotate button changes it until restart.
@@ -358,25 +466,59 @@ CAMERA_ROTATE = 270
 # a true view moves it left). Mirroring it back keeps Rocky's left and right true, for face tracking and for what
 # he says he sees. To check a new head: `pan 15` must shift the room LEFT in the picture, `tilt 15` DOWN.
 CAMERA_MIRROR = True
-TRACK_GAIN = 0.5           # fraction of the way to the face the head is sent per frame (lower = calmer)
-TRACK_DEADBAND = 0.05      # ignore errors smaller than this fraction of half-frame (~3 deg with the wide lens)
+TRACK_START = 9.0          # a face this many degrees off the middle is close enough: the head only turns beyond it.
+                           # Must be more than TRACK_PAN_PLAY is wrong by, or the head hunts from side to side.
+TRACK_PAN_PLAY = 8.0       # deg the pan gear turns before the head follows, after a change of direction. Kept below the
+                           # ~15 measured on 2026-12-30, so tightening the neck doesn't upset it (0 to 16 all work).
+                           # brain/neck.py measures it
 TRACK_PAN_SIGN = 1         # flip to -1 if the head turns AWAY from you
 TRACK_TILT_SIGN = 1        # flip to -1 if it nods the wrong way
 # The head's range, used everywhere the brain moves it (tracking, `look`, the dashboard's sliders, what the model
 # is told it can do).
-TRACK_PAN_LIMIT = 95.0     # must match PAN_MIN/MAX_DEG in firmware config.h
-TRACK_TILT_MIN = -85.0     # must match TILT_MIN/MAX_DEG in firmware config.h
-TRACK_TILT_MAX = 85.0
+PAN_REACH = 95.0           # all the neck can do: must match PAN_MIN/MAX_DEG in firmware config.h
+# How far he turns to his left (-) and right, whoever moves the head. Set in Settings > Vision (vision.pan_left, pan_right).
+TRACK_PAN_MIN, TRACK_PAN_MAX = -PAN_REACH, PAN_REACH
+# Tilt: the lowest and highest he looks, whoever moves the head. Set in Settings > Vision (vision.tilt_down, tilt_up);
+# the firmware's own limit is 85 each way (TILT_MIN/MAX_DEG), and by design the head clears 94 down and 99 up.
+# neck.measure_tilt() finds how far it really goes and still comes back. These are the settings' defaults: as far as
+# the real head has passed so far (2026-12-30). (settings.py has them too)
+TRACK_TILT_MIN = -57.0
+TRACK_TILT_MAX = 40.0
 TRACK_LOST_SECONDS = 4.0   # no face this long → he stops following and the head stays where it is
-# Face tracking's own tilt range, inside the head's +-85: plenty to follow a face without nodding right down.
-TRACK_FOLLOW_TILT = (-30.0, 60.0)
-# A frame shows where the head was a moment ago (exposure, JPEG, WiFi), and the head is still moving to where it
-# was last sent. The tracker keeps a copy of the firmware's motion (speed + acceleration limits, firmware config.h)
-# to know where the head pointed when each frame was taken, so it aims at where the face really is instead of
-# piling fresh moves on top of ones the camera hasn't seen yet (that overshoots and oscillates).
-TRACK_LATENCY_S = 0.3      # camera → brain delay plus servo lag, seconds (measured 0.18-0.38)
+TILT_HIGH = 20.0           # tipped back this far or more, its weight leans on the neck: on the way down up to the first
+TILT_HIGH_PLAY = 10.0      # ... this many deg are lost (measured 2026-12-30: 3 of 10 at 20 up, 6 at 30, 9 at 50)
+# Coming down from up there the head sometimes stays where it is, and the servo then ignores every command until its
+# signal has been off (2026-12-30, on Rocky). At level the robot switches the signal off after 1.5 s at rest
+# (firmware config.h, TILT_RELAX_MS). So: level, this long at rest, and level once more; that has always freed it.
+TILT_AGAIN_S = 2.5
+TILT_AGAIN_MAX = 2         # ... this often at most, then the head is left alone (tracker.tilt_locked)
+TILT_UP_MAX_S = 60.0       # looking up holds the motor under load: with no one there, he goes level after this long
+TILT_REST_S = 5.0          # the head didn't tilt when told to: no tilt is sent for this long. The second time in a row
+                           # the head is left alone until a tilt check passes (tracker.tilt_locked)
+# A frame shows where the head was a moment ago (exposure, JPEG, WiFi). The tracker keeps a copy of the firmware's
+# motion (speed + acceleration limits, firmware config.h), and only believes frames that arrive at least this long
+# after the head came to rest.
+TRACK_LATENCY_S = 0.4      # camera -> brain delay plus servo lag, seconds (measured 0.18-0.38)
 TRACK_PAN_SPEED, TRACK_PAN_ACCEL = 150.0, 450.0     # = PAN_MAX_SPEED, PAN_ACCEL
 TRACK_TILT_SPEED, TRACK_TILT_ACCEL = 160.0, 600.0   # = TILT_MAX_SPEED, TILT_ACCEL
+NECK_REST_S = 30.0         # the neck failed to turn three times in a row: only one try this often (tracker.RESTS)
+PAN_JAM_FAILS = 2          # this many times in a row ...
+PAN_JAM_FROM = 40.0        # it failed to turn from this far out or further: that side ends ...
+PAN_JAM_LESS = 20.0        # ... this many deg before that spot ...
+PAN_JAM_S = 1800.0         # ... for this long
+
+# Facing whoever talks to him (finder.py): spoken to and no one he knows in view, he looks round until he finds them,
+# then stays on them. Off until switched on: Settings > Vision, or "look at us when we talk".
+FACE_TALKER = False
+FACE_TALKER_ON_PHRASES = ["look at me when i talk", "look at us when we talk", "look at whoever"]
+FIND_MAX_S = 15.0          # the longest he looks round, once per time he's spoken to
+FIND_AGAIN_S = 8.0         # found no one: not again for this long, unless you say his name
+FIND_TILT = 15.0           # looks a little up: he sits on a desk, faces are above him
+
+def pan_in(deg: float) -> float:
+    """A pan command, kept inside how far he may turn."""
+    return max(TRACK_PAN_MIN, min(TRACK_PAN_MAX, deg))
+
 
 # How many conversation turns to remember before forgetting the oldest.
 MAX_HISTORY_TURNS = 20

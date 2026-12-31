@@ -2,11 +2,21 @@
 
 // desk-robot firmware for the V2 robot: printed pan/tilt neck (38/30 geared pan), 2.42" SSD1309 face, camera on
 // its side in the head, Dayton CE32A-8 speaker. V1 (Adafruit bracket, 1.3" SH1106) is the v1.0 tag.
-#define FW_VERSION "0.4.4"
+#define FW_VERSION "0.4.7"
 
 // Turn the WiFi transmit power down to 11 dBm while the router is loud (less heat). Full power made no difference to
 // the 2026-10-23 slow link (that was the power supply), so it stays on.
 #define WIFI_SAVE_TX_POWER 1
+
+// Cooler: the closed head traps the chip's heat (77 C and rising after 7 minutes, asleep at 2 pictures a second).
+// The chip runs at 160 MHz instead of 240. Asleep, and connected for 5 s, the WiFi radio also rests between the
+// router's beacons (a command then takes up to ~0.1-0.3 s longer to arrive) and the camera's clock is halved.
+// (At 80 MHz asleep, tried once on a weak signal, he didn't get back on WiFi. WiFi needs 80 at the very least.)
+// To go back: 240, 240, 0, 20.
+constexpr uint32_t CPU_MHZ_AWAKE = 160;
+constexpr uint32_t CPU_MHZ_ASLEEP = 160;
+#define WIFI_REST_ASLEEP 1
+constexpr int CAMERA_MHZ_ASLEEP = 10;      // 20 awake
 
 // ─── Pin map (XIAO ESP32S3 Sense) ────────────────────────────────────────────
 // Silkscreen label → GPIO number. The camera and PDM mic on the Sense
@@ -67,7 +77,9 @@ constexpr float PAN_GEAR_RATIO = 38.0f / 30.0f;  // head degrees per servo degre
 constexpr bool PAN_INVERT = false;      // flip if `pan 30` turns Rocky's LEFT (your right)
 constexpr float PAN_MAX_SPEED = 150.0f; // head deg/sec ceiling (the servo itself does ~120 servo deg/sec)
 constexpr float PAN_ACCEL = 450.0f;     // head deg/sec^2: how gently it speeds up and slows down
-constexpr float PAN_TRIM_DEG = 0.0f;    // SERVO degrees; 1 here moves the head 1.27. Keep it small: to
+// Both servos were centred with 1500 us pulses before assembly; this firmware's centre is 1450 us (500-2400 us over
+// 180 deg). 50 us = 50 / 1900 * 180 = 4.74 servo degrees, so the trims below put 0 back at 1500 us.
+constexpr float PAN_TRIM_DEG = 4.74f;   // SERVO degrees; 1 here moves the head 1.27. Keep it small: to
                                         // move home a long way, re-mesh the gears with the servo
                                         // centred instead
 
@@ -90,7 +102,7 @@ constexpr uint32_t TILT_REFRESH_MS = 0;
 constexpr uint32_t TILT_REFRESH_BURST_MS = 300;
 constexpr float TILT_MAX_SPEED = 160.0f;
 constexpr float TILT_ACCEL = 600.0f;
-constexpr float TILT_TRIM_DEG = 0.0f;   // tweak so the head sits level at 0
+constexpr float TILT_TRIM_DEG = 4.74f;  // tweak so the head sits level at 0
 constexpr bool TILT_INVERT = true;      // flip if `tilt 15` looks DOWN instead of up
 
 // First time on new hardware: try small moves (`pan 20`, `tilt 15`) before big

@@ -1,0 +1,105 @@
+"""A question all the way through main.converse(), to what he remembers of it afterwards: under whose name, or
+nobody's. Only the model, the voice and the robot are left out."""
+
+import asyncio
+import contextlib
+import io
+import json
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import numpy as np
+
+from brain import config, main, memory, people, voices, who
+from brain.voices import Turn
+
+ANN, ZED = np.eye(voices.SIZE, dtype=np.float32)[:2]
+
+
+class FakeReply:
+    text, pcm = "Answer: yes.", []
+
+    def __init__(self, loop, tl):
+        pass
+
+    def think_and_speak(self, *args):
+        FakeReply.saw = memory.context.speaker      # whose memories the reply could use
+        FakeReply.meanwhile()
+
+    async def play(self, interruptible):
+        return True
+
+
+class ConverseTests(unittest.TestCase):
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.voices, self.people = voices.Recognizer(), people.Recognizer()
+        self.voices.enabled = self.voices.ready = True
+        self.notebook = memory.Notebook(memory.Memory(Path(d.name) / "memory"))
+        FakeReply.meanwhile = staticmethod(lambda: None)
+
+        async def nothing(*a, **k):
+            return True
+        for target, name, value in (
+                (people, "PEOPLE_DIR", Path(d.name) / "people"), (voices, "recognizer", self.voices),
+                (people, "recognizer", self.people), (who, "asker", who.Asker()), (memory, "notebook", self.notebook),
+                (memory, "context", memory.Context()), (memory, "SUMMARIES", True), (main, "SpokenReply", FakeReply),
+                (main, "send_to_robot", nothing), (main, "clear_drawing", nothing), (main, "body", None),
+                (main, "perception", None), (main, "awake_until", 0.0), (config, "SEND_CAMERA_TO_BRAIN", False)):
+            p = mock.patch.object(target, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+        out = contextlib.redirect_stdout(io.StringIO())
+        out.__enter__()
+        self.addCleanup(out.__exit__, None, None, None)
+        self.voices.voices.save("Ann", ANN)
+
+    def ask(self, voice=None, text="what is a flange", score=1.0):
+        """Asked aloud in this voice, or typed (None)."""
+        at = None
+        if voice is not None:
+            at = time.time() - 3
+            voice = voices._unit(score * voice + np.sqrt(1 - score ** 2) * np.eye(voices.SIZE)[9])
+            self.voices._turns[at] = Turn(at, time.time(), 3.0, voice, self.voices.voices.match(voice), True)
+        self.assertTrue(asyncio.run(main.converse(text, spoken_at=at)))
+        return self.notebook.turns[-1]
+
+    def test_a_sure_voice_is_remembered_by_name(self):
+        self.assertEqual(self.ask(ANN), ("Ann", "what is a flange", FakeReply.text))
+        self.assertEqual(FakeReply.saw, "Ann")
+
+    def test_anyone_else_is_nobody(self):
+        for why, args in {"typed": (), "a voice he doesn't know": (ZED,), "only a likely voice": (ANN, "hi", 0.42),
+                          "only said so": (ZED, "i'm ann")}.items():
+            self.ask(ANN)                                    # (and not whoever asked before, either)
+            with mock.patch.object(people, "roster", lambda: {"ann": {"name": "Ann", "relation": "", "home": True,
+                                                                      "human": True}}):
+                self.assertIsNone(self.ask(*args)[0], why)
+            self.assertIsNone(FakeReply.saw, why)
+            who.asker._claims.clear()
+
+    def test_a_remark_of_his_own_meanwhile_changes_nothing(self):
+        def meanwhile():
+            memory.context.speaker = None
+        FakeReply.meanwhile = staticmethod(meanwhile)
+        self.assertEqual(self.ask(ANN)[0], "Ann")
+
+    def test_the_conversation_can_be_summarized(self):
+        self.ask(ANN)
+        self.ask()
+        prompts = []
+
+        def model(prompt):
+            prompts.append(prompt)
+            return json.dumps({"summary": "They talked about flanges.", "private": False, "notes": []})
+        self.assertTrue(self.notebook.summarize(model)["summary"])
+        self.assertIn("Ann: what is a flange", prompts[0])
+        self.assertIn("Someone (not sure who): what is a flange", prompts[0])
+
+
+if __name__ == "__main__":
+    unittest.main()

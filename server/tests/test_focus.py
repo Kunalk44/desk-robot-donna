@@ -122,7 +122,7 @@ def run_session(answers, minutes=1.0, busy=lambda: False, frame=b"jpeg"):
             for _ in range(500):
                 if not f.active and reacted[-1:] == ["done"] or f.error.startswith("OpenAI"):
                     break
-                await asyncio.sleep(0)
+                await asyncio.sleep(0.001)  # the look runs in a worker thread: give it real time
     asyncio.run(go())
     return f, reacted
 
@@ -206,7 +206,7 @@ class QuietDuringSessionTests(unittest.TestCase):
         async def go():
             with mock.patch.object(main, "converse", converse), mock.patch("builtins.print"):
                 main.focus.start(25)
-                await main._handle_heard((text, 0.0, 1.0, 1.0))
+                await main._handle_heard((text, 0.0, 1.0, 1.0, 1.0))
                 active = main.focus.active
                 main.focus.stop()
                 return active

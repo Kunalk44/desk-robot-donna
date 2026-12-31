@@ -28,6 +28,14 @@ void HomeScreen::begin() {
   xTaskCreatePinnedToCore(weatherTask, "weather", 8192, this, 1, &task_, 0);
 }
 
+// The local time, false until the clock is set. (Not getLocalTime(&t, 0): with no wait it says "not set" whenever the
+// millisecond ticks over between its two looks at millis(), and "SETTING THE CLOCK..." flashed up.)
+static bool localNow(struct tm* t) {
+  time_t now = time(nullptr);
+  localtime_r(&now, t);
+  return t->tm_year > 2016 - 1900;
+}
+
 void HomeScreen::startClock() { configTzTime(s_.tz, "pool.ntp.org", "time.google.com", "time.nist.gov"); }
 
 bool HomeScreen::applyJson(const char* json, bool save) {
@@ -175,7 +183,7 @@ bool HomeScreen::roamingNow() {
   if (roamCheckMs_ == 0 || now - roamCheckMs_ >= 1000) {
     roamCheckMs_ = now ? now : 1;
     struct tm t;
-    roamDay_ = !(getLocalTime(&t, 0) && isNight(t));   // no time yet: roam
+    roamDay_ = !(localNow(&t) && isNight(t));   // no time yet: roam
   }
   return roamDay_;
 }
@@ -195,7 +203,7 @@ void HomeScreen::draw() {
   portEXIT_CRITICAL(&lock_);
 
   struct tm t;
-  bool haveTime = getLocalTime(&t, 0);
+  bool haveTime = localNow(&t);
 
   // night: dim or dark (only once the clock knows what time it is)
   bool night = haveTime && isNight(t);
@@ -359,7 +367,7 @@ void HomeScreen::printStatus() {
   portEXIT_CRITICAL(&lock_);
   struct tm t;
   char now[32] = "not set yet";
-  if (getLocalTime(&t, 0)) strftime(now, sizeof(now), "%Y-%m-%d %H:%M:%S", &t);
+  if (localNow(&t)) strftime(now, sizeof(now), "%Y-%m-%d %H:%M:%S", &t);
   Serial.printf("home: time %s (tz %s), %s clock, weekday %s, showing %s\n", now, s.tz, s.h24 ? "24h" : "12h",
                 s.weekday ? "on" : "off", idleModeName(s.idle));
   Serial.printf("home: weather %s at %.4f, %.4f in %c every %u min; brightness %u%%, night %s %02u:%02u-%02u:%02u (%u%%)\n",

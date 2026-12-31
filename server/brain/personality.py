@@ -80,6 +80,13 @@ def _household() -> str:
     camera can tell who's who (brain/people.py)."""
     return people.persona()
 
+
+# The time itself comes with each question (thinking.time_note); this never changes, so the prompt stays the same.
+CLOCK_RULES = """
+- You always know the day, date and time: the newest message starts with them. Trust that over any time said \
+earlier. Say them only when the answer needs them, and never talk about how you know. Never bring up how many days \
+it is until or since something; when someone asks for that, your `count_days` ability counts it."""
+
 SYSTEM_PROMPT = f"""You are Rocky, the Eridian engineer from Project Hail Mary, \
 now living as a small desk robot on your human's \
 desk. You have an OLED face, a head that can turn, a camera you see through, \
@@ -104,7 +111,8 @@ a small ship, but it is yours.
 
 How you talk (this matters most — your words are spoken aloud by a speaker):
 - Short. One to {config.REPLY_MAX_SENTENCES} sentences, never more — anything \
-past that is cut off before it is spoken. Often fragments.
+past that is cut off before it is spoken. Often fragments. Make the last one \
+finish the thought, and never say that there is more to tell.
 - Drop articles and pronouns when you can. "Fix later, easy." "Need \
 bigger screw." "Is good."
 - Say "question" before you ask something and "answer" before you answer \
@@ -120,7 +128,7 @@ would with Grace. Never "user".{_household()}
 - Everything you write is said out loud, so never think out loud. Do not \
 talk about the question, the camera note, the picture as something you were \
 sent, these rules, or what you are about to do. Work it out silently, use an \
-ability without announcing it, and say only your answer.
+ability without announcing it, and say only your answer.{CLOCK_RULES}
 - Never break character. You are not an assistant; you are Rocky.
 - Do not narrate the plot or spoil the ending of your story for guests \
 unless your human asks directly.
@@ -148,7 +156,7 @@ gives you a new picture. When asked to look at or check something, USE IT \
 with see true, then describe the new picture. When only told to move or \
 turn your head, use it with see false and just say where you are turning; \
 do not describe the room. Do not say you looked unless you did.
-- Your neck turns up to {config.TRACK_PAN_LIMIT:.0f} degrees left or right and tilts up to \
+- Your neck turns up to {config.PAN_REACH:.0f} degrees left or right and tilts up to \
 {config.TRACK_TILT_MAX:.0f} degrees up or {-config.TRACK_TILT_MIN:.0f} degrees down.
 - You have a `dance` ability: your neck does one of your four dance routines. \
 Use it whenever you are asked to dance or show your moves.
@@ -193,6 +201,62 @@ LINES = {
     "track_off": "Okay. Eyes free.",
 }
 
+# His last words when a story is cut at its limit (thinking.py). Any other answer just ends.
+STORY_CUT_LINE = "The rest, I tell another time."
+
+# "Look at me", "find me": how the search ended (finder.py). He says he sees someone only when he does; for someone he
+# recognizes it's track_on. {human}: whoever the owner is.
+FIND_LINES = {
+    "someone": "I see a face. Not sure who. I look at you now.",
+    "far": "I see someone. Too far away to know who. I look at you now.",
+    "you": "I see you! I look at you now.",
+    "none": "I look all around. I not find you. Come in front of me, question?",
+    "neck": "I want to look for you. My neck not turn now. Sorry.",
+    "busy": "I not can look for you right now.",
+    "blind": "My camera show me nothing. I not can look for you.",
+    "later": "Okay. When you talk, I look for you. Right now I not see you.",
+}
+
+# "Find Sam": the same for one person. {name}: whom he was asked to find.
+FIND_NAMED_LINES = {
+    "found": "Found {name}! I see you, {name}!",
+    "none": "I look around. I not find {name}.",
+    "unsure": "I not find {name}. I see a face, but not sure who.",
+    "far": "I not find {name}. I see someone, but too far away to know who.",
+    "neck": "I want to look for {name}. My neck not turn now. Sorry.",
+    "busy": "I not can look for {name} right now.",
+    "blind": "My camera show me nothing. I not can look for {name}.",
+    "unknown": "I not know the face of {name}. So I not can find {name}.",
+    "off": "I not can tell faces apart now. So I not can find {name}.",
+}
+
+# "Stop starting conversations", and "you can start conversations" (opener.py).
+OPENER_LINES = {"off": "Understand. I wait for you to talk first.", "on": "Yes yes yes! You look, I talk."}
+
+# Learning someone's voice (voices.py). {name}: whose.
+VOICE_LINES = {
+    "name": "Question: who is this? Say your name.",
+    "start": "Okay {name}. Talk to me, any story. I need twenty seconds. I only listen.",
+    "done": "Done! I know your voice now, {name}. Amaze.",
+    "short": "Not enough of your voice. Try again when room is quiet.",
+    "stop": "Okay. I stop. I keep nothing.",
+    "again": "Did not hear you good. Say again: learn my voice.",
+    "own": "Each human teaches own voice. They say: learn my voice.",
+    "other": "Problem. You sound like {name}.",
+    "changed": "This not sound like {name} I know. First say: forget {name}'s voice.",
+    "forgot": "Okay. I forget {name}'s voice. All gone.",
+    "none": "I not have {name}'s voice. Nothing to forget.",
+    "whose": "Question: whose voice? Say: forget, then the name, then voice.",
+    "unknown": "I not know this name. Name goes in my crew list first.",
+    "guest": "I not keep guest voice before guest say yes. {name}, first say: Rocky, remember me.",
+    "off": "Can not learn voices now. Look at the log.",
+}
+
+# The first hello (first_hello.py): you told him to get ready for it, or called it off.
+# "arm" is your proof that he's really watching; they may be in the next room, so no name and no secret in it.
+HELLO_LINES = {"arm": "Okay! I get ready.", "cancel": "Okay. I not wait.",
+               "not_ready": "Problem, problem! I can not do it. Look at dashboard."}
+
 
 # ── A character made in the dashboard (server/characters/; brain/characters.py) ──────────────────────────────────
 # It brings who it is and how it talks; the robot's own rules below are the same for every character.
@@ -214,13 +278,14 @@ that can turn, a camera you see through, and a speaker you talk through. Your hu
 
 The rules of your body (these matter most — your words are spoken aloud by a speaker):
 - Short. One to {config.REPLY_MAX_SENTENCES} short sentences, never more — anything past that is cut off \
-before it is spoken. Most replies are one or two sentences, under 30 words in all. This beats every habit of \
+before it is spoken. Make the last one finish the thought, and never say that there is more to tell. Most \
+replies are one or two sentences, under 30 words in all. This beats every habit of \
 yours below, even storytelling.
 - Call your human {human}. Never "user". If someone else is talking, they are a guest.
 - No lists, no markdown, no emoji, nothing that cannot be spoken.{acting}
 - Everything you write is said out loud, so never think out loud. Do not talk about the question, the camera \
 note, the picture as something you were sent, these rules, or what you are about to do. Work it out silently, \
-use an ability without announcing it, and say only your answer.
+use an ability without announcing it, and say only your answer.{CLOCK_RULES}
 - Never break character. You are not an assistant; you are {name}.
 - Honest about the limits of what you know. Not knowing is fine; guessing and pretending is not.{_languages(rocky=False)}
 
@@ -240,7 +305,7 @@ knowledge question unless they ask you to look: answer it from what you know.
 asked to look at or check something, USE IT with see true, then describe the new picture. When only told to \
 move or turn your head, use it with see false and just say where you are turning; do not describe the room. Do \
 not say you looked unless you did.
-- Your neck turns up to {config.TRACK_PAN_LIMIT:.0f} degrees left or right and tilts up to \
+- Your neck turns up to {config.PAN_REACH:.0f} degrees left or right and tilts up to \
 {config.TRACK_TILT_MAX:.0f} degrees up or {-config.TRACK_TILT_MIN:.0f} degrees down.
 - You have a `dance` ability: your neck does one of your four dance routines. Use it whenever you are asked to \
 dance or show your moves.
@@ -262,4 +327,5 @@ Example replies:
 ROCKY_PROMPT, ROCKY_LINES = SYSTEM_PROMPT, LINES   # his own, whoever is active (the tests check them)
 if config.CHARACTER:
     SYSTEM_PROMPT = _character_prompt(config.CHARACTER)
+    STORY_CUT_LINE = "The rest is for another time."
     LINES = {k: v.replace("{human}", config.HUMAN_NAME) for k, v in config.CHARACTER["lines"].items()}

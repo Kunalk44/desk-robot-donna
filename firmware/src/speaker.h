@@ -26,6 +26,10 @@ class Speaker {
   void feed(const uint8_t* pcm, size_t len);
   void endSpeech();
   bool speaking() const { return speaking_; }
+  // Samples of the current line handed to the amp so far (gaps where the buffer ran dry not counted).
+  uint32_t played() const { return played_; }
+  // Audio waiting to be played, in ms.
+  uint32_t bufferedMs() const { return available() / 32; }
   void setVolume(float v) { volume_ = constrain(v, 0.0f, 1.0f); }
   // Loudness (RMS 0..1) of the audio being played right now; 0 when silent.
   float level() const { return speaking_ ? level_ : 0.0f; }
@@ -49,6 +53,7 @@ class Speaker {
   volatile size_t head_ = 0;  // write index
   volatile size_t tail_ = 0;  // read index
   volatile bool speaking_ = false;
+  volatile uint32_t played_ = 0;
   volatile bool ended_ = false;
   size_t expectedBytes_ = 0;
   volatile uint32_t underruns_ = 0;   // 5 ms polls that found the buffer dry mid-line

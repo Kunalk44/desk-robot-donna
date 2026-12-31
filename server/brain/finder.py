@@ -1,0 +1,573 @@
+"""Finder: someone talks to him, and he turns until he's facing them.
+
+He has one microphone, so he can't hear which side a voice comes from. His camera has to find them. When he's spoken to
+(main.py calls spoken_to()) and he isn't facing anyone, he looks where he last saw anyone, whether he knew them or
+not, then on to the nearer end of his reach and from there across to the other: one sweep, not from side to side. He
+stops briefly in each direction because a picture taken while the head turns is a blur. A body without a face (a waist,
+an arm at the edge) is a clue: he turns and tilts to where its head should be (bodies.py) before looking elsewhere.
+
+The first face ends it: he faces them, and the tracker keeps him on them. In dim light he often can't tell who a face is, so
+one he can't place gets a moment to be recognized, and then he stays on it all the same: someone is talking to him, and
+there they are. He doesn't leave a face for a look round unless it has been gone for GONE_S. When whoever he's facing
+gets away, he looks nearby by himself (lost()).
+
+If the voice says who it is (speaker(), optional), he looks for that person, and passes over anyone else he recognizes.
+A face he can't place is then taken to be theirs (tracker.guess), but he never says or learns a name from that.
+
+If all he found is a face he can't place, and someone he knows was last seen or usually is on another side (places.py),
+he looks there as well before he settles for that face. "No, turn around" (`other`): whoever is where he's looking isn't
+it, so he starts on the other side.
+
+Asked to find someone ("find Sam"), he looks for that one person: only their recognized face ends it. A face he can't
+place gets its moment and is passed over (`unsure` remembers there was one), and if they aren't found he goes back to
+where he was.
+
+It's kept short, since the camera's full rate heats him: FIND_MAX_S at most, not again for FIND_AGAIN_S unless he hears
+his name, and when he's hot only the place he last saw someone. If the camera shows that the head didn't turn when told
+to (tracker.stuck_until), he waits a moment and tries that turn once more, and stops if it fails again.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import math
+import time
+from collections.abc import Awaitable, Callable
+
+from . import bodies, config, neck
+from .people import MIN_FACE_PX
+from .places import REMEMBER_S, Places
+from .tracker import Face, Tracker, View, say
+
+FIRST_PICTURE_S = 3.0     # the camera is off while he sleeps: this long for its first picture
+NEXT_PICTURE_S = 4.5      # (a picture that doesn't change after a turn is given up on after 4 s: tracker.LAG_MAX_S)
+LISTEN_S = 4.0            # looking for them, he waits this long in all for people to finish what they're saying
+NAME_S = 1.2              # a face in view gets this long to be recognized ...
+SURE_S = 0.3              # ... or this long if the voice has said who's talking (one picture can be wrong)
+BLINK_S = 1.5             # a face that was there a moment ago gets this long to be found again
+EMPTY_LOOKS = 1           # pictures without a face before he looks elsewhere (2 the second time round) ...
+AGAIN_LOOKS = 5           # ... and where someone was a moment ago: a small, distant face comes and goes
+AGAIN_S = 60.0
+GONE_S = 3.0              # facing someone whose face can't be seen for less than this: he's still facing them
+LOST_AGAIN_S = 20.0       # looks nearby by himself for someone who got away, at most this often
+SPOT_S = 600.0            # how long the place of a face he couldn't put a name to is worth a first look
+BODY_TURNS = 3            # turns toward one body's head before he looks elsewhere
+OTHER_DEG = 50.0          # this far from where he is counts as another side
+
+
+class Stuck(Exception):
+    pass
+
+
+class Finder:
+    def __init__(self, tracker: Tracker, send: Callable[[dict], Awaitable[object]]) -> None:
+        self.tracker = tracker
+        self.send = send                     # main.send_to_robot
+        # main.py plugs in:
+        self.hold = contextlib.nullcontext   # body language keeps still meanwhile (body.hold)
+        self.allowed: Callable[[], bool] = lambda: True       # awake, and nothing else needs the head
+        self.knows: Callable[[], bool] = lambda: True         # there are faces he could recognize
+        self.hot: Callable[[], bool] = lambda: False
+        self.speaker: Callable[[], str | None] = lambda: None   # whose voice it is, if something can tell
+        self.started: Callable[[], Awaitable[object]] | None = None   # ask for the full camera rate now
+        self.clock, self.sleep = time.time, asyncio.sleep
+        self.memory = Places()               # where he saw people (main.py gives it a file)
+        self._noted = 0                      # the last picture it has had
+        self.failed_at = 0.0
+        self.neck_failed = False             # the last look round ended because his head didn't turn
+        self.listening: Callable[[], bool] = lambda: False      # someone's speaking (main.py)
+        self._waited = 0.0
+        self._asked = False                  # they asked him to look for them: everywhere, even when he's hot
+        self._near = False                   # they got away just now: only look nearby
+        self._for: str | None = None         # the one person he was asked to find
+        self._passed: list[tuple[float, float]] = []       # faces he couldn't place, looking for that person
+        self._other = False                  # "no, turn around": not where he's looking now ...
+        self._avoid: float | None = None     # ... which was here
+        self.ended_at = -1e9
+        self.unsure = False                  # there was one of those
+        self.far = False                     # the face he found, or passed over, was too small to tell: too far away
+        self.blind = self.broke = False      # the last look round got no pictures, or an error ended it
+        self._start = 0.0                    # the direction this look round began with
+        self._empty_looks = EMPTY_LOOKS
+        self._bodies: list[tuple[float, float]] = []       # someone's head should be there, but he saw no face
+        self._lost_at = -1e9
+        self.last = ""                       # how the last look round ended (the dashboard's /status)
+        self._task: asyncio.Task | None = None
+
+    @property
+    def places(self) -> dict[str, tuple[float, float, float]]:
+        return self.memory.last
+
+    @property
+    def active(self) -> bool:
+        return self._task is not None and not self._task.done()
+
+    def spoken_to(self, called: bool) -> None:
+        """Someone said something to him. called: with his name in it."""
+        now = self.clock()
+        if self.active:
+            self._near = False               # now he looks everywhere
+            return
+        if not self.allowed():
+            return
+        if self.tracker.walking and self.tracker.attending:
+            return                           # he's on them, and they're walking: stopping to look would lose them
+        if now < self.tracker.stuck_until and not (called and self.tracker.called()):
+            say(f"(not looking for who's talking: his neck is resting for {self.tracker.stuck_until - now:.0f} s)")
+            return
+        if not called and now - self.failed_at < config.FIND_AGAIN_S:
+            return
+        self._asked, self._waited, self._near = False, 0.0, False
+        self._task = asyncio.ensure_future(self._go())
+
+    def facing(self) -> bool:
+        """Is he facing whoever is talking already? Any face he's on counts, unless he knows it's someone else's."""
+        t, who = self.tracker, self.speaker()
+        if not (t.attending or t.enabled) or self.clock() - t.last_seen > GONE_S:
+            return False
+        if who is None or who == t.who:
+            return True
+        if t.who is None and t.guess in (None, who):
+            t.guess = who
+            return True
+        return False
+
+    def lost(self) -> None:
+        """Whoever he was facing is gone: look for them nearby, once. (He's still talking with them, or just was.)"""
+        t, now = self.tracker, self.clock()
+        if self.active or not t.attending or t.enabled or t.last_spot is None or not self.allowed() or self.hot() \
+                or now < t.stuck_until or now - self._lost_at < LOST_AGAIN_S:
+            return
+        self._lost_at = now
+        self._asked, self._waited, self._near = False, 0.0, True
+        self._task = asyncio.ensure_future(self._go())
+
+    async def look_for_them(self, name: str | None = None, other: bool = False) -> tuple[str, str]:
+        """"Look at me", "find me": look now, all round if need be, whatever FACE_TALKER says. How it ended: ("found",
+        their name), ("someone", "") for a face he can't place, "far" if it's too far away to tell, "none", "neck" (it doesn't turn), "blind" (no pictures),
+        "busy", or "stopped". It keeps still for a moment while someone speaks: the motor hums.
+        other: "no, turn around": not whoever is where he's looking now, so on the other side first.
+        name: "find Sam": that person, whoever is talking. "unsure": not found, but there was a face he couldn't place."""
+        t = self.tracker
+        if (name or other) and self.active:             # (he was looking for whoever is talking)
+            old, self._task = self._task, None
+            old.cancel()
+            await asyncio.wait({old})
+        if not self.active:
+            if not self.allowed():
+                return "busy", ""
+            if t.walking and t.attending and t.who and name in (None, t.who) and not other:
+                return "found", t.who                # he's on them, and they're walking
+            if self.clock() < t.stuck_until and not t.called():
+                return "neck", ""
+            self._asked, self._waited, self._near, self._for = True, 0.0, False, name
+            self._other = other
+            self._task = asyncio.ensure_future(self._go())
+        task = self._task
+        await asyncio.wait({task})
+        if task.cancelled():
+            return "stopped", ""
+        found = task.result()
+        if found is not None:
+            return ("found", found) if found else ("far" if self.far else "someone", "")
+        return ("busy" if self.broke else "neck" if self.neck_failed else "blind" if self.blind else
+                ("far" if self.far else "unsure") if name and self.unsure else "none"), ""
+
+    def stop(self) -> None:
+        """Something else has the head now (a look, a dance, sleep): stop looking round, and stop staying on anyone."""
+        if self._task is not None and not self._task.done():
+            self._task.cancel()
+        self._task = None
+        self.tracker.attending = self.tracker.eager = False
+        self.tracker.who = self.tracker.guess = None
+
+    # ── looking round ───────────────────────────────────────────────────────
+
+    async def _go(self) -> str | None:
+        self.broke = False
+        try:
+            return await self.find()
+        except Exception as e:    # never mind: he answers all the same
+            say(f"finder: {e}")
+            self.broke = True
+            return None
+        finally:
+            self._asked, self._near, self._for, self._other = False, False, None, False
+            self.ended_at = self.clock()
+
+    def _who(self) -> str | None:
+        """Whom he's looking for, if he knows."""
+        return self._for or self.speaker()
+
+    async def find(self) -> str | None:
+        """Look for whoever is talking and face them. Returns their name ("" = someone he doesn't recognize), or None."""
+        t = self.tracker
+        began = self.clock()
+        self.note_places()
+        before, was_on = (t.who, t.guess), t.attending
+        self._passed, self.unsure, self.far, self.blind = [], False, False, False
+        self._avoid = t.motion["pan"].head if self._other else None
+        if self._other:
+            t.last_spot = None               # (that wasn't them)
+        t.attending = False                  # the head is ours until we're done
+        t.eager = True
+        t.closer.again()
+        moved = self.neck_failed = False
+        try:
+            if self.started is not None:
+                await self.started()
+            async with self.hold():
+                start = (t.pan, t.tilt)
+                seen: list[float] = []       # directions looked in
+                self._bodies, self._empty_looks = [], EMPTY_LOOKS
+                goal, tried_twice, pictures, first_seq = None, False, t.view.seq, t.view.seq
+                try:
+                    first = self._remembered()
+                    if self._avoid is not None:
+                        first = self._opposite(self._avoid)
+                        seen.append(self._avoid)
+                    self._start = first[0] if first is not None else t.motion["pan"].head
+                    if self._avoid is not None or not (t.view.faces and began - t.view.at < 1.0):   # no one in view (or no picture yet, just
+                        here = (t.motion["pan"].head, config.FIND_TILT)      # woken): start turning straight away
+                        goal = first or here
+                        began += await self._let_them_finish()
+                        moved = await self._turn(*self._aimed(*goal))
+                    if first is not None and t.last_spot is not None and began - t.last_spot[2] < AGAIN_S:
+                        self._empty_looks = AGAIN_LOOKS
+                    looked = False
+                    while True:
+                        seen.append(t.motion["pan"].target_head())
+                        try:
+                            found = await self._examine(NEXT_PICTURE_S if looked else FIRST_PICTURE_S)
+                            looked = True
+                        except Stuck:
+                            if tried_twice or goal is None or t.stuck_until - self.clock() > 10:
+                                raise
+                            tried_twice = True
+                            seen.pop()
+                            await self.sleep(t.stuck_until - self.clock() + 0.1)
+                            await self._turn(*self._aimed(*goal))
+                            continue
+                        if found is not None:
+                            likely = self._likelier(found, seen, began)
+                            if likely is None:
+                                return self._stay(found, began)
+                            begun = await self._let_them_finish()
+                            better = await self._compare(found, likely)
+                            self._stay(better, began + begun)
+                            if better is found:
+                                t._after = None          # (he came back to it: nothing to compare)
+                            return better.name or ""
+                        if self._empty_looks == AGAIN_LOOKS:
+                            self._empty_looks = EMPTY_LOOKS
+                        seen.append(t.motion["pan"].head)
+                        if self.clock() - began > config.FIND_MAX_S or (t.view.seq == pictures and len(seen) > 2):
+                            break            # (or the camera sends nothing)
+                        there = self._next(seen, first)
+                        if there is None and self._empty_looks == EMPTY_LOOKS and not self._near and len(seen) > 2 \
+                                and self.clock() - began < 0.7 * config.FIND_MAX_S:
+                            # Everywhere, and no one. One picture can miss a face: once more, two looks in each place.
+                            self._empty_looks, seen, self._passed = EMPTY_LOOKS + 1, [], []
+                            self._start = first[0] if first is not None else t.motion["pan"].head
+                            there = self._next(seen, None)
+                        if there is None:
+                            break
+                        began += await self._let_them_finish()
+                        goal = there
+                        moved = await self._turn(*self._aimed(*there)) or moved
+                    self.blind = t.view.seq == first_seq
+                    back = start if self._for else self._bodies[0] if self._bodies else first or start
+                    if moved:                # someone's there who didn't show their face, or was; or where he began
+                        await self._turn(*(self._aimed(*back) if back is not start else start))
+                    if self._for:            # back with whoever asked, then
+                        t.attending = was_on
+                        t.who, t.guess = before
+                    elif self._bodies or self._near:
+                        t.attending = True   # (when their face turns up, he's on it)
+                        t.who, t.guess = before if self._near else (None, self.speaker())
+                except Stuck:
+                    face = max((f for f in t.real_faces(t.view.faces, self.clock()) if self._for in (None, f.name)
+                                and not self._not_there(f)),
+                               key=_size, default=None)
+                    if face is not None and self.clock() - t.view.at < 2.0:
+                        return self._stay(face, began)       # he can't turn, but there's someone in front of him
+                    self.neck_failed = True
+                    self._ended("the head didn't turn, so he stopped looking", began)
+                    return None
+            if not self._for:
+                self.failed_at = self.clock()
+            self._ended(f"did not find {self._for or 'anyone'}{', but a face he could not place' if self.unsure else ''}",
+                        began)
+            return None
+        finally:
+            t.eager = False
+
+    async def _let_them_finish(self) -> float:
+        """The servos hum at his microphone: no turn while someone speaks, for LISTEN_S in all. How long that took."""
+        waited = 0.0
+        while self.listening() and self._waited < LISTEN_S:
+            self._waited += 0.1
+            waited += 0.1
+            await self.sleep(0.1)
+        return waited
+
+    async def _examine(self, wait: float) -> Face | None:
+        """Who's in this direction? The person to stay on, or None."""
+        t = self.tracker
+        empty, turned_to, until, clues, seen_at = 0, False, None, 0, 0.0
+        while True:
+            view = await self._picture(wait)
+            if view is None:
+                return None
+            wait = NEXT_PICTURE_S
+            self.note_places(view)
+            faces = t.real_faces(view.faces, self.clock())
+            who = self._who()
+            if self._for or self._avoid is not None:         # (those he has looked at already, he passes over)
+                faces = [f for f in faces if not self._not_there(f) and (f.name or all(
+                    math.hypot(f.pan - p, f.tilt - q) > 12.0 for p, q in self._passed))]
+                if not faces and view.faces:
+                    return None
+            if not faces:
+                empty += 1
+                late = max(t._lags) > 0.15         # (late pictures: this one may be from before he got here)
+                if empty < self._empty_looks + late or (until is not None and self.clock() - seen_at < BLINK_S):
+                    continue
+                head = await self._head_nearby(view) if clues < BODY_TURNS else None
+                if head is None:
+                    return None                    # no one
+                if max(abs(head.off_pan), abs(head.off_tilt)) < config.TRACK_START:
+                    self._bodies.append((head.pan, head.tilt))
+                    if clues or self._empty_looks > EMPTY_LOOKS or empty > EMPTY_LOOKS:
+                        return None                # someone facing away
+                    continue                       # (or the camera missed their face: one more look)
+                clues, empty = clues + 1, 0
+                await self._let_them_finish()
+                if not await self._turn(*t.aim_at(head)):
+                    self._bodies.append((head.pan, head.tilt))
+                    return None                    # it's as far as the neck goes
+                continue
+            seen_at = self.clock()
+            named = [f for f in faces if f.name]
+            face = next((f for f in named if f.name == who), None)
+            if face is None and named and not who:
+                face = max(named, key=_size)
+            if face is not None:
+                if not turned_to and max(abs(face.off_pan), abs(face.off_tilt)) > config.TRACK_START:
+                    name, again = face.name, await self._picture(wait)     # a second picture, before turning
+                    near = [f for f in again.faces if _near(f, face)] if again is not None else []
+                    face = min(near, key=lambda f: math.hypot(f.pan - face.pan, f.tilt - face.tilt), default=face)
+                    face.name = name
+                    await self._turn(*t.aim_at(face))
+                return face
+            face = max((f for f in faces if not f.name), key=_size, default=None)
+            if face is None:                       # only people it isn't
+                return None
+            if until is None:
+                until = self.clock() + (SURE_S if not self._for and (who or not self.knows()) else NAME_S)
+            elif self.clock() > until and t.closer.busy(self.clock()):
+                pass                               # a sharp still of them is on its way: that may tell
+            elif self.clock() > until and self._for:       # someone, but he can't say it's them: on to the next
+                self._passed.append((face.pan, face.tilt))
+                self.far = _far(face) and (self.far or not self.unsure)      # (all of them)
+                self.unsure, until, turned_to = True, None, False
+            elif self.clock() > until:             # he can't place them, but there they are
+                if not turned_to and max(abs(face.off_pan), abs(face.off_tilt)) > config.TRACK_START:
+                    await self._turn(*t.aim_at(face))
+                return face
+            if not turned_to and until is not None and (self._for or not who) \
+                    and max(abs(face.off_pan), abs(face.off_tilt)) > config.TRACK_START:
+                turned_to = True                   # square on, a face is easier to recognize
+                await self._turn(*t.aim_at(face))
+                until = self.clock() + t.arrival_in(self.clock()) + config.TRACK_LATENCY_S + NAME_S
+
+    def _not_there(self, face: Face) -> bool:
+        """They told him that whoever he was looking at isn't the one."""
+        return self._avoid is not None and abs(face.pan - self._avoid) < 25 and (not self._for or face.name != self._for)
+
+    def _likelier(self, face: Face, seen: list[float], began: float) -> tuple[float, float] | None:
+        """He can't place this face: where someone he knows was last seen, or usually is, if that's on another side."""
+        t, now = self.tracker, self.clock()
+        if face.name or self._for or self._near or self._avoid is not None or (self.hot() and not self._asked) \
+                or now - began > config.FIND_MAX_S - 4.0:
+            return None
+        if t.last_spot is not None and now - t.last_spot[2] < AGAIN_S and abs(t.last_spot[0] - face.pan) < 25:
+            return None                            # he was with them a moment ago
+        likely = self.memory.likely(self.speaker(), now)
+        if not likely:
+            return None
+        pan, tilt = t.pan_in(likely[0][0]), likely[0][1]
+        if abs(pan - face.pan) < OTHER_DEG or any(abs(pan - s) < 0.2 * neck.pan_fov() for s in seen):
+            return None                            # that's them, probably, or he has looked there
+        return pan, tilt
+
+    async def _compare(self, face: Face, there: tuple[float, float]) -> Face:
+        """Look there too. The one to stay on: whoever is there, or else this one."""
+        say(f"(a face he can't place at pan {face.pan:.0f}: looking where someone he knows usually is, at {there[0]:.0f})")
+        try:
+            await self._turn(*self._aimed(*there))
+            found = await self._examine(NEXT_PICTURE_S)
+            if found is None:
+                await self._let_them_finish()
+                await self._turn(*self._aimed(face.pan, face.tilt))
+        except Stuck:
+            found = None
+        return found or face
+
+    async def _head_nearby(self, view: View) -> Face | None:
+        """No face in this picture: where the head of the biggest body in it should be, if there's a body."""
+        t = self.tracker
+        if t.bodies is None or view.img is None:
+            return None
+        found = await asyncio.get_running_loop().run_in_executor(None, t.bodies, view.img)
+        if not found:
+            return None
+        h, w = view.img.shape[:2]
+        return t.face_at(found[0], *bodies.head_from(found[0], w, h))
+
+    async def _picture(self, wait: float) -> View | None:
+        """The next picture taken with the head at rest."""
+        t = self.tracker
+        seq = t.view.seq
+        until = self.clock() + t.arrival_in(self.clock()) + config.TRACK_LATENCY_S + wait
+        while self.clock() < until:
+            await self.sleep(0.03)
+            view = t.view
+            if self.clock() < t.stuck_until or t.tilt_locked:
+                raise Stuck
+            if view.seq != seq and view.still:
+                return view
+        return None
+
+    async def _turn(self, pan: float, tilt: float) -> bool:
+        """Send the head there (it's on its way when this returns). False if it's there already."""
+        t = self.tracker
+        if self.clock() < t.stuck_until or t.tilt_locked:
+            raise Stuck
+        pan = round(t.pan_in(pan), 1)
+        tilt = round(max(config.TRACK_TILT_MIN, min(config.TRACK_TILT_MAX, tilt)), 1)
+        move_pan, move_tilt = abs(pan - t.pan) >= 1, abs(tilt - t.tilt) >= 1
+        if move_pan:
+            await self.send({"type": "pan", "deg": pan})
+        move_tilt = move_tilt and t.may_tilt()
+        if move_tilt:
+            await self.send({"type": "tilt", "deg": tilt})
+        t.note_pose(pan if move_pan else None, tilt if move_tilt else None)
+        return move_pan or move_tilt
+
+    # ── where to look ───────────────────────────────────────────────────────
+
+    def note_places(self, view: View | None = None) -> None:
+        view = view or self.tracker.view
+        if view.still:
+            for f in view.faces:
+                if f.name:
+                    self.memory.saw(f.name, f.pan, f.tilt, view.at)
+
+    async def notice(self) -> None:
+        """Every second or so while he's awake (main.py): who is where, and whether his base still stands as it did."""
+        t, now, m = self.tracker, self.clock(), self.memory
+        view, pan = t.view, t.motion["pan"].head
+        if view.seq == self._noted or not view.still or t.asleep or view.gray is None \
+                or not all(x.rested(view.at - 0.4) for x in t.motion.values()):
+            return
+        if t.turn_failed() is not False or t._check is not None or t.fails and now - t.fails[-1] < 60:
+            return                           # (a head that didn't turn looks just like a base that did)
+        self._noted = view.seq
+        run = asyncio.get_running_loop().run_in_executor
+        if m.checks == 0:
+            self.note_places(view)
+        if m.wants(pan, now):
+            people = [(x - w, y - h // 2, 3 * w, len(view.gray)) for x, y, w, h in (f.box for f in view.faces)]
+            marks = await run(None, neck.landmarks, view.gray, people)
+            if m.look(pan, marks, now):
+                t.last_spot = None
+                say("(his base was turned: he forgets where he saw people)")
+        await run(None, m.save, now)
+
+    def _remembered(self) -> tuple[float, float] | None:
+        """Where he last saw whoever is talking: the place where he recognized them, or a newer one of someone he
+        couldn't place. If he can't tell who's talking, where he last saw anyone."""
+        t, who, now = self.tracker, self._who(), self.clock()
+        places = [(when, pan, tilt) for name, (pan, tilt, when) in self.places.items()
+                  if now - when < (REMEMBER_S if name else SPOT_S) and (
+                      name == who if self._for else not name or who in (None, name))]
+        if t.last_spot is not None and now - t.last_spot[2] < SPOT_S and (
+                t.who == who if self._for else who is None or t.who in (None, who)):
+            places.append((t.last_spot[2], *t.last_spot[:2]))
+        if not places:
+            usual = self.memory.usual(who, now)
+            return None if usual is None else (t.pan_in(usual[0]), usual[1])
+        _, pan, tilt = max(places)
+        return t.pan_in(pan), tilt
+
+    def _opposite(self, pan: float) -> tuple[float, float]:
+        """The other side, seen from there: where he knows someone to be, if that's there."""
+        t = self.tracker
+        known = [p for p in self.memory.likely(self._who(), self.clock()) if abs(p[0] - pan) >= OTHER_DEG]
+        side = -1 if pan > 0 else 1
+        if abs(pan) >= 15:
+            known = [p for p in known if (p[0] - pan) * side > 0]
+        if known:
+            return t.pan_in(known[0][0]), known[0][1]
+        return t.pan_in(side * 60.0), config.FIND_TILT
+
+    def _next(self, seen: list[float], first: tuple[float, float] | None) -> tuple[float, float] | None:
+        """The next direction: the remembered one, then on to the nearer end of his reach, then across to the other."""
+        sees = 0.4 * neck.pan_fov()           # a face nearer the edge than this is hard to make out
+        if first is not None and all(abs(first[0] - s) > sees / 2 for s in seen):
+            return first
+        if self.hot() and not self._asked:
+            return None                       # that one place only
+        lo, hi = self.tracker.reach()
+        step, start = 1.9 * sees, max(lo, min(hi, self._start))         # each just overlapping the last
+        tilt = first[1] if first is not None else config.FIND_TILT
+        sides = sorted((1, -1), key=lambda side: (hi - start) if side > 0 else (start - lo))
+        for side in sides:
+            spots, end = [start], hi if side > 0 else lo
+            while (end - spots[-1]) * side > 0:
+                spots.append(spots[-1] + side * min(step, abs(end - spots[-1])))
+                if self._near:
+                    break
+            left = [p for p in spots if all(abs(p - s) > 0.6 * sees for s in seen)]
+            if left:
+                return left[0], tilt
+        return None
+
+    def _aimed(self, pan: float, tilt: float) -> tuple[float, float]:
+        """What to send for the head to point there."""
+        lo, hi = config.TRACK_TILT_MIN, config.TRACK_TILT_MAX
+        return self.tracker.motion["pan"].aim(pan), max(lo, min(hi, tilt))
+
+    def _stay(self, face: Face, began: float) -> str:
+        t = self.tracker
+        t.who, t.guess = face.name, None if face.name else self.speaker()
+        t.last_spot = (face.pan, face.tilt, self.clock())
+        t._where, t._where_at = (face.pan, face.tilt), self.clock()
+        t.last_seen = self.clock()
+        t._after = (face.off_pan, face.off_tilt, 0.0)
+        t.attending = True
+        self.failed_at = 0.0
+        self.far = not face.name and _far(face)
+        self._ended(f"found {face.name or ('someone too far away to tell who' if self.far else 'someone he does not recognize')}",
+                    began)
+        return face.name or ""
+
+    def _ended(self, how: str, began: float) -> None:
+        t = self.tracker
+        self.last = f"{how} ({self.clock() - began:.1f} s, now at pan {t.pan:.0f}, tilt {t.tilt:.0f})"
+        say(f"(looking for who's talking: {self.last})")
+
+
+def _size(face: Face) -> int:
+    return face.box[2] * face.box[3]
+
+
+def _far(face: Face) -> bool:
+    """Too small for people.py to say anything about: not someone he doesn't know, but someone too far away."""
+    return min(face.box[2:4]) < MIN_FACE_PX
+
+
+def _near(a: Face, b: Face) -> bool:
+    return math.hypot(a.pan - b.pan, a.tilt - b.tilt) <= 12.0

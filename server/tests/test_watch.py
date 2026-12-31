@@ -199,7 +199,7 @@ class AbilityTests(unittest.TestCase):
         self.assertIn("no picture", text)
 
     def test_starts_where_the_head_points_with_tracking_off(self):
-        tracker = mock.Mock(enabled=True, pan=-30.0, tilt=-10.0)
+        tracker = mock.Mock(enabled=True, pan=-30.0, tilt=-10.0, tilt_locked=False, checking=False)
 
         async def set_tracking(on, announce=True):
             tracker.enabled = on
@@ -219,6 +219,18 @@ class AbilityTests(unittest.TestCase):
 class FakeTracker:
     def __init__(self, pan=0.0, tilt=0.0):
         self.pan, self.tilt, self.enabled, self.tracking = pan, tilt, False, False
+        self.tilt_locked = self.checking = False
+
+    def may_tilt(self, to=None):
+        return True
+
+    failed = False
+
+    def arrival_in(self):
+        return 0.0
+
+    def turn_failed(self):
+        return self.failed
 
     def note_pose(self, pan=None, tilt=None):
         self.pan = self.pan if pan is None else pan
@@ -227,6 +239,13 @@ class FakeTracker:
 
 class HeadTests(unittest.TestCase):
     """Pointing him at the pot and keeping him there (the kitchen test, 2026-11-20)."""
+
+    def test_says_so_when_the_head_did_not_turn(self):
+        self.tracker.failed = True
+        with mock.patch.object(main.eyes, "jpeg", b"x"):
+            said = asyncio.run(main.look({"direction": "left", "see": False}))[0]
+        self.assertIn("did not turn", said)
+        self.assertNotIn("Head is now", said)
 
     def setUp(self):
         self.sent = []
@@ -264,7 +283,7 @@ class HeadTests(unittest.TestCase):
 
     def test_never_past_the_limits(self):
         self.assertEqual(self.look("down", 500)[1], config.TRACK_TILT_MIN)
-        self.assertEqual(self.look("right", 500)[0], config.TRACK_PAN_LIMIT)
+        self.assertEqual(self.look("right", 500)[0], config.TRACK_PAN_MAX)
 
     def test_the_watch_follows_where_you_point_him(self):
         main.watch_pose = (0.0, 0.0)
@@ -290,7 +309,7 @@ class HeadTests(unittest.TestCase):
                 mock.patch.object(main, "wake_up", nothing), mock.patch.object(main, "say", nothing), \
                 mock.patch.object(main, "set_tracking", nothing), mock.patch.object(main, "awake_until", 1e12):
             now = 1.0
-            asyncio.run(main._handle_heard((text, now, now, now)))
+            asyncio.run(main._handle_heard((text, now, now, now, 1.0)))
         return said
 
     def test_his_name_brings_his_eyes_up_only_when_not_posed(self):

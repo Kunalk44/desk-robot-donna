@@ -259,7 +259,7 @@ Open `server/.env` and fill in:
   [Change the model or provider](#change-the-model-or-provider).)
 - `HUMAN_NAME`: what Rocky should call you.
 - `HOUSEHOLD` and `FAMILY`: optional, the people in your life, e.g.
-  `HOUSEHOLD=Sonia (wife)` and `FAMILY=Ashwani (dad), Anjana (mom)`. See
+  `HOUSEHOLD=Sandra (wife)` and `FAMILY=Walter (dad), Nora (mom)`. See
   [Who's who](#whos-who-family-by-name-and-face).
 - `ROBOT_TOKEN`: any random string. The robot will need the same one. Make
   one with `python3 -c "import secrets; print(secrets.token_hex(16))"`.
@@ -357,8 +357,8 @@ away from the computer.
 
 | Say | What happens |
 | --- | --- |
-| "hey Rocky" | He wakes, looks up, and waits for your question. His name alone, without "hey", does not wake him. |
-| anything, while he is awake | He answers. No need to repeat his name for about a minute. |
+| "hey Rocky" | He wakes, looks up with wide eyes, and just listens, for 12 seconds. The next thing you say in that time is your question, however softly you say it. He says nothing: he can't hear while he talks. Works from across the room. His name alone, without "hey", does not wake him. |
+| anything, while he is awake | He answers if you look at him or reply right after he spoke. That lasts about a minute after the last time you said his name; talk without it doesn't add to that minute, so a TV can't keep him up. Other talk he takes as [people talking to each other](#only-people-nearby). |
 | "Rocky, turn your head left" / "look up" | He turns his head and says so. Nothing about the room unless you ask. |
 | "Rocky, look at the door" / "what's over there?" | He turns his head, takes a fresh picture, and tells you what he sees. |
 | "Rocky, dance!" | One of his four routines at random (groove, robot, sprinkler, disco), about 10 seconds of neck moves on a beat. The dashboard's Head card has a Dance button too. |
@@ -366,6 +366,7 @@ away from the computer.
 | "Rocky, let's play Pictionary" | He draws something secret (picked at random from about 150 easy things) and you say what you think it is. One guess per drawing: he tells you right or wrong (and what it was), then draws the next. You can ask for a hint or say "I give up". "I don't want to play anymore" ends it with your score. The drawing stays up to 60 seconds while you guess, and he answers guesses without his name. He doesn't know what he drew until you guess or give up (the game checks your guess), so chatting mid-game can't give it away. Needs firmware 0.4.4. |
 | "what do you see?" | He describes the current camera frame, and only what is actually in it. |
 | "track me" / "stop tracking" | His head follows your face, or stops. |
+| "look at us when we talk" / "stop looking at me" | Spoken to with no one he knows in view, he looks round until he finds a face he recognizes, and stays on it; or stops doing that. Off at first; also in Settings > Vision. |
 | "Rocky, sleep" / "goodnight" | He says goodnight and stops listening until you say his name. His screen shows the sleep face for a few seconds, then the clock. |
 | "Rocky, help me focus for 25 minutes" | A [focus session](#focus-mode): he answers nothing until it ends, and only speaks up when you pick up your phone. "Hey Rocky, stop focus" ends it early. |
 | "Rocky, tell me when the cat comes back" | He [watches](#tell-me-when) where his head points and tells you when it happens, reminding you if you don't answer. "Rocky, stop watching" stops it. Needs the OpenAI key. |
@@ -424,6 +425,15 @@ also watch the stream a few times a second:
   ("one person about 1 m away, looking at you, smiling").
 - **Hands**: MediaPipe's hand model, watching for a wave. A wave wakes him
   up.
+- **A look**: face him for about 2 seconds without a word and he starts the
+  conversation (`brain/opener.py`; within about a metre). For 5 minutes after a
+  talk with him he only goes on with that talk, and not before 90 seconds. At most every 10
+  minutes, less often when nobody answers, and not while people talk or music plays, at
+  night, or for an hour after "be quiet". "Hey Rocky, stop starting
+  conversations" turns it off, "you can start conversations" back on. While
+  he sleeps he only notices if you turn on Settings > Vision > Also while he
+  sleeps: his camera then comes on for a few seconds about 5 times a minute,
+  which warms him.
 
 The dashboard's Live tab shows what they notice (with boxes on the camera
 view), and Settings > Vision turns them on or off. The models (about 12 MB)
@@ -457,6 +467,140 @@ half his tilt range, both servos moving together, his eyes going first. He is
 still asleep (listening only for "hey Rocky", sending no pictures), and at
 night he centres his head and shows the clock instead. Looks near level last
 longer, because that is where the tilt servo can rest quietly.
+
+### If his head gets stuck
+
+If his head doesn't tilt when told to, twice in a row, it goes level and stays
+still, and the dashboard's Head card says so. **Check the tilt** there ends
+that if he passes; **Try to free it slowly** makes a few small slow tilts. How
+far he looks up and down is in Settings > Vision. To measure it, with someone
+watching: raise both sliders first (they stop the check too), then
+`POST /api/neck_check {"axis": "tilt", "reach": 85}`.
+
+### Music on your Sonos
+
+Set `SONOS_SPEAKER=auto` in `server/.env` (or a room's name from the Sonos
+app) and restart the server. Then "play some jazz", "pause", "next song", "a
+bit quieter" and "what's playing?" work on that speaker. He plays your **Sonos
+Favorites**: save a Spotify playlist, album or station there in the Sonos app
+and ask for it by name. There is no key to set up; the computer and the
+speaker have to be on the same WiFi. He never sets it louder than 60%.
+`python -m brain.music` in `server/` lists the speakers and favorites he sees.
+
+**Any song by name.** Run `python -m brain.anysong login` in `server/` once
+and sign in with your Sonos account in the browser that opens, then restart
+the server. Now "play Mr. Blue Sky", "put on some Daft Punk" and "play the
+album Discovery" work too, for anyone in the room. This uses
+[Sonos 27mcp](https://support.sonos.com/en-us/article/control-your-sonos-system-with-ai-using-sonos-27mcp),
+the connection Sonos offers for AI assistants: Sonos finds the music and plays
+it with the Spotify account linked in the Sonos app. It is Sonos's early
+access, in English, and needs a Sonos S2 system. It takes a few seconds longer
+than a favorite, and a few extra calls to the language model. The sign-in is
+kept in `server/.env.sonos`; `python -m brain.anysong logout` removes it. A
+Spotify developer key is not used:
+[Spotify's developer policy](https://developer.spotify.com/policy) doesn't
+allow those for voice control.
+
+**Music when you come home.** An iPhone shortcut can start a favorite. In
+`server/`, run `python -m brain.arrival token`: it puts a secret token in
+`server/.env`, copies it for you (it is never shown) and prints the address.
+Restart the server. In the Shortcuts app, add **Get Contents of URL** with that
+address, Method **POST**, a header `Authorization` with the value `Bearer `
+plus the token, and a JSON field `name` with the favorite's name. Put it last:
+a shortcut stops there if the computer is asleep or the phone isn't on the
+WiFi yet. The answer has `ok` and a `message`. If something is already playing
+it is left alone. To turn it off, empty `ARRIVAL_TOKEN` and restart.
+
+This opens one small port (8768) to your home network, which can only do this
+one thing and only with the token. Like most things on a home network it isn't
+encrypted, so someone already on your WiFi who records the traffic could see
+the token, and start your music with it. `python -m brain.arrival token --new`
+replaces it.
+
+### Make it cozy
+
+"Rocky, I'm home, can we make it nice and cozy?", in any words: he sets the
+lights, turns on the heating or cooling if it's cold or hot outside, and
+starts a jazz favorite on the Sonos at a medium volume. Music that's already
+playing is left alone. "Just the lights" or "just the heat" works too. "Good
+night, Rocky" turns the lights, heating and music off, and he goes to sleep.
+You can pause after "hey Rocky". If a part fails, the others still happen. His
+answer is one short line that names only what was really done or sent, and what
+didn't work.
+
+It uses SwitchBot's and Govee's cloud services. In the SwitchBot app, make
+manual scenes called **Rocky Heat Boost** (used below freezing), **Rocky
+Heat** (up to 60 F), **Rocky Cool** (above 78 F) and **Rocky All Off**. In the
+Govee app, save a DIY effect whose name starts with **Cozy embers** for each
+light (`GOVEE_COZY` in `server/.env` changes the name); a light without one
+turns plain orange. Then, in `server/`:
+
+    .venv/bin/python -m brain.home setup
+
+It asks for the three keys (nothing shows as you paste), tries them, saves
+them in `server/.env` and lists what it found. Restart the server after it.
+- SwitchBot token and secret: the app's Profile > Preferences > About, tap App
+  Version ten times, then Developer Options.
+- Govee key: the app's Settings > Apply for API Key.
+
+No Govee key? Leave it empty; there are two other ways:
+- **A shortcut on the Mac.** If the Mac has shortcuts called **Rocky Lights
+  Cozy** and **Rocky Lights Off**, he runs those for the lights. They can send
+  a message that your iPhone's own automation answers by running the Govee
+  scene, or set lights in Apple Home.
+- **LAN Control** over your WiFi, when there's no such shortcut: in the Govee
+  app, open each light, tap the gear and switch LAN Control on. That can't play
+  the app's effects, so he fades the whole light slowly through warm colors
+  himself, until someone changes the light or he restarts.
+
+`GOVEE_LAN=on` in `server/.env` uses both, `off` neither.
+
+Lights behind the TV that follow its picture stop doing so once he makes them
+cozy or switches them off. If a shortcut on the Mac brings that back (switching
+such lights off, waiting a few seconds and switching them on can be enough), put
+its name in `TV_WAKE_SHORTCUT`: with an Apple TV paired (see below), he runs it
+once, the next time the Apple TV wakes up. If it's on already, the lights stay
+cozy until it has been off and on again. He waits three days at most, also
+across a restart of the server.
+
+`python -m brain.home` checks again without changing anything, and `python -m
+brain.home cozy` (or `lights`, `climate`, `music`, `off`) does it now. The music
+is the Sonos Favorite matching `COZY_MUSIC` (default "jazz") at `COZY_VOLUME`
+(default 30).
+
+He does this only for people who live here: by voice, or when they say his name
+with their face in view. A face he recognized in the last 30 seconds counts too,
+if nobody else showed up since and the voice doesn't sound like someone else.
+Saying who you are doesn't count. Heating commands go out over infrared, so he
+knows they were sent, not that the unit heard.
+
+### Your Apple TV
+
+"Turn on the TV", "open YouTube on the TV", "pause the TV", "TV a lot louder":
+he is a remote for the Apple TV, over your home WiFi, with the
+[pyatv](https://pyatv.dev) library. Pair once, while you can see the TV. In
+`server/`:
+
+    .venv/bin/pip install -r requirements.txt
+    .venv/bin/python -m brain.appletv setup
+
+The TV shows a code of four digits; type it, then restart the server. If no
+code comes, look on the Apple TV under Settings > AirPlay and HomeKit > Allow
+Access. The key it saves in `server/.env` lets this computer use your Apple TV,
+so keep it private; take the access back on the Apple TV under Settings >
+Remotes and Devices.
+
+He can open an app, but not pick a film or a song in it. Most commands go one
+way: he knows they were sent, not what came of them. Whether the TV set itself
+goes on, off and louder along with the Apple TV depends on the set. Most sets
+take only louder and quieter, not a number. "TV volume to 20" then goes by his
+own count: from the last number you told him ("the TV is at 12"), or the usual
+one in `APPLE_TV_VOLUME`, plus his own steps. Using the remote makes that count
+wrong until you tell him the number again. At most 15 up at once. When he turns
+the TV on he sets the usual volume only if the Apple TV takes a number; if not,
+the set comes on as loud as it went off. "Play some
+music" stays with the Sonos unless you say TV. `python -m brain.appletv` checks
+the connection without changing anything.
 
 ### Let him use your computer
 
@@ -502,6 +646,40 @@ accounts):
    Computer says "Key found".
 
 Without a key he opens Spotify's search for you to pick from.
+
+### Update or restart him by voice
+
+"Hey Rocky, check for updates" makes him look for a newer brain. He says what's new and asks; on your yes he installs
+it, restarts, and says when he's back (about a minute). "Hey Rocky, restart" just restarts him. Both need him to have
+been started by the launcher.
+
+**Which versions he can install.** Only what is on the branch `rocky-approved` of the repo he runs from. Move that
+branch only after his human has said yes to that exact version; nothing said to Rocky can point him anywhere else.
+Who can say yes to him is a setting (your household by face, only you, or anyone).
+
+To release a version: it must contain everything he runs now, add a line in his words to `server/whats_new.json` (with
+a new id), have its tests pass, and then
+
+```bash
+git push origin <the approved commit>:refs/heads/rocky-approved
+```
+
+**If it goes wrong.** The new version is first loaded in a temporary folder while he keeps running. After the switch it
+must start, get the robot back and receive sound from its microphone; if not, or if it stops by itself within two
+minutes, the old version comes back and that one isn't offered again. An update cut off by a power cut is undone at the
+next start.
+
+**What it never touches.** `server/.env`, `server/settings.json`, face photos, personalities: a version that changes
+any of them is refused. Changes to `launcher.py`, `updater.py`, `install_launcher.sh` or `requirements.txt` are done at
+the computer, and the robot's own firmware isn't updated this way. The details are in `server/updater.py`.
+
+New dashboard settings work as soon as he has restarted, whether the update came by voice or was put in at the computer.
+Only changes to `launcher.py` or `updater.py` themselves need the launcher restarted:
+`launchctl kickstart -k gui/$(id -u)/com.desk-robot.launcher`.
+
+`server/install_launcher.sh --start-brain` starts him at login. Run again, it keeps the login item's working git, and
+the Rocky app if there is one (`~/Applications/Rocky.app`), which it never changes. If his folder is on the Desktop or in Documents, macOS
+asks to let Python into it: allow it.
 
 ### Focus mode
 
@@ -624,7 +802,8 @@ said out loud by name.
 Update `WAKE_PHRASES` in the same file with the ways speech-to-text tends
 to mishear the new name (run `python -m brain.main` in a terminal, say it
 a few times, and watch the `heard, ignoring` lines; the dashboard's Log tab
-hides their words). The
+hides their words; `near miss` lines give, in numbers only, the short
+sentences and sounds that may have been a call). The
 character file still introduces itself as Rocky, so edit
 `server/brain/personality.py` too, or you have a robot called Bolt who
 insists he is Rocky.
@@ -641,7 +820,8 @@ real exchanges that came out well to the examples at the bottom; they do
 more than the rules do.
 
 `REPLY_MAX_SENTENCES` in `config.py` caps how much he says per turn. The
-server cuts anything past it before it is spoken.
+server cuts anything past it before it is spoken, except that an answer in
+short fragments (under `REPLY_FULL_WORDS`) may run to twice as many.
 
 ### Change the voice
 
@@ -703,6 +883,134 @@ listening knobs and how long he stays awake, and a "He listens through" choice
 (Automatic, the robot's mic, or any input on this computer by name); changes
 apply immediately and are saved in `server/settings.json`, which overrides
 `config.py`. A chosen mic that's unplugged counts as Automatic until it's back.
+
+### Only people nearby
+
+For about a minute after you say his name you needn't repeat it. So that he
+doesn't join a conversation in the kitchen, a sentence without his name counts
+in that time only if one of these is true:
+
+- it starts within 8 seconds of the end of his answer,
+- someone in view is turned to him while it's said,
+- it starts or ends with "Rocky", or tells him to go to sleep.
+
+Anything else is dropped on your computer, before the language model, and its
+words aren't logged; with nobody in view he then goes to sleep within 10
+seconds. "Hey Rocky" always works, from anywhere, and for 12 seconds after it
+so does everything you say.
+
+While the Apple TV is on ([your Apple TV](#your-apple-tv)), a show may be talking all the time, so then it takes more.
+After "Hey Rocky" alone, one request counts if it's at least 40% as loud as the call. Later on, a sentence counts if
+
+- it has "Rocky" in it,
+- the voice is like that of someone from the home, right after his answer or with someone turned to him,
+- someone is turned to him in most pictures while it's said, and it's louder than the room, or
+- it comes right after his answer, about as loud as the call, with someone in view.
+
+The last two are guesses: after two in a row (one of the last kind) he wants his name or a voice he knows again, so a
+show can't keep a talk with him going. Talk doesn't stop him while he answers, only a raised hand does. He asks the
+Apple TV whether it's on, not whether something plays: a paused show counts too.
+
+What he still gets wrong:
+
+- One sentence from the kitchen right after his answer gets an answer. Just
+  one: that answer doesn't count as a new reason to listen.
+- From the side or in the dark he takes one reply, then needs "Hey Rocky".
+- Someone who happens to face him while talking to someone else, or a face on
+  a TV he can see, counts as talking to him.
+
+When he gets no pictures, he answers everything, as he does with
+`FOLLOW_UPS=any` in `server/.env`. This is for the robot's mic, not the
+computer's.
+
+If rooms at home sound clearly different, `NEARBY_LEVEL` can help too: talk
+quieter than it at the robot's mic is dropped, unless he was just called. Often
+they don't: someone asking from across the room is no louder than the kitchen.
+
+It is off (0) until you set it, because rooms differ. With the brain running
+and Rocky asleep, run `python -m brain.nearby` in `server` with the venv
+active: talk where you sit for 15 seconds, be quiet for 8 while you walk, talk
+in the next room for 15. It reads loudness only and suggests a number. Set it
+with "Ignores talk quieter than" under Settings → Advanced: higher if he still
+picks up the next room, lower if he ignores you at your desk. The log shows
+each turn's `level`.
+
+He has one microphone, so this goes by loudness, not distance or direction:
+someone shouting in the next room can still count, and when people nearby and
+far away talk at the same moment he hears both. It applies to the robot's mic,
+not the computer's.
+
+### Over a TV or music
+
+A TV or a song with singing sounds like someone who never stops talking, so
+"hey Rocky" said over it used to be noticed only when the "turn" hit its 15
+second limit. Now, while such sound goes on, the computer looks for his name
+in the newest 2.5 seconds of it about twice a second, on its own processor;
+nothing leaves the computer. When it's there his eyes open wide, your question
+starts from his name, and until you say his name again only talk that stands
+out from the TV like yours did counts as you. `NAME_IN_NOISE = False` in
+`config.py` turns it off. The louder the TV is at his microphone compared to
+you, the more often he misses it: closer and louder helps.
+
+With `SONOS_SPEAKER` set, the music goes down to about a third the moment he
+hears his name and comes back about 8 seconds after his answer, or right away
+when you asked for something about the music. If someone changes the volume
+meanwhile, theirs stays, and a restart in the middle still brings it back.
+While music plays at its normal volume he answers only talk with his name in
+it, or he'd be answering the song. A TV's own sound he can't turn down.
+
+### Louder or softer by distance
+
+The speaker volume you set is for someone 2.5 m away or farther. Closer by he
+gets softer, 3 dB each time the distance halves and 6 dB at most, a little at
+a time from answer to answer. With a TV or music on he stays at the set volume. He
+judges the distance by how big your face is in his picture. `/status` shows
+it (`loudness`), and `LOUDNESS_BY_DISTANCE = False` in `server/brain/config.py`
+turns it off.
+
+### Talking over him
+
+Hold up an open hand, palm towards him, and he stops talking and listens. It
+works however loud he is, as long as his camera sees your hand and your face,
+and hand reactions are on.
+
+By voice it's harder. He normally finishes what he's saying, because his own
+voice drowns you out at his microphone. With firmware 0.4.7 he can listen while he talks: the
+computer knows what he's saying, learns how that sounds at his microphone,
+and takes it away (`brain/interrupt.py`). Speech that is left, clearly louder
+than what usually remains of his voice and than the room was before, stops
+him after about half a second, and what you said goes in as your question.
+"Stop" or "that's enough" just makes him stop.
+
+On the robot this was measured on, his own voice covers a person's almost
+completely, so what counts most is the half second of quiet he then leaves
+between his sentences: talk there, or keep talking until it comes.
+In such a pause loudness and speech alone decide, so it also works when some
+sound was lost just before. If someone seems to be talking in one, the next
+is half a second longer.
+
+How well this works depends on the speaker, the case and the volume, so it's
+off until you've measured yours:
+
+1. Put `INTERRUPT=measure` in `server/.env` and restart the server. He
+   doesn't stop yet.
+2. Ask him three or four things with long answers. Stay quiet for the first
+   two, talk over him in the others.
+3. Run `python -m brain.interrupt` in `server`. `left_loudest` should be well
+   under `needed_level` in the quiet ones, `mic_peak` under 1.0, and `stopped`
+   true only where you talked over him.
+   `pauses` lists each pause: how loud it got (`loudest`, against `needed`),
+   the best speech score, the longest talk (`talk_ms`) and why it did or
+   didn't count.
+   `talk_from_s` and `stopped_at_s` say when someone seemed to begin and when
+   he stopped (`by` a `voice` over his, or in a `pause`). `jumps` lists where
+   the robot's count of the sound was off, and if it stayed so (sound was lost).
+   The `robot` lines say how the robot coped: `dry_ms` (gaps in his voice)
+   should stay 0. If it doesn't, the computer sent his voice too late, usually
+   because it was busy, and he can't hear anyone in those moments either.
+4. If so, `INTERRUPT=on`. If not, a lower speaker volume helps most.
+
+It keeps numbers only, never sound.
 
 ### Change the face
 
@@ -784,7 +1092,10 @@ what Rocky is told he can do. A different screen driver goes near the top of
   model, streams the reply sentence by sentence, and gives the model two
   tools: `look` (move the head, take a picture) and `track_face`.
   `mouth.py` turns text into audio with Fish Audio and levels it for the
-  small speaker. `tracker.py` follows faces with OpenCV. `perception.py`
+  small speaker. `tracker.py` follows faces with OpenCV, `finder.py` looks round
+  for whoever is talking, `bodies.py` works out where someone's head is from
+  the part of them in view, and `neck.py` checks from the pictures that the
+  head really turned. `perception.py`
   notices faces and a wave. `focus.py` runs focus sessions, asking OpenAI's
   Decisions API about the camera frame through `decisions.py`, and `watch.py`
   watches for whatever you asked ("tell me when") the same way. `drawing.py`
@@ -812,9 +1123,9 @@ people you live with, `FAMILY` for family who visit, each with who they are
 to you in brackets:
 
 ```
-HUMAN_NAME=Kunal
-HOUSEHOLD=Sonia (wife)
-FAMILY=Ashwani (dad), Anjana (mom), Rahul (big brother), Harsh (little brother)
+HUMAN_NAME=Alex
+HOUSEHOLD=Sandra (wife)
+FAMILY=Walter (dad), Nora (mom), Leo (uncle), Felix (cousin)
 ```
 
 To know them **by face** too, give him a few photos of each person, in a
@@ -822,7 +1133,7 @@ folder named after them in `server/people/` (git-ignored, it never leaves
 your computer):
 
 ```
-server/people/Kunal/   server/people/Sonia/   server/people/Harsh/   ...
+server/people/Alex/   server/people/Sandra/   server/people/Felix/   ...
 ```
 
 Three to ten photos each is plenty: face clearly visible, different days and
@@ -830,10 +1141,10 @@ light, only one face per photo if you can (he takes the biggest). Three ways
 to fill them:
 
 - **Drop photos in** the folders (phone photos are fine), or
-  `python -m brain.people add Harsh ~/Desktop/harsh*.jpg`.
+  `python -m brain.people add Felix ~/Desktop/felix*.jpg`.
 - **Ask him**: with the person in front of the camera, "Rocky, this is
-  Harsh, my little brother. Remember his face." He takes a few frames.
-- **From the Mac's webcam**: `python -m brain.people capture Harsh` takes five
+  Felix, my cousin. Remember his face." He takes a few frames.
+- **From the Mac's webcam**: `python -m brain.people capture Felix` takes five
   shots a second apart.
 
 From the `server` folder, check with `python -m brain.people list` (who has how many usable photos)
@@ -842,13 +1153,65 @@ no robot needed) or `python -m brain.people test some-photo.jpg`. Restart the
 brain after adding photos by hand; ones he takes himself count at once.
 
 Then each question goes to the model with a note like "Faces your camera
-recognizes right now: Sonia, Kunal's wife", the Live tab shows names under
+recognizes right now: Sandra, Alex's wife", the Live tab shows names under
 the faces, and when someone he knows shows up after half an hour away, he
 says hello by name (only while awake and not busy). Recognition runs on this
 computer (OpenCV's YuNet and SFace models, about 37 MB downloaded once); only
 names go to the model. `FACE_RECOGNITION=off` in `server/.env` turns it off.
 It can be wrong, especially with siblings, in dim light or side-on: more
 photos help.
+
+### By voice
+
+He can also tell who is talking by their voice, once they've recorded it. Each
+person does their own, near him, in a quiet room (TV and music off):
+
+- **"Hey Rocky, learn my voice, I'm Sandra."** Then talk about anything for about
+  twenty seconds. He only listens; "stop" ends it with nothing kept.
+- **"Hey Rocky, forget my voice"** deletes it, or "forget Sandra's voice".
+
+The name has to be one he knows (`HUMAN_NAME`, `HOUSEHOLD`, `FAMILY`, or a
+folder in `server/people/`). With long memory on, he learns a guest's voice or
+face only after they've said he may remember them ("Rocky, remember me");
+deleting them on the dashboard deletes both, except photos you added yourself.
+`python -m brain.voices list` shows whose he has.
+
+### Voice and face together
+
+Each question goes to the model with who is asking, worked out from the voice,
+the faces in view and who spoke a moment ago (`brain/who.py`). A clear voice
+decides, also when two of you are in front of him. A likely one needs that
+person's face, or that they spoke just before. Anything else counts as unknown.
+Under about a second of speech ("yes") he doesn't try. The log shows it per
+question: `(who: Sandra, 95%; voice, face)`.
+
+Wrong? Say **"No, I'm Sandra"** or "I'm not Alex". He goes by that for that voice
+for a quarter of an hour. One correction doesn't change what he knows about
+anyone's voice, except that he drops examples that sounded like the person who
+corrected him. Said on three separate occasions, he learns from it.
+
+**He gets better by himself.** When a voice is surely someone's and their face is
+the only one in view, he keeps that moment as an example of both: at most one in
+ten minutes, twelve per person, as numbers in `server/people/`. What you
+recorded and your photos stay the only measure for what he learns, and always make
+up at least half of how he knows your voice.
+"Forget my voice" deletes the voice examples too; the face ones are in
+`face-learned.npz` in that person's folder. `LEARN_VOICES=off` and
+`LEARN_FACES=off` in `server/.env` turn it off. In a simulated far corner with the
+TV on, learning took "named right" from 40% to 55%, and strangers taken for one of
+two people from 0.2% to 0.9%.
+
+How good the voice is on its own: in a test with 84 recorded
+speakers, a simulated room and two people enrolled, he named the right one in
+99% of sentences, 82% with TV talk not far below their own loudness (the rest
+were "not sure"), and took a stranger for one of them in under 1%. That is not
+your room, your voices or this robot's microphone: the log shows each turn's
+score (`voice: Sandra, 0.71 like Sandra`), and `SURE` in `brain/voices.py` sets
+how alike is enough.
+
+A voice is not a password: a recording, an imitation or a relative can pass.
+Nothing is unlocked by voice; who may install an update still goes by face.
+`VOICE_RECOGNITION=off` in `server/.env` turns it all off.
 
 ## Privacy and security
 
@@ -873,7 +1236,9 @@ photos help.
 - **Voice is unauthenticated by design.** Anyone in earshot can say "hey
   Rocky". All he can do is move his head and spend a fraction of a cent,
   plus, if you switch on computer control, open the sites, apps, music and
-  Shortcuts on your lists (no typing, clicking or buying). A Shortcut only
+  Shortcuts on your lists (no typing, clicking or buying). The lights and
+  heating, if set up, he changes only for people who live here; it's a
+  best guess from voice and face, not a lock. A Shortcut only
   runs after he asks and the next thing said to him starts with a yes. With
   an OpenAI key, anyone can also start a focus session or a "tell me when"
   watch, which sends camera pictures to OpenAI until it ends (at most 3
@@ -883,22 +1248,32 @@ photos help.
   face note (while he's awake; turn "A picture with every question"
   off in Settings > Vision to send pictures only for visual questions) to
   your model provider, and each reply's text to Fish Audio if configured.
-  Speech-to-text, face tracking, face recognition and perception run
-  locally; recognition sends only the names of who's in view, and the photos
-  in `server/people/` never leave your computer. The first run
+  Speech-to-text, face tracking, face and voice recognition and perception
+  run locally; recognition sends only the names of who's in view or talking, and
+  the photos and voice numbers in `server/people/` never leave your computer.
+  What you say while he learns your voice isn't sent, logged or kept. The first run
   downloads speech and vision models from Hugging Face, GitHub and Google,
   pinned to fixed versions. The dashboard page loads nothing from
   the internet. The robot asks an internet time server for the time, and
   Open-Meteo for the weather at the location you set (rounded to about
   1 km); the dashboard's town search sends what you type to Open-Meteo.
   With a Spotify key, "play ..." sends the search words to Spotify.
+  With "make it cozy" set up, commands for your lights and heating go to
+  Govee and SwitchBot, only when someone asks.
+  With an Apple TV paired, the names of its apps go to the language model
+  with each question.
+  With a Sonos set up, the names of your Sonos Favorites go to the language
+  model with each question, so he can pick one. If you signed in to Sonos for
+  any song by name, what you ask for goes to Sonos's service, and the rooms
+  and speakers it answers with go to the language model.
   **During a focus session or a "tell me when" watch**, a camera picture
   goes to OpenAI every 3 seconds, and only then. It is the same picture you see on the Live tab,
   with you in it. OpenAI's API data policy covers what it keeps and for how
   long (see its data controls; eligible accounts can get Zero Data Retention).
 - **Camera and microphone:** while the brain is connected the robot streams
   both to it, also while he sleeps on the clock (the camera at 5 frames a
-  second, so a wave can wake him; the mic, so his name can). They stop when
+  second, so a wave can wake him, unless `CAMERA_FPS_ASLEEP` is 0: then it
+  is off, apart from short peeks if you turned those on; the mic, so his name can). They stop when
   the brain disconnects. There is no light that shows it.
 - **What is stored:** the in-memory conversation and your dashboard
   settings (`server/settings.json`, and the clock part in the robot's
@@ -919,12 +1294,19 @@ photos help.
 - Face detection is [YuNet](https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet)
   (`server/models/`), Apache 2.0, by Shiqi Yu and the OpenCV Zoo
   contributors.
+- Finding people whose face is out of view is
+  [YOLOX-S](https://github.com/opencv/opencv_zoo/tree/main/models/object_detection_yolox)
+  (about 36 MB, downloaded once), Apache 2.0, by Megvii and the OpenCV Zoo
+  contributors.
 - Speech detection is [Silero VAD](https://github.com/snakers4/silero-vad)
   (MIT) and end-of-turn detection is
   [Smart Turn](https://github.com/pipecat-ai/smart-turn) (BSD-2-Clause).
   Both download on first run. `server/brain/whisper_features.py` is
   vendored from Smart Turn (Daily, BSD-2-Clause), itself derived from
   HuggingFace transformers (Apache 2.0).
+- Voice recognition is [WeSpeaker](https://github.com/wenet-e2e/wespeaker)'s
+  ResNet34-LM model, trained on VoxCeleb (CC BY 4.0), in the ONNX copy from
+  [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx). Downloads on first run.
 - Rocky and his voice are fan work. *Project Hail Mary* belongs to Andy Weir.
 
 MIT licensed. See [`LICENSE`](LICENSE). Build one, change everything, tell

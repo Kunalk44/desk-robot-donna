@@ -12,10 +12,10 @@ void Mic::begin(uint8_t clkPin, uint8_t dataPin, float gain) {
   // 0.5 s queue then dropped the start of what was said. Tasks only touch the queue (no ISR), so PSRAM is fine.
   static const UBaseType_t FRAMES = 64;
   static StaticQueue_t queueState;
-  if (uint8_t* storage = static_cast<uint8_t*>(ps_malloc(FRAMES * FRAME_BYTES))) {
-    queue_ = xQueueCreateStatic(FRAMES, FRAME_BYTES, storage, &queueState);
+  if (uint8_t* storage = static_cast<uint8_t*>(ps_malloc(FRAMES * sizeof(Frame)))) {
+    queue_ = xQueueCreateStatic(FRAMES, sizeof(Frame), storage, &queueState);
   } else {
-    queue_ = xQueueCreate(16, FRAME_BYTES);   // no PSRAM: ~0.5 s in internal RAM
+    queue_ = xQueueCreate(16, sizeof(Frame));   // no PSRAM: ~0.5 s in internal RAM
   }
 
   i2s_config_t cfg = {};
@@ -41,23 +41,30 @@ void Mic::begin(uint8_t clkPin, uint8_t dataPin, float gain) {
   xTaskCreatePinnedToCore(taskEntry, "mic", 4096, this, 2, nullptr, 0);
 }
 
-bool Mic::nextFrame(uint8_t* out) {
-  return queue_ != nullptr && xQueueReceive(queue_, out, 0) == pdTRUE;
+bool Mic::nextFrame(uint8_t* out, uint32_t* played) {
+  static Frame f;   // only loop() calls this
+  if (queue_ == nullptr || xQueueReceive(queue_, &f, 0) != pdTRUE) return false;
+  memcpy(out, f.samples, FRAME_BYTES);
+  *played = f.played;
+  return true;
 }
 
 void Mic::taskEntry(void* self) { static_cast<Mic*>(self)->task(); }
 
 void Mic::task() {
-  static int16_t frame[FRAME_SAMPLES];
+  static Frame f;
+  int16_t* frame = f.samples;
   for (;;) {
     size_t got = 0;
-    i2s_read(I2S_PORT, frame, sizeof(frame), &got, portMAX_DELAY);
+    i2s_read(I2S_PORT, frame, FRAME_BYTES, &got, portMAX_DELAY);
     size_t n = got / 2;
     if (n == 0) continue;
 
+    f.played = played_ ? played_() : NOT_TALKING;
+    float gain = f.played == NOT_TALKING ? gain_ : 1.0f;
     float sumSq = 0;
     for (size_t i = 0; i < n; ++i) {
-      float s = frame[i] * gain_;
+      float s = frame[i] * gain;
       s = constrain(s, -32768.0f, 32767.0f);
       frame[i] = static_cast<int16_t>(s);
       sumSq += (s / 32768.0f) * (s / 32768.0f);
@@ -67,10 +74,10 @@ void Mic::task() {
     if (streaming_ && n == FRAME_SAMPLES) {
       // If loop() has fallen behind, drop the oldest frame rather than block.
       if (uxQueueSpacesAvailable(queue_) == 0) {
-        static uint8_t scratch[FRAME_BYTES];
-        xQueueReceive(queue_, scratch, 0);
+        static Frame scratch;
+        xQueueReceive(queue_, &scratch, 0);
       }
-      xQueueSend(queue_, frame, 0);
+      xQueueSend(queue_, &f, 0);
     }
   }
 }
