@@ -33,6 +33,7 @@ class NameInNoiseTests(unittest.TestCase):
         self.names, self.turns, self.starts = [], [], []
         e.on_name, e.on_turn_end, e.transcribing, e._look_at, e._maybe = self.names.append, None, False, 0.0, False
         e._paused_in = e._named_in = 0.0
+        e.errors, e.restarts, e._error_at, e._stopping, e._worker = 0, 0, 0.0, False, None
         e._rooms, e._talk, e.voices, e.on_missed = ears.deque(maxlen=8), ears.deque(maxlen=8), None, None
         e.on_utterance = lambda text, t0, t1, level: self.turns.append((text, t0, level))
         e._blocks = ears.queue.Queue()
@@ -175,6 +176,75 @@ class NameInNoiseTests(unittest.TestCase):
         self.assertEqual(crowd_gate(0.05, 0.001), 0.0)                       # quiet: anything goes, as before
         self.assertTrue(0.015 < crowd_gate(0.05, 0.015) < 0.05)
         self.assertAlmostEqual(crowd_gate(0.02, 0.02), 0.012)                # as loud as them: their level, give or take
+
+
+class NeverDeafTests(unittest.TestCase):
+    """2026-12-31, 00:53: an error ended the listening thread, and he heard nothing until the brain was restarted."""
+
+    setUp = NameInNoiseTests.setUp
+
+    def test_he_speaks_in_the_middle_of_a_turn(self):
+        """His microphone is muted while he talks. Then a piece shorter than one step of the VAD comes first."""
+        e, clock = self.ears, [1000.0]
+        with mock.patch.object(ears, "time", SimpleNamespace(time=lambda: clock[0], monotonic=lambda: clock[0])):
+            for chunk in sound(0.02, 2.0):
+                clock[0] += CHUNK_SECONDS
+                e._hear(chunk)
+            self.assertTrue(e._segmenter.speaking)
+            clock[0] += 5
+            e._hear(np.full(480, 0.02, dtype=np.float32))
+            self.assertEqual(len(e._segmenter.newest), 0)
+            for chunk in sound(0.02, 1.0):
+                clock[0] += CHUNK_SECONDS
+                e._hear(chunk)
+        self.assertEqual(e.errors, 0)
+
+    def feed(self, *blocks):
+        for block in blocks:
+            self.ears._blocks.put(block)
+
+    def wait(self, what):
+        end = time.time() + 5
+        while not what() and time.time() < end:
+            time.sleep(0.01)
+        self.assertTrue(what())
+
+    def test_an_error_costs_a_sentence_not_his_hearing(self):
+        e = self.ears
+        said = iter([RuntimeError("no"), RuntimeError("no"), "and now?"])
+
+        def transcribe(audio):
+            if isinstance(what := next(said), Exception):
+                raise what
+            return what
+        e.transcriber.transcribe = transcribe
+        e._segmenter.judge = SimpleNamespace(complete_probability=lambda audio: 1.0, last_ms=0)
+        turn = sound(0.02, 1.0) + sound(0.0, 1.0)
+        with mock.patch.object(ears.traceback, "print_exc") as trace:
+            e._start_worker()
+            self.feed(*turn, *turn, *turn)
+            self.wait(lambda: self.turns)
+        self.assertEqual([t[0] for t in self.turns], ["and now?"])
+        self.assertEqual((e.errors, trace.call_count, e.alive, e.transcribing), (2, 1, True, False))    # (logged once in 10 s)
+        e._blocks.put(None)
+
+    def test_a_dead_thread_is_started_again(self):
+        e = self.ears
+        self.assertFalse(e.revive())            # never started
+        with mock.patch.object(e, "_run", lambda: None):
+            e._start_worker()
+            e._worker.join()
+        self.assertFalse(e.alive)
+        self.feed(*sound(0.02, 1.0))
+        self.assertTrue(e.revive())
+        self.assertTrue(e.alive)
+        self.assertFalse(e.revive())
+        self.assertEqual(e.restarts, 1)
+        with mock.patch.object(e, "_close"):
+            e.stop()                            # on purpose: it stays off
+        e._worker.join(5)
+        self.assertFalse(e.alive)
+        self.assertFalse(e.revive())
 
 
 class StayingUpTests(Conversation):
