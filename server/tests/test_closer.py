@@ -1,12 +1,13 @@
 """Closer looks: sharp stills for faces he can't place, and names that stay with a place. No camera, no robot."""
 
+import asyncio
 import unittest
 from unittest import mock
 
 import cv2
 import numpy as np
 
-from brain import closer, config, people
+from brain import closer, config, main, people, voices
 from brain.closer import Closer
 from brain.eyes import Eyes
 from brain.tracker import Face, Tracker
@@ -69,8 +70,8 @@ class AskTests(Base):
             if len(self.asked) > n:
                 self.answer((10, None))
         gaps = np.diff(self.asked)
-        self.assertLess(len(self.asked), 14)
-        self.assertGreater(gaps[-1], 80)
+        self.assertLess(len(self.asked), 8)
+        self.assertGreater(gaps[-1], 170)
 
     def test_sooner_when_they_turn_to_him_but_with_a_limit(self):
         for _ in range(300):
@@ -79,14 +80,51 @@ class AskTests(Base):
             if len(self.asked) > n:
                 self.answer((10, None))
         per_minute = max(sum(t <= a < t + 60 for a in self.asked) for t in self.asked)
-        self.assertGreaterEqual(per_minute, 5)
-        self.assertLessEqual(per_minute, closer.PER_MINUTE)
+        self.assertEqual(per_minute, closer.PER_MINUTE)
+        self.assertLess(len(self.asked), 9)
+
+    def test_a_face_that_comes_and_goes_is_not_a_new_one_each_time(self):
+        for i in range(60):                     # five minutes: a small face the detector keeps losing
+            n = len(self.asked)
+            self.see(face(10 + i % 3), seconds=1.6)
+            if len(self.asked) > n:
+                self.answer((10 + i % 3, None))
+            self.see(seconds=3)
+        self.assertLess(len(self.asked), 8)
+
+    def test_fewer_when_warm_and_none_when_warmer(self):
+        for budget in (1, 0):
+            self.setUp()
+            self.c.budget = lambda: budget
+            for _ in range(60):
+                n = len(self.asked)
+                self.see(face(10), facing=True, seconds=0.8)
+                if len(self.asked) > n:
+                    self.answer((10, None))
+            self.assertLessEqual(len(self.asked), 2 * budget)
+            self.assertGreaterEqual(len(self.asked), budget)
+
+    def test_called_he_looks_again_but_not_at_once(self):
+        for _ in range(100):
+            n = len(self.asked)
+            self.see(face(10), seconds=0.8)
+            if len(self.asked) > n:
+                self.answer((10, None))
+        n = len(self.asked)
+        self.c.spots[0].looked = self.now - closer.CALLED_S - 1
+        self.c.again(self.now)
+        self.see(face(10), seconds=1)
+        self.assertEqual(len(self.asked), n + 1)
+        self.answer((10, None))
+        self.c.spots[0].tries = 3
+        self.c.again(self.now)
+        self.assertEqual(self.c.spots[0].tries, 3)
 
     def test_a_still_that_never_comes(self):
         self.see(face(10), seconds=1)
         self.see(face(10), seconds=closer.WAIT_S)
         self.assertGreaterEqual(len(self.asked), 2)
-        self.see(face(10), seconds=20)
+        self.see(face(10), seconds=90)
         self.assertEqual(self.sizes[:4], ["uxga", "uxga", "xga", "xga"])         # (too big to send, maybe)
 
     def test_switched_off(self):
@@ -265,6 +303,62 @@ class FindTests(unittest.TestCase):
             found, took = sim.find()
             self.assertEqual(found, "")
             self.assertLess(took, config.FIND_MAX_S)
+
+
+class LearnTests(unittest.TestCase):
+    """Someone asks him to learn their face (main.py)."""
+
+    def run_it(self, coroutine, answers, learned=(2, ""), **patches):
+        sent, said = [], []
+
+        async def send(msg):
+            sent.append(msg["size"])
+            if answers and answers.pop(0):
+                main.on_snapshot(b"x")
+
+        async def say(key, name="", face=""):
+            said.append((key, name))
+        learn = mock.Mock(return_value=learned)
+        with mock.patch.multiple(main, send_to_robot=send, voice_say=say, tracker=None, body=None, upright=lambda j: j,
+                                 wake_up=mock.AsyncMock(), **patches), \
+                mock.patch.object(closer, "WAIT_S", 0.02), mock.patch.object(people.recognizer, "learn_stills", learn), \
+                mock.patch.multiple(people.recognizer, enabled=True, ready=True), \
+                mock.patch.object(main.memory.store, "may_keep", lambda name: True):
+            out = asyncio.run(coroutine())
+        return out, sent, said, learn
+
+    def test_three_stills(self):
+        out, sent, _, learn = self.run_it(lambda: main.learn_face("Sam"), [True] * 4)
+        self.assertEqual((out, sent, len(learn.call_args[0][1])), ((2, ""), ["uxga"] * 3, 3))
+        self.assertIsNone(main.learning_stills)
+
+    def test_no_picture_comes(self):
+        out, sent, _, learn = self.run_it(lambda: main.learn_face("Sam"), [])
+        self.assertEqual((out, sent[-1]), ((0, "camera"), "xga"))
+        learn.assert_not_called()
+
+    def talk(self, words, guess, learned=(2, "")):
+        main._naming = None
+        turn = voices.Turn(1000.0, 1002.0, 2.0, np.ones(4, np.float32), guess, True)
+        started = mock.AsyncMock()
+        with mock.patch.object(voices.recognizer, "ready", True), \
+                mock.patch.object(voices, "name_in", lambda n: "Sam" if "sam" in n else None):
+            out, sent, said, _ = self.run_it(lambda: main.voice_talk(words, True, 1000.0), [True] * 9, learned,
+                                             voice_turn=mock.AsyncMock(return_value=turn), voice_learn=started)
+        self.assertTrue(out)
+        return [k for k, _ in said], bool(sent), [c.args[0] for c in started.call_args_list]
+
+    def test_face_and_voice_when_he_knows_the_voice(self):
+        """2026-12-31: he asked for a name, although the voice had just matched."""
+        sure, unsure = voices.Guess("Sam", 0.59, True), voices.Guess("Sam", 0.3, False)
+        words = "remember my face and voice"
+        self.assertEqual(self.talk(words, sure), (["look", "face"], True, []))
+        self.assertEqual(self.talk(words, sure, (0, "none")), (["look", "no face"], True, []))
+        self.assertEqual(self.talk(words, unsure), (["name"], False, []))
+        self.assertEqual(self.talk(words + " i'm sam", unsure), (["look", "face"], True, ["Sam"]))
+        self.assertEqual(self.talk(words + " i'm sam", voices.Guess("Alex", 0.6, True)), ([], False, ["Sam"]))
+        self.assertEqual(self.talk("learn my voice", sure), ([], False, ["Sam"]))
+        main._naming = None
 
 
 class RecognizerTests(unittest.TestCase):

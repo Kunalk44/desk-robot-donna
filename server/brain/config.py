@@ -63,6 +63,7 @@ LEARN_FACES = os.environ.get("LEARN_FACES", "on").strip().lower() not in ("off",
 
 # A face he can't place (across the room it's only some 30 pixels) gets a sharp still, now and then, to tell who it is
 # (brain/closer.py). CLOSER_LOOKS=off in server/.env turns it off.
+CLOSER_LOOKS_A_MINUTE = ((65.0, 3), (70.0, 1))    # below this chip temperature, that many; above, none
 CLOSER_LOOKS = os.environ.get("CLOSER_LOOKS", "on").strip().lower() not in ("off", "0", "false", "no")
 
 # Voice recognition (brain/voices.py): who is talking, for whoever recorded their voice ("hey Rocky, learn my voice").

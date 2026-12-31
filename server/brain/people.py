@@ -61,6 +61,7 @@ SFACE = ("face_recognition_sface_2021dec.onnx",
          "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79")
 PHOTO_TYPES = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
 LEARNED = "face-learned.npz"   # in a person's folder: face numbers from when their voice said it was them (who.py)
+STILL = "rocky-still-"           # a face cut from a sharp still, when they asked him to learn it (learn_stills)
 CACHE = ".faces.npz"   # in PEOPLE_DIR: each photo's face numbers, so photos aren't re-read every start
 
 MATCH = 0.40         # cosine similarity that counts as "same person" (SFace's own suggestion is 0.363; a bit stricter)
@@ -77,6 +78,7 @@ LEARN_SURE = 0.55    # sure it's them (well above MATCH) ...
 LEARN_MARGIN = 0.15  # ... and clearly not anyone else he knows
 LEARN_SAME = 0.85    # more alike than this, the photo teaches him nothing new
 LEARN_MIN_PX = 60    # a face big enough to be a good photo (the robot streams 320x240)
+LEARN_STILL_PX = 60  # ... and in a sharp still
 LEARN_EVERY = 6 * 3600   # at most one new photo per person this often
 EXAMPLES_KEEP = 12       # learned with the voice (learn_face): numbers, no photos
 EXAMPLES_EVERY = 10 * 60
@@ -224,6 +226,49 @@ class Faces:
         best = max(faces, key=lambda f: f[2] * f[3])
         return self.feature(img, best), len(faces)
 
+    def sharp(self, img) -> list[tuple[np.ndarray, np.ndarray]]:
+        """The faces in a sharp still: each one's row, and the face itself cut out upright (112x112). In dim light a big
+        picture is mostly grain, and the detector then misses faces that are plainly there: it looks at half the size,
+        a little softened. The cutout is softened too, or the grain is what gets compared."""
+        cv2 = self.cv2
+        small = cv2.resize(cv2.GaussianBlur(img, (0, 0), 1.0), None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA)
+        out = []
+        for row in self.detect(small):
+            row = row.copy()
+            row[:14] *= 2
+            if min(row[2], row[3]) < MIN_FACE_PX:
+                out.append((row, None))
+                continue
+            x, y, w, h = (int(v) for v in row[:4])
+            x0, y0 = max(0, x - w), max(0, y - h)
+            part = img[y0:y + 2 * h, x0:x + 2 * w]
+            soft = 0.0125 * min(w, h)            # about one pixel of the cutout
+            if soft > 0.3:
+                part = cv2.GaussianBlur(part, (0, 0), soft)
+            moved = row.copy()
+            moved[[0, 4, 6, 8, 10, 12]] -= x0
+            moved[[1, 5, 7, 9, 11, 13]] -= y0
+            out.append((row, self.rec.alignCrop(part, moved)))
+        return out
+
+    def numbers(self, cutouts: list[np.ndarray]) -> np.ndarray:
+        """Cutouts of one person's face (sharp()), from one still or a few: laid over each other, the grain fades and the
+        face stays. Returns the face's numbers."""
+        cv2 = self.cv2
+        face = np.mean([c.astype(np.float32) for c in cutouts], 0)
+        middle = cv2.GaussianBlur(face, (0, 0), 1.0)[20:100, 20:92].mean(2)
+        more = max(1.0, min(8.0, FACE_CONTRAST / max(1.0, float(middle.std()))))    # (dim light leaves it flat and gray)
+        face = np.clip((face - middle.mean()) * more + 120, 0, 255).astype(np.uint8)
+        f = self.rec.feature(face).flatten().astype(np.float32)
+        return f / (np.linalg.norm(f) or 1.0)
+
+    def in_photo(self, img, still: bool) -> np.ndarray | None:
+        """The numbers for the biggest face in a saved picture; still: it's cut from a sharp still (learn_stills)."""
+        if not still:
+            return self.biggest(img)[0]
+        found = [(min(row[2], row[3]), c) for row, c in self.sharp(img) if c is not None]
+        return self.numbers([max(found, key=lambda x: x[0])[1]]) if found else None
+
 
 def _read(path: Path):
     import cv2
@@ -232,6 +277,18 @@ def _read(path: Path):
         s = 1600 / max(img.shape[:2])
         img = cv2.resize(img, None, fx=s, fy=s, interpolation=cv2.INTER_AREA)
     return img
+
+
+FACING = 0.35        # nose_off() below this: turned to him, give or take 30 degrees
+
+
+def nose_off(row) -> float:
+    """How far a face the detector found is turned from the camera: its nose from the middle between its eyes, as a share
+    of the distance between them (0 = square on, 0.35 = about 30 degrees). Works on small faces, across the room."""
+    ex1, ey1, ex2, ey2, nx, ny = (float(v) for v in row[4:10])
+    dx, dy = ex2 - ex1, ey2 - ey1
+    apart = dx * dx + dy * dy
+    return abs(((nx - ex1) * dx + (ny - ey1) * dy) / apart - 0.5) if apart > 0 else 9.0
 
 
 def nobody(score: float, size: int, facing: bool) -> bool:
@@ -270,7 +327,7 @@ class Gallery:
                 f = cache.get(key)
                 if f is None:
                     img = _read(photo)
-                    f, _ = self.faces.biggest(img) if img is not None else (None, 0)
+                    f = self.faces.in_photo(img, photo.name.startswith(STILL)) if img is not None else None
                     f = f if f is not None else np.zeros(0, np.float32)
                 keep[key] = f
                 if f.size:
@@ -455,40 +512,11 @@ class Recognizer:
 
     # ── sharp stills (closer.py; all on the tracker's thread) ──
     def sharp(self, img) -> list[tuple[np.ndarray, np.ndarray]]:
-        """The faces in a sharp still: each one's row, and the face itself cut out upright (112x112). In dim light a big
-        picture is mostly grain, and the detector then misses faces that are plainly there: it looks at half the size,
-        a little softened. The cutout is softened too, or the grain is what gets compared."""
-        import cv2
-        small = cv2.resize(cv2.GaussianBlur(img, (0, 0), 1.0), None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA)
-        out = []
-        for row in self.faces.detect(small):
-            row = row.copy()
-            row[:14] *= 2
-            if min(row[2], row[3]) < MIN_FACE_PX:
-                out.append((row, None))
-                continue
-            x, y, w, h = (int(v) for v in row[:4])
-            x0, y0 = max(0, x - w), max(0, y - h)
-            part = img[y0:y + 2 * h, x0:x + 2 * w]
-            soft = 0.0125 * min(w, h)            # about one pixel of the cutout
-            if soft > 0.3:
-                part = cv2.GaussianBlur(part, (0, 0), soft)
-            moved = row.copy()
-            moved[[0, 4, 6, 8, 10, 12]] -= x0
-            moved[[1, 5, 7, 9, 11, 13]] -= y0
-            out.append((row, self.faces.rec.alignCrop(part, moved)))
-        return out
+        return self.faces.sharp(img)
 
     def whose(self, cutouts: list[np.ndarray]) -> tuple[str | None, float, float, np.ndarray]:
-        """Cutouts of one person's face (sharp()), from one still or a few: laid over each other, the grain fades and the
-        face stays. Returns the name or None, how alike, how alike to the next person, and the face's numbers."""
-        import cv2
-        face = np.mean([c.astype(np.float32) for c in cutouts], 0)
-        middle = cv2.GaussianBlur(face, (0, 0), 1.0)[20:100, 20:92].mean(2)
-        more = max(1.0, min(8.0, FACE_CONTRAST / max(1.0, float(middle.std()))))    # (dim light leaves it flat and gray)
-        face = np.clip((face - middle.mean()) * more + 120, 0, 255).astype(np.uint8)
-        f = self.faces.rec.feature(face).flatten().astype(np.float32)
-        f /= np.linalg.norm(f) or 1.0
+        """Whose face it is, from cutouts of it: the name or None, how alike, how alike to the next person, its numbers."""
+        f = self.faces.numbers(cutouts)
         name, score = self.gallery.match(f)
         return name, score, self.gallery.second_best(f, name) if name else -1.0, f
 
@@ -609,32 +637,56 @@ class Recognizer:
             parts.append(f"{'one person' if strangers == 1 else f'{strangers} people'} you don't recognize")
         return f"(Faces your camera recognizes right now, may be wrong: {', and '.join(parts)}.)"
 
-    def remember(self, name: str, jpegs: list[bytes], relation: str = "") -> tuple[int, int]:
-        """Learn `name`'s face from camera frames: each frame with a clear face is saved to their folder. Returns
-        (frames kept, most faces seen in one frame). Uses its own detector (this runs off the tracker's thread)."""
+    def learn_stills(self, name: str, jpegs: list[bytes], relation: str = "") -> tuple[int, str]:
+        """Learn `name`'s face from sharp stills, because they asked: also from across the room and in dim light, where
+        the small pictures say little. Returns how many he kept and, if none, why: "none" (no face turned to him),
+        "several" (more than one it could be), or the name of whoever it looks more like. A wrong face would stay, so
+        when it isn't clear whose it is he learns nothing. Only the face is kept, not the room."""
         import cv2
-        faces = Faces(self.faces.rec if self.faces else None)   # its own detector: the tracker thread uses the other
+        faces = Faces()             # its own models: the tracker's thread uses the others meanwhile
         folder = _folder(name)
-        folder.mkdir(parents=True, exist_ok=True)
-        if relation and not (folder / "relation.txt").exists():
-            (folder / "relation.txt").write_text(relation.strip()[:60] + "\n")
-        kept, most = 0, 0
-        stamp = time.strftime("%Y%m%d-%H%M%S")
-        for i, jpeg in enumerate(jpegs):
+        good, why = [], "none"
+        for jpeg in jpegs:
             img = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
             if img is None:
                 continue
-            f, n = faces.biggest(img)
-            most = max(most, n)
-            if f is None:
-                continue
-            (folder / f"rocky-{stamp}-{i}.jpg").write_bytes(jpeg)
-            if self.gallery is not None:
+            maybe = []
+            for row, cutout in faces.sharp(img):
+                if cutout is None or min(row[2], row[3]) < LEARN_STILL_PX or nose_off(row) >= FACING:
+                    continue
+                f = faces.numbers([cutout])
+                other, alike = self._other(folder.name, f)
+                if alike >= MATCH:                      # someone else he knows, next to them
+                    why = other if why == "none" else why
+                elif alike >= MAYBE_THEM and alike > self.gallery.like(folder.name, f, "given", "auto", "learned"):
+                    why, maybe = other, maybe + [None]  # (it could be someone else, badly lit)
+                else:
+                    maybe.append((row, f))
+            if len(maybe) > 1:
+                return 0, "several"
+            if maybe and maybe[0] is not None and (not good or float(good[0][1] @ maybe[0][1]) >= MATCH):
+                x, y, w, h = (int(v) for v in maybe[0][0][:4])
+                good.append((img[max(0, y - h):y + 2 * h, max(0, x - w):x + 2 * w], maybe[0][1]))
+        if not good:
+            return 0, why
+        folder.mkdir(parents=True, exist_ok=True)
+        if relation and not (folder / "relation.txt").exists():
+            (folder / "relation.txt").write_text(relation.strip()[:60] + "\n")
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        for i, (part, f) in enumerate(good):
+            ok, jpeg = cv2.imencode(".jpg", part, [cv2.IMWRITE_JPEG_QUALITY, 95])
+            if ok:
+                (folder / f"{STILL}{stamp}-{i}.jpg").write_bytes(jpeg.tobytes())
                 self.gallery.add(folder.name, f)
-            kept += 1
-        if kept:
-            self.seen[folder.name] = time.time()   # just met: no "welcome back" a second later
-        return kept, most
+        self.seen[folder.name] = time.time()
+        return len(good), ""
+
+    def _other(self, name: str, f: np.ndarray) -> tuple[str, float]:
+        """Who else that he knows the face is most like, and how much."""
+        with self.gallery.lock:
+            sims = [(float(s), n) for n, s in zip(self.gallery.names, self.gallery.features @ f) if n != name]
+        alike, other = max(sims, default=(-1.0, ""))
+        return other, alike
 
     def forget_face(self, name: str) -> int:
         """Delete every picture he took of `name` and what he learned of their face. Photos someone put in their

@@ -41,7 +41,7 @@ import numpy as np
 from . import bodies, config, neck
 from .closer import Closer
 from .eyes import Eyes, upright
-from .people import nobody
+from .people import FACING, nobody, nose_off
 from .walk import GONE_S, START_DEG, START_SPEED, STEP_S, STOP_SPEED, Walk
 
 MODEL = Path(__file__).resolve().parent.parent / "models" / "face_detection_yunet_2023mar.onnx"
@@ -164,18 +164,9 @@ class Motion:
         return self.heads[0][1]
 
 
-def nose_off(row) -> float:
-    """How far a face the detector found is turned from the camera: its nose from the middle between its eyes, as a share
-    of the distance between them (0 = square on, 0.35 = about 30 degrees). Works on small faces, across the room."""
-    ex1, ey1, ex2, ey2, nx, ny = (float(v) for v in row[4:10])
-    dx, dy = ex2 - ex1, ey2 - ey1
-    apart = dx * dx + dy * dy
-    return abs(((nx - ex1) * dx + (ny - ey1) * dy) / apart - 0.5) if apart > 0 else 9.0
-
-
 def turned_here(row) -> bool:
     """Is it turned to the camera, give or take 30 degrees?"""
-    return nose_off(row) < 0.35
+    return nose_off(row) < FACING
 
 
 @dataclass

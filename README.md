@@ -1143,7 +1143,7 @@ to fill them:
 - **Drop photos in** the folders (phone photos are fine), or
   `python -m brain.people add Felix ~/Desktop/felix*.jpg`.
 - **Ask him**: with the person in front of the camera, "Rocky, this is
-  Felix, my cousin. Remember his face." He takes a few frames.
+  Felix, my cousin. Remember his face." He takes three sharp pictures and keeps only the face. If it isn't clear whose face it is, he keeps nothing.
 - **From the Mac's webcam**: `python -m brain.people capture Felix` takes five
   shots a second apart.
 

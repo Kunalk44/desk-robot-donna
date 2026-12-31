@@ -6,9 +6,10 @@ a face has no name, the head is at rest and nobody is speaking, he asks for one 
 thread), looks who's in it (people.py, sharp() and whose()) and remembers who sits where. The faces in the small pictures that
 follow get their name from that place, for as long as they stay there and he sees them (CARRY_S at most).
 
-A still pauses the stream for about a second and costs as much WiFi as ten small pictures, so there are only a few:
-some right away, then ever fewer while the answer stays "can't tell" (GAPS), PER_MINUTE at most. A face that turns toward
-him is worth another one: the side of a face says little.
+A still pauses the stream for about a second and costs as much WiFi as ten small pictures, and it warms him, so there are
+only a few: two soon, then ever fewer while the answer stays "can't tell" (GAPS), also if the face is gone for a moment. The
+first few come sooner when the face turns toward him: the side of a face says little. main.py says how many a minute
+(budget()): fewer when he's warm, none when he's close to too warm.
 
 Everything stays on this computer, and the stills aren't kept.
 """
@@ -27,16 +28,19 @@ SMALLER = "xga"         # 1024x768: when two in a row of those didn't come (a gr
 SMALLER_S = 600.0       # ... for this long
 STEADY_S = 0.4          # the head at rest and the face in view this long before he asks: he may be about to turn to it
 WAIT_S = 3.0            # a still that hasn't come by then won't
-GAPS = (0.0, 1.0, 6.0, 15.0, 40.0, 90.0)    # s after a look that didn't tell: the next one (the last goes on)
-FACING_S = 4.0          # ... but this soon when the face has turned toward him
-PER_MINUTE = 8
+GAPS = (0.0, 2.0, 20.0, 60.0, 180.0, 300.0)    # s after a look that didn't tell: the next one (the last goes on)
+FACING_S = 12.0         # ... but this soon when the face has turned toward him, for the first FACING_TRIES
+FACING_TRIES = 4
+PER_MINUTE = 3
+CALLED_S = 30.0         # someone calls him: another look, if the last was longer ago than this
+KEEP_S = 600.0          # how long he remembers having looked at a place in vain
 BIG_PX = 110            # a face this big in the small picture gains nothing from a still
 SAME_DEG = 5.0          # a face this close to where one was a moment ago is the same one ...
 ALONE_DEG = 12.0        # ... and with only one there, this close (the neck's play)
 GONE_S = 2.0            # a place where no face has been seen for this long is forgotten
-CARRY_S = 60.0          # a name stays with a face that stays in view this long after he last recognized it ...
+CARRY_S = 120.0         # a name stays with a face that stays in view this long after he last recognized it ...
 TOGETHER_S = 25.0       # stills this close together can be laid over each other
-AGAIN_S = 30.0          # ... and from here on he looks again
+AGAIN_S = 90.0          # ... and from here on he looks again
 
 
 @dataclass
@@ -58,7 +62,9 @@ class Closer:
         self.enabled = True
         self.ask: Callable[[str], None] = lambda size: None     # main.py: have the robot take a still of that size
         self.allowed: Callable[[], bool] = lambda: False    # main.py: awake, cool enough, nobody's speaking
+        self.budget: Callable[[], int] = lambda: PER_MINUTE     # main.py: this many a minute now (0: too warm)
         self.spots: list[Spot] = []
+        self._past: list[Spot] = []     # faces that are gone, for how often he has looked there
         self._asked = 0.0           # a still is on its way since then (0: none is)
         self._asks: deque[float] = deque(maxlen=PER_MINUTE)
         self._missed = 0            # stills in a row that never came
@@ -83,10 +89,11 @@ class Closer:
             still, self._still = self._still, None
         return still
 
-    def again(self) -> None:
-        """Someone's calling him: look afresh, however often it didn't tell before."""
-        for s in self.spots:
-            if not s.name:
+    def again(self, now: float | None = None) -> None:
+        """Someone's calling him: worth another look, however often it didn't tell before."""
+        now = now or time.time()
+        for s in self.spots + self._past:
+            if not s.name and now - s.looked > CALLED_S:
                 s.tries = 0
 
     # ── who sits where ──
@@ -106,6 +113,7 @@ class Closer:
         one is worth it. still: the head was at rest; facing: a face is turned toward him."""
         if not self.enabled:
             return
+        self._past = [s for s in self._past + [s for s in self.spots if now - s.seen >= GONE_S] if now - s.seen < KEEP_S][-20:]
         self.spots = [s for s in self.spots if now - s.seen < GONE_S]
         here = {f.name for f in faces if f.name}
         for s in self.spots:            # two faces where there was one: whose name is it? Nobody's, until he looks again
@@ -117,8 +125,7 @@ class Closer:
             if s is None:
                 if not still:           # (the direction isn't sure while the head moves)
                     continue
-                s = Spot(f.pan, f.tilt, now, now)
-                self.spots.append(s)
+                s = self._new(f, now)
             s.pan, s.tilt, s.seen = f.pan, f.tilt, now
             if f.name:
                 self._named(s, f.name, now)
@@ -127,8 +134,8 @@ class Closer:
             f.name = f.name or s.name
             if min(f.box[2:4]) < BIG_PX and self._due(s, facing, now):
                 wanted = True
-        if wanted and still and not self.busy(now) and self.allowed() and not (
-                len(self._asks) == PER_MINUTE and now - self._asks[0] < 60.0):
+        if wanted and still and not self.busy(now) and self.allowed() and \
+                sum(now - t < 60.0 for t in self._asks) < self.budget():
             if self._asked:             # (the last one never came)
                 self._missed += 1
                 if self._missed >= 2:
@@ -143,7 +150,17 @@ class Closer:
         if s.name:
             return now - max(s.named, s.looked) > AGAIN_S
         gap = GAPS[min(s.tries, len(GAPS) - 1)]
-        return now - s.looked >= (min(gap, FACING_S) if facing else gap)
+        return now - s.looked >= (min(gap, FACING_S) if facing and s.tries < FACING_TRIES else gap)
+
+    def _new(self, f, now: float) -> Spot:
+        """A face where there was none a moment ago. A small one comes and goes: if there was one about there lately, he
+        remembers how often he has looked, but not who it was."""
+        s = Spot(f.pan, f.tilt, now, now)
+        near = [p for p in self._past if math.hypot(f.pan - p.pan, f.tilt - p.tilt) <= ALONE_DEG]
+        if near:
+            s.tries, s.looked = max(p.tries for p in near), max(p.looked for p in near)
+        self.spots.append(s)
+        return s
 
     def _named(self, s: Spot, name: str, now: float) -> None:
         for other in self.spots:
@@ -164,8 +181,9 @@ class Closer:
                 s.tries += 1
         for (f, s), (_, cutout, facing) in zip(self._match([f for f, _, _ in faces]), faces):
             if s is None:
-                s = Spot(f.pan, f.tilt, now, now, looked=now if ours else 0.0, tries=int(ours))
-                self.spots.append(s)
+                s = self._new(f, now)
+                if ours:
+                    s.looked, s.tries = now, s.tries + 1
             if cutout is None:
                 out.append([])
                 continue
