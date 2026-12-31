@@ -144,6 +144,26 @@ class SegmenterTests(unittest.TestCase):
             self.assertEqual(seg.speaking, called)
             self.assertIn("at most 0.30 (at level 0.0020" if called else "no sound", seg.since_name())
 
+    def test_the_log_tells_his_motors_from_the_room(self):
+        seg = Segmenter(lambda c: 0.3 if c.max() < 0.01 else 0.0, None)
+        seg.expect_question()
+        for level in (0.06, 0.002):
+            for _ in range(20):
+                seg.push(np.full(VAD_CHUNK, level, dtype=np.float32))
+        turned = seg._since_name[19][0]
+        said = seg.since_name(lambda at: "turning" if at <= turned else "still")
+        self.assertIn("head turning 0.6 s: usually 0.0600 loud, at most 0.0600, score at most 0.00", said)
+        self.assertIn("head still 0.6 s: usually 0.0020 loud", said)
+
+    def test_more_time_for_the_question_never_shortens_it(self):
+        seg = Segmenter(lambda c: 0.0, None)
+        seg.expect_question()
+        until = seg._eager_until
+        seg.expect_question(3)
+        self.assertEqual(seg._eager_until, until)
+        seg.expect_question(20)
+        self.assertGreater(seg._eager_until, until + 7)
+
     def turn(self, level, floor):
         starts = []
         seg = Segmenter(lambda c: 0.9 if c.any() else 0.0, None, lambda: starts.append(1), floor=lambda: floor)

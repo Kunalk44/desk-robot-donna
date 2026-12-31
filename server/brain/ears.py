@@ -156,13 +156,17 @@ class Segmenter:
         if hasattr(self.vad, "reset"):
             self.vad.reset()
 
-    def expect_question(self) -> None:
-        """Someone said his name and nothing else yet."""
+    def expect_question(self, more: float = 0.0) -> None:
+        """Someone said his name and nothing else yet. more: still nothing, so go on for that long."""
+        if more:
+            self._eager_until = max(self._eager_until, time.time() + more)
+            return
         self._since_name = []
         self._eager_until = time.time() + config.CALLED_S
 
-    def since_name(self) -> str:
-        """What the microphone brought in that time, in numbers, for the log: why was a question not heard?"""
+    def since_name(self, head: Callable[[float], str] | None = None) -> str:
+        """What the microphone brought in that time, in numbers, for the log: why was a question not heard?
+        head: what his head was doing at a time ("turning", ...), to tell the hum of his motors from the room."""
         got = self._since_name[:]
         if not got:
             return "no sound came from the microphone"
@@ -173,7 +177,18 @@ class Segmenter:
             by_second[second] = max(by_second.get(second, 0.0), prob)
         return (f"{len(got) * CHUNK_SECONDS:.1f} s of sound, speech score at most {best[1]:.2f} (at level {best[2]:.4f}; "
                 f"{config.CALLED_VAD} starts a turn), loudest {max(g[2] for g in got):.4f}, score by second "
-                + " ".join(f"{p:.2f}" for p in by_second.values()))
+                + " ".join(f"{p:.2f}" for p in by_second.values()) + self._by_head(got, head))
+
+    @staticmethod
+    def _by_head(got: list[tuple[float, float, float]], head: Callable[[float], str] | None) -> str:
+        if head is None:
+            return ""
+        parts: dict[str, list[tuple[float, float]]] = {}
+        for at, prob, level in got:
+            parts.setdefault(head(at), []).append((prob, level))
+        return "".join(f"; head {how} {len(p) * CHUNK_SECONDS:.1f} s: usually {float(np.median([x[1] for x in p])):.4f} loud, "
+                       f"at most {max(x[1] for x in p):.4f}, score at most {max(x[0] for x in p):.2f}"
+                       for how, p in parts.items())
 
     def apply_config(self) -> None:
         """Re-read the timing knobs from config (they can change at runtime)."""
@@ -675,11 +690,11 @@ class Ears:
         """Speech is going on right now (a turn is open)."""
         return self._segmenter.speaking
 
-    def expect_question(self) -> None:
-        self._segmenter.expect_question()
+    def expect_question(self, more: float = 0.0) -> None:
+        self._segmenter.expect_question(more)
 
-    def since_name(self) -> str:
-        return self._segmenter.since_name()
+    def since_name(self, head: Callable[[float], str] | None = None) -> str:
+        return self._segmenter.since_name(head)
 
     def recent(self, seconds: float = 0.25) -> tuple[float, float, bool]:
         """(loudest level, highest speech score, any of it voice) over the last `seconds` (the dashboard's strip)."""

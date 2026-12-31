@@ -148,6 +148,109 @@ class Sim:
         return [s for s in self.sent if s[1] == "pan"]
 
 
+class QuestionToComeTests(unittest.TestCase):
+    """2026-12-31: "Hey Rocky." and then the question, softly, while his head was turning. His motors drowned it out, for
+    him too: listening() never said that someone was speaking."""
+
+    def ask(self, sim, says=(), called=True):
+        """says: when someone speaks (from, to), after his name. What he can hear of it: nothing while a motor runs."""
+        sim.run(1)
+        began, heard = sim.now, []
+
+        def listening():
+            on = any(began + a <= sim.now < began + b for a, b in says)
+            hums = any(sim.now - m.moved_at < 0.1 for m in sim.real.values())
+            if on:
+                heard.append(not hums)
+            return on and not hums
+        sim.finder.listening = listening
+        if called:
+            sim.finder.awaits(True)
+        found = asyncio.run(sim.finder._go())
+        return found, [t - began for t, _, _ in sim.sent], heard
+
+    def test_turns_once_then_holds_still_and_listens(self):
+        sim = Sim([Person("Alex", 80)])
+        sim.finder.places["Alex"] = (-60, 15, sim.now - 60)
+        over = mock.Mock()
+        sim.finder.still = over
+        found, moves, _ = self.ask(sim)
+        self.assertEqual(found, "Alex")
+        early = [m for m in moves if m < 1]
+        later = [m for m in moves if m >= 1]
+        self.assertTrue(early)
+        self.assertGreater(min(later), 5.0)              # (it was under 2)
+        over.assert_called_once()
+        self.assertTrue(sim.finder.quiet())              # facing them, he holds still a little longer
+        self.assertFalse(sim.finder.waiting)
+
+    def test_without_a_question_to_come_he_looks_on_at_once(self):
+        sim = Sim([Person("Alex", 80)])
+        sim.finder.places["Alex"] = (-60, 15, sim.now - 60)
+        _, moves, _ = self.ask(sim, called=False)
+        self.assertLess(min(m for m in moves if m >= 1), 3.0)
+
+    def test_a_soft_question_isnt_drowned_out(self):
+        for called in (True, False):
+            sim = Sim([Person("Alex", 80)])
+            sim.finder.places["Alex"] = (-60, 15, sim.now - 60)
+            _, moves, heard = self.ask(sim, [(2.5, 7.5)], called)
+            if called:
+                self.assertTrue(all(heard))
+                self.assertGreater(min(m for m in moves if m >= 1), 7.5)
+
+    def test_the_question_ends_the_wait(self):
+        sim = Sim([Person("Alex", 80)])
+        sim.finder.places["Alex"] = (-60, 15, sim.now - 60)
+        sleep = sim.finder.sleep
+
+        async def heard_at_3(seconds, began=sim.now + 1):
+            await sleep(seconds)
+            if sim.now > began + 3 and sim.finder.waiting:
+                sim.finder.awaits(False)
+        sim.finder.sleep = heard_at_3
+        found, moves, _ = self.ask(sim)
+        self.assertEqual(found, "Alex")
+        self.assertLess(min(m for m in moves if m >= 1), 3.5)
+
+    def test_a_tv_that_talks_on_does_not_keep_him(self):
+        sim = Sim([Person("Alex", 80)])
+        sim.finder.places["Alex"] = (-60, 15, sim.now - 60)
+        found, moves, _ = self.ask(sim, [(2, 99)])
+        self.assertEqual(found, "Alex")
+        self.assertLess(min(m for m in moves if m >= 1), 15)
+
+    def test_small_turns_wait_too(self):
+        sim = Sim([Person("Alex", 0)])
+        sim.finder.awaits(True)
+        self.assertTrue(sim.finder.quiet())
+        sim.run(6)
+        self.assertFalse(sim.finder.quiet())
+        sim.finder.awaits(True)
+        sim.finder.stop()
+        self.assertFalse(sim.finder.quiet() or sim.finder.waiting)
+
+    def test_no_second_look_round_right_after_one_in_vain(self):
+        sim = Sim()
+        self.ask(sim, called=False)
+        t = sim.tracker
+        t.attending, t.last_spot = True, (80, 15, sim.now)
+        sim.finder.lost()
+        self.assertFalse(sim.finder.active)
+
+    def test_nobody_at_the_newest_place_then_where_he_knew_someone(self):
+        """Someone he couldn't name went off to one side; before that he had recognized Alex on the other."""
+        sim = Sim([Person("Alex", -62)])
+        sim.finder.places["Alex"] = (-60, 15, sim.now - 200)
+        sim.tracker.last_spot = (80, 15, sim.now - 60)
+        sim.run(1)
+        found, took = sim.find()
+        self.assertEqual(found, "Alex")
+        pans = [d for _, _, d in sim.moves()]
+        self.assertGreater(pans[0], 60)
+        self.assertLess(pans[1], -20)
+
+
 class FindTests(unittest.TestCase):
     def test_finds_them_wherever_they_are(self):
         for play in (0, 8, 15):
@@ -1506,6 +1609,45 @@ class SpokenToTests(unittest.TestCase):
         self.tracker.attending = True
         asyncio.run(main.look({"direction": "left", "see": False}))
         self.assertFalse(self.tracker.attending)
+
+    def test_only_his_name_means_a_question_is_coming(self):
+        self.hear("Hey Rocky.")
+        self.assertTrue(self.finder.waiting and self.finder.quiet())
+        self.hear("How are you?")
+        self.assertFalse(self.finder.waiting or self.finder.quiet())
+        self.hear("Hey Rocky, how are you?")
+        self.assertFalse(self.finder.waiting or self.finder.quiet())
+
+    def test_the_log_says_what_his_head_was_doing(self):
+        got = []
+
+        class Heard(main.Ears):
+            def __init__(self): pass
+            def expect_question(self, more=0.0): pass
+            def since_name(self, head=None):
+                now = time.time()
+                got.append([head(now - s) for s in (0.75, 0.55, 0.05)])
+                return ""
+
+        async def run():
+            main._expect_question()
+            await asyncio.sleep(0.15)
+            self.tracker.motion["pan"].target = 10.0
+            await main._name_log
+        with mock.patch.object(main, "ears", Heard()), mock.patch.object(main, "CALLED_S", 0.8), \
+                mock.patch.object(main, "MOTOR_OFF_S", 0.05), mock.patch.object(main, "_question_until", 0.0):
+            asyncio.run(run())
+        self.assertEqual(got, [["still", "turning", "still"]])
+
+    def test_the_time_for_the_question_goes_on_after_a_long_search(self):
+        ears = mock.Mock(spec=main.Ears)
+        now = time.time()
+        self.finder.hush_until = now + 5
+        with mock.patch.object(main, "ears", ears), mock.patch.object(main, "_question_until", 0.0), \
+                mock.patch.object(main, "_call_until", now + 1):
+            main._keep_waiting()
+            self.assertEqual((main._question_until, main._call_until), (now + 5, now + 5))
+            self.assertAlmostEqual(ears.expect_question.call_args[0][0], 5, delta=0.1)
 
     def test_a_look_in_the_middle_of_looking_round(self):
         """Cancelled mid-search, he lets go of the head and body language can play again."""
