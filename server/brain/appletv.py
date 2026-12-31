@@ -39,7 +39,6 @@ FLAGS_S = 0.6          # after connecting, how long it may take to say what it c
 MAX_NAMES = 60
 LOOK_S = 10.0          # waiting for it to wake: a new connection this often, as an open one may not hear of it
 RETRY_S = 60.0         # ... or this long after it couldn't be reached
-WATCH_HOURS = 24       # ... and at most this long
 SAID = {"on": "The Apple TV was told to wake up.", "off": "The Apple TV was told to go to sleep.",
         "play": "Play was sent to the TV.", "pause": "Pause was sent to the TV.",
         "next": "Next was sent to the TV.", "previous": "Previous was sent to the TV.",
@@ -202,8 +201,8 @@ class AppleTV:
 
     async def _next_wake(self, going) -> bool:
         from pyatv.const import PowerState
-        slept, told, end = False, False, time.monotonic() + WATCH_HOURS * 3600
-        while going() and time.monotonic() < end:
+        slept, told = False, False
+        while going():
             try:
                 tv = await asyncio.wait_for(self._connect(), ENOUGH_S)
             except (NotDone, TimeoutError) as e:
@@ -232,6 +231,19 @@ class AppleTV:
             if state is None:
                 await asyncio.sleep(1)
         return False
+
+    def state(self) -> str:
+        """on, asleep, or that it can't be told; for the log."""
+        async def go(tv) -> str:
+            return {"On": "on", "Off": "asleep"}.get(tv.power.power_state.name, "not saying if it's on")
+        try:
+            return self._ask(go)
+        except Exception as e:
+            return f"not answering ({e})"
+
+    @staticmethod
+    def wanted() -> bool:
+        return wanted()
 
     # ── helpers ──
 

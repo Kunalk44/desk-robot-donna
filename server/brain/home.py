@@ -51,6 +51,8 @@ TIMEOUT_S = 6.0
 ENOUGH_S = 12.0          # he waits this long for all of it, then says what's still going
 NO_ANSWER = (OSError, ValueError, http.client.HTTPException)     # (the last: an answer cut off or garbled)
 AGAIN_S = 4.0            # the second infrared command comes this long after the first
+TV_SHORTCUT_S = 25.0     # the shortcut for when the TV goes on may switch the lights off, wait, and switch them on
+TV_WAIT_S = 72 * 3600.0  # how long he waits for the TV to go on
 KEEP_S = 60 * 60.0       # the lists of scenes and lights are read again after this long
 SCENES = {"boost": "Rocky Heat Boost", "heat": "Rocky Heat", "cool": "Rocky Cool", "off": "Rocky All Off"}
 FREEZING_F, COLD_F, HOT_F = 32, 60, 78     # outside: below = boost, up to = heat, above = cool, between = leave it
@@ -242,8 +244,9 @@ class Result(NamedTuple):
 
 class Home:
     def __init__(self, switchbot: SwitchBot | None = None, govee: Govee | None = None, sonos=None,
-                 nearby: lan_lights.Lights | None = None, tv=None) -> None:
-        self.tv = tv or appletv.controller
+                 nearby: lan_lights.Lights | None = None, tv=None, tv_file: Path | None = None) -> None:
+        self.tv, self.tv_file, self.tv_check = tv or appletv.controller, tv_file, 20.0
+        self._lights_busy = threading.Lock()
         self.nearby = nearby or lan_lights.Lights()      # the lights without a key
         self.switchbot, self.govee = switchbot or SwitchBot(), govee or Govee()
         self.sonos = sonos or music.controller
@@ -323,6 +326,10 @@ class Home:
             print(f"(home: the second {scene}: {e})")
 
     def lights(self, on: bool = True, newest=lambda: True) -> str:
+        with self._lights_busy:
+            return self._lights(on, newest)
+
+    def _lights(self, on: bool, newest) -> str:
         if self.govee.ready():
             return self.govee.all(on, newest)
         if not lan_lights.enabled():
@@ -382,6 +389,7 @@ class Home:
 
     def cozy(self, parts=PARTS, mode: str = "") -> Result:
         jobs, newest = {}, {p: self._ticket(p) for p in parts}
+        self._then_tv(newest.get("lights"))
         if "lights" in parts:
             jobs["lights"] = lambda: self.lights(True, newest["lights"])
         if "climate" in parts:
@@ -392,30 +400,65 @@ class Home:
 
     def off(self, parts=PARTS) -> Result:
         jobs, newest = {}, {p: self._ticket(p) for p in parts}
+        self._then_tv(newest.get("lights"))
         if "lights" in parts and self.has_lights():
             jobs["lights"] = lambda: self.lights(False, newest["lights"])
         if "climate" in parts and self.switchbot.ready():
             jobs["heating"] = lambda: self.climate("off", newest["climate"])
         if "music" in parts and self.sonos.wanted():
             jobs["music"] = self._pause
-        return self._then_tv(self._run(jobs, self._missing(parts, jobs)), newest)
+        return self._run(jobs, self._missing(parts, jobs))
 
-    def _then_tv(self, result: Result, newest: dict) -> Result:
-        """Lights behind the TV that follow its picture don't come on with it once they were switched off here. If
-        there's a shortcut that switches them on (TV_WAKE_SHORTCUT), it runs when the Apple TV next wakes up, once,
-        unless something else was asked of the lights by then. (Not after cozy: on again, they'd still be cozy.)"""
+    def _then_tv(self, newest, since: float | None = None) -> None:
+        """Lights behind the TV that follow its picture don't any more once they were cozy or off. If there's a shortcut
+        that brings that back (TV_WAKE_SHORTCUT), it runs when the Apple TV next wakes up, once, unless something else is
+        asked of the lights by then. On already: not before it has slept. Called before the lights are done, so a TV that
+        goes on meanwhile counts too."""
         name = _env("TV_WAKE_SHORTCUT")
-        if name and lan_lights.enabled() and ("lights" in result.good or "lights" in result.going):
-            self.tv.on_next_wake(lambda: self._tv_woke(name), newest["lights"])
-        return result
+        if newest is None or not name or not lan_lights.enabled() or not self.tv.wanted():
+            return
+        since = since or time.time()
+        self._remember(since)
+        self.tv.on_next_wake(lambda: self._tv_woke(name, newest),
+                             lambda: newest() and time.time() - since < TV_WAIT_S)
 
-    def _tv_woke(self, name: str) -> None:
-        # (run directly: nearby.all() would stop the lamp's fade)
-        code, _, err = self.nearby.run(["shortcuts", "run", name], lan_lights.SHORTCUT_S)
+    def _tv_woke(self, name: str, newest) -> None:
+        # One at a time with lights(): asked for cozy while this runs, cozy comes after it and stays.
+        with self._lights_busy:
+            if not newest():
+                return
+            self.nearby.lan.stop_glow()       # (the lamp may follow the picture too)
+            code, _, err = self.nearby.run(["shortcuts", "run", name], TV_SHORTCUT_S)
+            if newest():
+                self._remember(None)
         print(f"home: the TV is on: ran the shortcut {name}" if code == 0 else
               f"(home: the TV is on, but the shortcut {name} "
               + ("isn't done; macOS may be asking about it on the Mac's screen)" if code is None else
                  f"failed: {err.strip()[:120]})"))
+        time.sleep(self.tv_check)
+        print(f"home: {round(self.tv_check)} s after that, the Apple TV is {self.tv.state()}")
+
+    def _remember(self, since: float | None) -> None:
+        """That he's waiting for the TV, for after a restart."""
+        if self.tv_file is None:
+            return
+        try:
+            if since is None:
+                self.tv_file.unlink(missing_ok=True)
+            else:
+                self.tv_file.parent.mkdir(parents=True, exist_ok=True)
+                self.tv_file.write_text(str(since))
+        except OSError as e:
+            print(f"(home: {e})")
+
+    def resume(self) -> None:
+        """At the start: still waiting for the TV, from before?"""
+        try:
+            since = float(self.tv_file.read_text())
+        except (OSError, ValueError, AttributeError):
+            return
+        if 0 <= time.time() - since < TV_WAIT_S:
+            self._then_tv(self._ticket("lights"), since)
 
     @staticmethod
     def _missing(parts, jobs: dict) -> list[str]:
@@ -529,7 +572,8 @@ def night_line(result: Result) -> str:
     return f"{short_line(result, off=True)} Good night, crew."
 
 
-controller = Home()
+controller = Home(tv_file=Path(os.environ.get("DESK_ROBOT_CACHE", Path.home() / ".cache" / "desk-robot"))
+                  / "waiting-for-tv")
 
 TOOL = {"type": "function", "function": {
     "name": "home",

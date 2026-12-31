@@ -3695,6 +3695,7 @@ async def main() -> None:
     voices.recognizer.start()
     music.controller.start()
     appletv.controller.start()
+    home.controller.resume()
     arrival.start()
     focus.frame = eyes.latest
     focus.busy = focus_busy

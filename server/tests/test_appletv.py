@@ -282,48 +282,95 @@ class LightsTests(unittest.TestCase):
     """The shortcut home.py runs on that wake."""
 
     def setUp(self):
-        self.waits, self.ran = [], []
-        tv = mock.Mock()
-        tv.on_next_wake = lambda act, going: self.waits.append((act, going))
-        nearby = mock.Mock()
-        nearby.all = lambda on, newest: "cozy and on: the lamp"
-        nearby.run = lambda argv, timeout: (self.ran.append(argv), (0, "", ""))[1]
-        sonos = mock.Mock()
-        sonos.wanted.return_value = ""
-        self.home = home.Home(sonos=sonos, nearby=nearby, tv=tv)
+        self.waits, self.did = [], []
+        self.running, self.finish = threading.Event(), threading.Event()
+        self.finish.set()
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.file = Path(self.dir.name) / "waiting"
+        self.home = self.make()
         self.set({"TV_WAKE_SHORTCUT": "TV back", "GOVEE_LAN": "", "GOVEE_API_KEY": "", "SWITCHBOT_TOKEN": ""})
         p = mock.patch("builtins.print")
-        p.start()
+        self.print = p.start()
         self.addCleanup(p.stop)
+
+    def make(self):
+        def run(argv, timeout):
+            self.running.set()
+            self.finish.wait(5)
+            self.did.append(argv[-1])
+            return 0, "", ""
+
+        def lights(on, newest):
+            if not newest():
+                raise home.lan_lights.LanError("they asked for something else meanwhile")
+            self.did.append("cozy" if on else "off")
+            return "cozy and on: the lamp"
+        tv, nearby, sonos = mock.Mock(), mock.Mock(), mock.Mock()
+        tv.on_next_wake = lambda act, going: self.waits.append((act, going))
+        tv.wanted.return_value, tv.state.return_value = True, "on"
+        nearby.all, nearby.run = lights, run
+        sonos.wanted.return_value = ""
+        h = home.Home(sonos=sonos, nearby=nearby, tv=tv, tv_file=self.file)
+        h.tv_check = 0
+        return h
 
     def set(self, env):
         p = mock.patch.dict(os.environ, env)
         p.start()
         self.addCleanup(p.stop)
 
-    def test_after_off_until_the_lights_are_asked_for_again(self):
-        self.home.cozy(("lights",))
-        self.assertEqual(self.waits, [])       # not after cozy
-        self.home.off(("lights",))
-        self.home.off()
+    def test_after_cozy_and_after_off_only_the_newest_counts(self):
+        for ask in (self.home.cozy, self.home.off):
+            ask(("lights",))
         self.assertEqual([going() for _, going in self.waits], [False, True])
-        self.waits[1][0]()
-        self.assertEqual(self.ran, [["shortcuts", "run", "TV back"]])
-        self.home.cozy(("lights",))
-        self.assertFalse(self.waits[1][1]())
+        for act, _ in self.waits:
+            act()
+        self.assertEqual(self.did, ["cozy", "off", "TV back"])
+        self.assertIn("the Apple TV is on", self.print.call_args[0][0])
 
-    def test_off_by_default_and_with_the_lights_off_limits(self):
-        for env in ({"TV_WAKE_SHORTCUT": ""}, {"TV_WAKE_SHORTCUT": "TV back", "GOVEE_LAN": "off"}):
-            self.set(env)
-            self.home.off(("lights",))
+    def test_cozy_asked_while_the_shortcut_runs_is_what_stays(self):
+        self.home.off(("lights",))
+        self.did.clear()
+        self.finish.clear()
+        movie = threading.Thread(target=self.waits[0][0])
+        movie.start()
+        self.assertTrue(self.running.wait(2))
+        cozy = threading.Thread(target=self.home.cozy, args=(("lights",),))
+        cozy.start()
+        time.sleep(0.1)
+        self.assertEqual(self.did, [])            # it waits its turn
+        self.finish.set()
+        movie.join(3)
+        cozy.join(3)
+        self.assertEqual(self.did, ["TV back", "cozy"])
+        self.assertTrue(self.file.exists())       # and waits for the next time the TV goes on
+
+    def test_after_a_restart_he_still_waits(self):
+        self.home.off(("lights",))
+        self.waits.clear()
+        again = self.make()
+        again.resume()
+        self.assertTrue(self.waits[0][1]())
+        self.waits[0][0]()
+        self.assertFalse(self.file.exists())      # done
+        self.waits.clear()
+        self.make().resume()
         self.assertEqual(self.waits, [])
 
-    def test_not_when_the_lights_failed_or_werent_asked_for(self):
-        def broken(on, newest):
-            raise home.lan_lights.LanError("no light answered")
-        self.home.nearby.all = broken
+    def test_not_for_ever(self):
         self.home.off(("lights",))
-        self.home.off(("climate",))
+        with mock.patch.object(home, "TV_WAIT_S", 0):
+            self.assertFalse(self.waits[0][1]())
+            self.make().resume()
+        self.assertEqual(len(self.waits), 1)
+
+    def test_off_by_default(self):
+        for env in ({"TV_WAKE_SHORTCUT": ""}, {"TV_WAKE_SHORTCUT": "TV back", "GOVEE_LAN": "off"}):
+            self.set(env)
+            self.home.cozy(("lights",))
+        self.set({"GOVEE_LAN": ""})
+        self.home.cozy(("climate",))
         self.assertEqual(self.waits, [])
 
 

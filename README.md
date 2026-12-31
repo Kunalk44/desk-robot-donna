@@ -555,11 +555,13 @@ No Govee key? Leave it empty; there are two other ways:
 
 `GOVEE_LAN=on` in `server/.env` uses both, `off` neither.
 
-Lights behind the TV may stay off when it comes on, once he has switched them
-off. If a shortcut on the Mac switches them on, put its name in
-`TV_WAKE_SHORTCUT`: with an Apple TV paired (see below), he runs it once, the
-next time the Apple TV wakes up after "good night" or "lights off". He keeps
-watch for a day at most, and a restart of the server ends it.
+Lights behind the TV that follow its picture stop doing so once he makes them
+cozy or switches them off. If a shortcut on the Mac brings that back (switching
+such lights off, waiting a few seconds and switching them on can be enough), put
+its name in `TV_WAKE_SHORTCUT`: with an Apple TV paired (see below), he runs it
+once, the next time the Apple TV wakes up. If it's on already, the lights stay
+cozy until it has been off and on again. He waits three days at most, also
+across a restart of the server.
 
 `python -m brain.home` checks again without changing anything, and `python -m
 brain.home cozy` (or `lights`, `climate`, `music`, `off`) does it now. The music
