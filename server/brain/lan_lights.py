@@ -44,7 +44,7 @@ SHORTCUTS = {True: "Rocky Lights Cozy", False: "Rocky Lights Off"}
 RED, ORANGE, EMBER, AMBER = (255, 20, 0), (255, 90, 0), (255, 50, 0), (255, 125, 0)
 GOLD, CRIMSON, ROSE = (255, 160, 10), (200, 0, 20), (215, 0, 55)
 LAMP = ((RED, ORANGE, EMBER, AMBER, ORANGE, EMBER, GOLD, AMBER), 20.0)       # the colors, and seconds for each
-TV = ((RED, ORANGE, CRIMSON, AMBER, EMBER, GOLD, ROSE), 18.0)
+TV = ((RED, ORANGE, AMBER, GOLD, ORANGE, EMBER, CRIMSON, ROSE), 14.0)       # neighbors stay close: no jumps
 
 
 class LanError(Exception):
