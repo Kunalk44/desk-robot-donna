@@ -13,7 +13,7 @@ from unittest import mock
 import numpy as np
 
 from brain import config, ears, main
-from brain.ears import CHUNK_SECONDS, Ears, Segmenter, almost_his_name, called_by_name, crowd_gate, like_his_name
+from brain.ears import CHUNK_SECONDS, Ears, Segmenter, addressed, almost_his_name, called_by_name, crowd_gate, like_his_name
 from brain.music import Sonos
 from brain.turn import VAD_CHUNK
 from tests.test_nearby import ConversationTests as Conversation
@@ -129,6 +129,37 @@ class NameInNoiseTests(unittest.TestCase):
                                    ("the rocky road we took last year", False, False), ("Very pretty.", False, False)):
             self.assertEqual((almost_his_name(text), like_his_name(text)), (almost, like), text)
 
+    def test_rocky_without_the_hey(self):
+        for text, asked in (("Rocky, pause the TV.", "pause the TV."), ("Okay Rocky, pause the TV", "pause the TV"),
+                            ("Rocky what's the weather?", "what's the weather?"), ("Rocky.", ""), ("Oh, Rocky! Stop.", "Stop."),
+                            ("It's late. Rocky, turn it off", "turn it off"), ("Rocky, are you there?", "are you there?"),
+                            ("So I said it. Rocky plays some jazz.", "plays some jazz."), ("news tonight Rocky play some jazz", "play some jazz")):
+            self.assertEqual(addressed(text), ("begins", asked), text)
+        self.assertEqual(addressed("Pause the TV, Rocky."), ("ends", "Pause the TV"))
+        for text in ("Rocky is asleep.", "Rocky's so cute", "We had a rocky start.", "A rocky start to the year", "The Rocky films",
+                     "I watched Rocky.", "Rocky Balboa ran up the stairs", "the rocky coastline stretches for miles", "Rocky is a robot.",
+                     "Tell Rocky to stop", "He was great in Rocky, what a film", "Rocky road ice cream", "And, the Rockies."):
+            self.assertEqual(addressed(text)[0], "", text)
+            self.assertFalse(called_by_name(text), text)
+        for text in ("We had a rocky start.", "A rocky start to the year"):
+            self.assertFalse(ears.strip_wake_word(text)[0], text)
+        with mock.patch.object(config, "MULTILINGUAL", True):
+            self.assertEqual(addressed("रॉकी, गाना बजाओ"), ("begins", "गाना बजाओ"))
+            self.assertEqual(addressed("रॉकी ने कहा")[0], "")
+
+    def test_the_wrong_language_does_not_lose_his_name(self):
+        t = ears.Transcriber.__new__(ears.Transcriber)
+        t.multilingual = True
+        said = {"hi": "राखी पॉज़", "en": "Rocky, pause."}
+        t._words = lambda audio, language: said[language]
+        t.glance = mock.Mock(return_value="Rocky, pause.")
+        audio = np.zeros(16000, dtype=np.float32)
+        for sure, text in ((False, "Rocky, pause."), (True, "Rocky, राखी पॉज़")):
+            t.detect = lambda a: ("hi", sure)
+            self.assertEqual(t.transcribe(audio), text)
+        t.glance = mock.Mock(return_value="Something else.")
+        self.assertEqual(t.transcribe(audio), "राखी पॉज़")
+
     def test_sounds_that_stood_out_are_noted(self):
         scores = iter([0.05] * 1000)
         seg = Segmenter(lambda c: next(scores), None)
@@ -223,11 +254,22 @@ class StayingUpTests(Conversation):
     def test_singing_and_talk_leave_the_music_alone(self):
         self.assertEqual(self.over_music("Pass me the salt.", "Hey.", "I love this song."), (0, False))
         self.assertEqual(self.over_music("They rock.", seconds=4.0), (0, False))
-        self.assertEqual(self.over_music("They rock.", "K. Rocky.", tv=True), (0, False))    # a show: only his name counts
+        self.assertEqual(self.over_music("They rock.", "A rockie.", tv=True), (0, False))    # a show: only his name counts
 
     def test_a_misheard_call_counts(self):
         self.assertEqual(self.over_music("K. Rocky."), (1, True))
-        self.assertEqual(self.over_music("K. Rocky.", seconds=4.0), (0, False))
+        self.assertEqual(self.over_music("A rockie.", seconds=4.0), (0, False))
+
+    def test_rocky_wakes_him_without_the_hey(self):
+        for show in (False, True):
+            with mock.patch.multiple(main, look_at_tv=mock.AsyncMock(return_value=show), _over_show=show):
+                for text, wakes in (("Rocky, what's nine times nine?", True), ("Rocky is asleep.", False), ("We had a rocky start.", False),
+                                    ("What's nine times nine, Rocky?", not show)):
+                    self.model.reset_mock()
+                    with mock.patch.object(main, "awake_until", 0.0):
+                        self.hear(text, THEM * 0.3)
+                        self.assertEqual(self.asked(), ["what's nine times nine?" if text.startswith("Rocky,") else "What's nine times nine"]
+                                         if wakes else [], (text, show))
 
     def test_go_to_sleep_while_he_thinks(self):
         async def go():

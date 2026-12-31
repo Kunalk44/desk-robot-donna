@@ -58,7 +58,7 @@ from .body import Body
 from .dance import Dancer, length as dance_length
 from .turn import SileroVAD
 from .thinking import Interrupted, RobotBrain, from_us
-from .ears import Ears, almost_his_name, crowd_gate, like_his_name, normalize, strip_wake_word
+from .ears import Ears, addressed, almost_his_name, crowd_gate, like_his_name, normalize, strip_wake_word
 from .eyes import Eyes, rotate_jpeg
 from .finder import Finder
 from .first_hello import FirstHello
@@ -3549,7 +3549,7 @@ async def _next_heard() -> tuple[str, float, float, float, float] | None:
     while True:
         try:
             item = await asyncio.wait_for(heard.get(), timeout=0.5)
-            if not _dropped_as_faraway(item, strip_wake_word(item[0])[0] or item[1] == _named_turn):
+            if not _dropped_as_faraway(item, strip_wake_word(item[0])[0] or bool(addressed(item[0])[0]) or item[1] == _named_turn):
                 return item
         except asyncio.TimeoutError:
             waited = time.time() - started
@@ -3610,8 +3610,15 @@ async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
     question = appletv.heard(question)
     if not woke and started_at == _named_turn:
         woke = True     # the ears caught his name in it, though the whole of it reads differently
+    how = ""
+    if not woke:        # "Rocky, ..." without the "hey": anyone's, asleep or awake
+        how, rest = addressed(text)
+        if how == "begins" or (how == "ends" and not await look_at_tv(0.5)):    # ("Come on, Rocky!" may be the film)
+            woke, question = True, appletv.heard(rest)
     if not woke and home.controller.wanted() and home.calls_him(normalize(text)):
         woke = True     # "Rocky, I'm home", without the "hey"
+    if started_at >= awake_until and woke:
+        print(f"  (began with his name: yes, {'without' if how else 'with'} the hey)")
     if (not woke and (almost_his_name(text) or (_in_check(started_at) and like_his_name(text)))
             and isinstance(ears, Ears) and ears.talk(started_at)[0] <= CALL_S and not await look_at_tv(0.5)):
         woke, question = True, ""
@@ -3640,6 +3647,7 @@ async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
     # the transcript arrived — long sentences shouldn't time out.
     if not woke and started_at >= awake_until:
         print(f"(heard, ignoring: {text})")
+        print(f"  (began with his name: no; has it somewhere: {'yes' if _SAYS_NAME.search(normalize(text)) else 'no'})")
         await _maybe_a_call(text, started_at, level)
         return
     # "Hey Rocky." and then the rest often arrive as two sentences: just called counts as called.
@@ -3806,6 +3814,8 @@ async def _answer(question: str, ended_at: float, heard_at: float, started_at: f
             continue
         text, started_at, ended_at, heard_at, level = item
         again, more = strip_wake_word(text)
+        if not again and addressed(text)[0] == "begins":
+            again, more = True, addressed(text)[1]
         again = again or started_at == _named_turn
         if not again and not game.playing and not _meant(normalize(text), started_at, ended_at):
             # Others talking while he was thinking: he answers what he was asked, and they can't cut that off again.

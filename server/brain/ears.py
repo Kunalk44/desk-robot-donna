@@ -355,7 +355,18 @@ class Transcriber:
         self.language = "en"   # what the last utterance was in: "en" or "hi" (Hindi, and Punjabi written like it)
 
     def transcribe(self, audio: np.ndarray) -> str:
-        language = self.detect(audio) if self.multilingual else "en"
+        """The words of a whole turn. Taken for Hindi or Punjabi, his name can come out as something else: then it's looked
+        for in English too, and "Rocky, " put in front. Not sure about the language: his name in English decides it."""
+        language, sure = self.detect(audio) if self.multilingual else ("en", True)
+        text = self._words(audio, language)
+        if language != "en" and not (strip_wake_word(text)[0] or addressed(text)[0]):
+            start = audio[:int(3 * SAMPLE_RATE)]
+            if called_by_name(self.glance(start)) and his_name_in(self.glance(start, hint=False)):
+                print("  (his name was in it, in English)")
+                text = f"{config.ROBOT_NAME}, {text}" if sure else self._words(audio, "en")
+        return text
+
+    def _words(self, audio: np.ndarray, language: str) -> str:
         self.language = language
         segments, _ = self.model.transcribe(
             audio,
@@ -365,7 +376,10 @@ class Transcriber:
             # Tells the model the name to expect; without this "Rocky" comes
             # out as "right" / "righty" about half the time.
             initial_prompt=config.STT_PROMPT if language == "en" else config.STT_PROMPT_HI,
-            max_new_tokens=160,   # a backstop: a model stuck repeating itself stops here
+            # Unclear sound (a show in the background) can set the model repeating itself. The library then tries up to five
+            # more times, and that took 7 s, with a call waiting behind it: one more try, and no more words than fit.
+            temperature=(0.0, 0.4),
+            max_new_tokens=min(160, 40 + int(20 * len(audio) / SAMPLE_RATE)),
         )
         return " ".join(s.text.strip() for s in segments).strip()
 
@@ -395,8 +409,8 @@ class Transcriber:
         out = self.model.model.generate(encoded, [prompt], beam_size=1, max_length=len(prompt) + 24)
         return self.model.hf_tokenizer.decode(out[0].sequences_ids[0]).strip()
 
-    def detect(self, audio: np.ndarray) -> str:
-        """English, or Hindi / Punjabi ("hi")? Judged on what comes after the first second, because an English "hey
+    def detect(self, audio: np.ndarray) -> tuple[str, bool]:
+        """English, or Hindi / Punjabi ("hi")? And whether that's clear. Judged on what comes after the first second, because an English "hey
         Rocky" at the start would otherwise make every sentence look English. Only these languages count: Hindi
         is often taken for Urdu (the same spoken language), and Punjabi is written down best as Hindi."""
         tail = audio[SAMPLE_RATE:] if len(audio) > 2.5 * SAMPLE_RATE else audio
@@ -404,8 +418,9 @@ class Transcriber:
             _, _, probs = self.model.detect_language(tail)
         except Exception as e:  # never lose the utterance over this
             print(f"(language detection failed, hearing English: {e})")
-            return "en"
-        return pick_language(dict(probs))
+            return "en", False
+        language = pick_language(probs := dict(probs))
+        return language, language == "en" or probs.get("en", 0.0) < 0.15
 
 
 def pick_language(probs: dict[str, float]) -> str:
@@ -442,17 +457,60 @@ def strip_wake_word(text: str) -> tuple[bool, str]:
     """('Hey Rocky, what's 9 times 16?') -> (True, "what's 9 times 16?").
     The question keeps its digits, punctuation and case — the brain needs
     them. Returns (False, text) when no wake phrase is present."""
-    m = _WAKE_RE.search(text)
-    if m:
-        return True, text[m.end():].strip()
+    for m in _WAKE_RE.finditer(text):
+        # ("a rocky" is often "hey Rocky", but not in "we had a rocky start")
+        if normalize(m.group()) != "a rocky" or (not text[:m.start()].strip() and not _NOT_HIM.match(normalize(text[m.end():]))):
+            return True, text[m.end():].strip()
     return False, text.strip()
+
+
+# "Rocky, ..." without the "hey". A comma after his name says it's a call; without one (the speech model often leaves it
+# out) it takes a word that begins a request, because "Rocky is asleep" and "Rocky paused the music" are about him.
+_LEAD = r"(?:(?:hey|hi|hello|ok|okay|oh|so|well|um|uh|yo|and|but|please|now|no|yes|yeah|alright|all right|listen|wait|sorry|thanks|thank you|good morning|good night)\W+){0,2}"
+_ASK = (r"(?:what|whats|what's|when|where|where's|who|who's|why|how|how's|which|(?:is|does|did|was) (?:it|there|that|this|anyone|she|he)|are (?:you|we|there|they)|"
+        r"(?:can|could|will|would|do|did|should|have) (?:you|we|i|they)|(?:i|i'm|i'll|i'd|we|we're|let's|please|don't|it's|there's)|"
+        r"play|pause|paws|stop|resume|continue|skip|next|turn|switch|shut|set|put|make|tell|say|sing|dance|show|open|close|start|go|come|look|find|follow|"
+        r"call|give|get|bring|wake|remind|remember|forget|read|search|check|change|add|help|watch|listen|be quiet|quiet|louder|softer|quieter|volume|"
+        r"lower|raise|mute|unmute|good (?:morning|night|evening|job|boy)|thanks|thank you|hello|hi|bye|goodbye|never mind|sleep|restart|update)\b")
+_MISHEARD = r"(?:plays|paused|pauses|turns|turned|stops|stopped)\b"      # how "Rocky, play some jazz" can come out
+_NOT_HIM = re.compile(r"(?:start|road|roads|mountain|mountains|relationship|marriage|patch|path|terrain|shore|beach|coast|ground|ride|year|horror|"
+                      r"film|films|movie|movies|balboa|time|times|one|the)\b")
+_ABOUT = re.compile(r"(?:\b(?:a|an|the|this|that|of|in|called|named|name is|about|with|mr|is|was|my|our|your|very|too|so|pretty)\W+)$", re.IGNORECASE)
+
+
+def _name_patterns() -> tuple[re.Pattern, re.Pattern, re.Pattern, re.Pattern]:
+    name = r"rock(?:y|ie|ey|i)" if config.ROBOT_NAME == "Rocky" else re.escape(config.ROBOT_NAME.lower())
+    alone = rf"{_LEAD}{name}"
+    hi = r"(?:रॉकी|राकी|रोकी|रॉकि|ਰੌਕੀ|ਰਾਕੀ)"
+    return (re.compile(rf"(?:^|(?<=[.!?…।])\s*|\n){alone}(?:\s*[,:;!?.…।-]+\s*|\s+(?={_ASK}|{_MISHEARD})|\s*$)", re.IGNORECASE),
+            re.compile(rf"\b{name}\s*,?\s+(?={_ASK})", re.IGNORECASE),
+            re.compile(rf"\S\s*,\s*{name}[\s.!?…।]*$", re.IGNORECASE),
+            re.compile(rf"^\W*(?:(?:हे|हेय|ओके|ओ|अरे|सुनो|ਹੇ|ਓਕੇ|ਓਏ|ਸੁਣੋ)[\s,.!?।]+)?{hi}(?![\w\u0900-\u0963\u0a00-\u0a7f])"
+                       r"(?![\s,.!?।]*(?:है|हैं|था|थी|ने|को|का|की|के|से|भी|और|में|पर|ਹੈ|ਸੀ|ਨੇ|ਨੂੰ|ਦਾ|ਦੀ|ਦੇ|ਤੇ|ਵੀ|ਅਤੇ)(?:\s|$))[\s,.!?।]*"))
+
+
+_BEGINS, _INSIDE, _ENDS, _BEGINS_HI = _name_patterns()
+
+
+def addressed(text: str) -> tuple[str, str]:
+    """"Rocky, pause the TV" -> ("begins", "pause the TV"); "pause the TV, Rocky" -> ("ends", "pause the TV"); "Rocky." ->
+    ("begins", ""). ("", text) when he's only talked about: "Rocky is asleep", "a rocky start", "the Rocky films"."""
+    text = text.strip()
+    m = _BEGINS.search(text) or (_BEGINS_HI.search(text) if config.MULTILINGUAL and config.ROBOT_NAME == "Rocky" else None)
+    if m is None:
+        m = next((m for m in _INSIDE.finditer(text) if not _ABOUT.search(text[:m.start()])), None)
+    if m is not None:
+        return "begins", text[m.end():].strip()
+    if m := _ENDS.search(text):
+        return "ends", text[:m.start() + 1].strip()
+    return "", text
 
 
 def called_by_name(text: str) -> bool:
     """Whether a glance() has a call to him in it. Stricter than strip_wake_word: TV talk gets many more of these
     looks, and "a rocky start" or "hey, rocket..." shouldn't wake him."""
-    m = _WAKE_RE.search(text)
-    return m is not None and normalize(m.group()) not in ("a rocky", "hey rocket", "hey rocking")
+    return (any(normalize(m.group()) not in ("a rocky", "hey rocket", "hey rocking") for m in _WAKE_RE.finditer(text))
+            or addressed(text)[0] == "begins")
 
 
 _NAME_RE = re.compile(r"\b(?:" + "|".join(sorted({re.escape(p.split()[-1]) for p in config.WAKE_PHRASES
