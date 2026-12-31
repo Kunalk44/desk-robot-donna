@@ -1230,6 +1230,121 @@ class LookAtMeTests(unittest.TestCase):
             self.assertEqual(self.said, [], text)
             self.model.assert_awaited_once()
 
+    # ── one person ("find Sam") ─────────────────────────────────────────────
+
+    def find(self, text, people, faces=("Alex", "Sam"), setup=lambda sim: None, then=""):
+        """Alex asks; Pat is on the list too, but he has never been shown Pat's face."""
+        known = mock.Mock(enabled=True, ready=True, gallery=mock.Mock(names=list(faces)))
+        known.hides = lambda name: False
+        with mock.patch.object(main.people, "recognizer", known), mock.patch.object(config, "HOUSEHOLD_RAW", "Sam, Pat"), \
+                mock.patch.object(config, "FAMILY_RAW", ""):
+            return self.ask(text, people, setup=setup, then=then)
+
+    def test_finds_the_person_he_was_asked_for_and_passes_over_the_others(self):
+        for text in ("Not me. Can you find Sam?", "Hey Rocky, find Sam.", "Hey Rocky, can you look for Sam, please?",
+                     "Hey Rocky, look at Sam."):
+            for others in ([Person("Alex", 0)], [Person(None, 0)], [Person("Alex", 0), Person(None, 40)]):
+                sim = self.find(text, [*others, Person("Sam", -80)])
+                self.assertEqual(self.said, ["Found Sam! I see you, Sam!"], (text, len(others)))
+                self.assertLess(abs(sim.head() + 80), config.TRACK_START + 8)
+                self.assertEqual(sim.tracker.who, "Sam")
+        self.model.assert_not_awaited()
+
+    def test_the_voice_of_who_asks_does_not_change_whom_he_looks_for(self):
+        def alexs_voice(sim):
+            sim.finder.speaker = lambda: "Alex"
+            sim.tracker.attending, sim.tracker.who = True, "Alex"
+        self.find("Hey Rocky, find Sam.", [Person("Alex", 0), Person("Sam", 75)], setup=alexs_voice)
+        self.assertEqual(self.said, ["Found Sam! I see you, Sam!"])
+
+    def test_says_so_when_he_did_not_find_them_and_turns_back(self):
+        lines = main.personality.FIND_NAMED_LINES
+        sim = self.find("Hey Rocky, find Sam.", [Person("Alex", 0)])
+        self.assertEqual(self.said, [lines["none"].replace("{name}", "Sam")])
+        pans = [d for _, k, d in sim.sent if k == "pan"]
+        self.assertEqual((min(pans), max(pans)), (-95, 95))
+        self.assertLess(abs(sim.head()), 14)
+        sim = self.find("Hey Rocky, find Sam.", [Person("Alex", 0), Person(None, 70)])
+        self.assertEqual(self.said, [lines["unsure"].replace("{name}", "Sam")])
+        self.assertLess(abs(sim.head()), 14)
+
+        def broken(sim):
+            async def find():
+                raise RuntimeError("oops")
+            sim.finder.find = find
+        self.find("Hey Rocky, find Sam.", [], setup=broken)
+        self.assertEqual(self.said, [lines["busy"].replace("{name}", "Sam")])
+
+    def test_does_not_search_for_a_face_he_was_never_shown(self):
+        sim = self.find("Hey Rocky, find Pat.", [Person(None, 60)])
+        self.assertEqual(self.said, [main.personality.FIND_NAMED_LINES["unknown"].replace("{name}", "Pat")])
+        self.assertEqual(sim.sent, [])
+        for text in ("Hey Rocky, find Sam's keys.", "Hey Rocky, find Sam a gift.", "Hey Rocky, find my phone."):
+            self.find(text, [])
+            self.assertEqual(self.said, [], text)
+            self.model.assert_awaited_once()
+
+    def test_the_model_can_look_for_someone_too(self):
+        known = mock.Mock(enabled=True, ready=True, gallery=mock.Mock(names=["Alex", "Sam"]))
+        with mock.patch.object(main.people, "recognizer", known), mock.patch.object(config, "HOUSEHOLD_RAW", "Sam, Pat"), \
+                mock.patch.multiple(main, _search_next=None, _search_who=None, _search_refused=False):
+            out = asyncio.run(main.look({"direction": "person", "see": True, "name": "sam"}))
+            self.assertEqual((out[2], main._search_next, main._search_who), (True, False, "Sam"))
+            main._search_next = None
+            for name in ("Pat", "Robin"):
+                out = asyncio.run(main.look({"direction": "person", "see": True, "name": name}))
+                self.assertIn(name, out[0])
+                self.assertEqual((len(out), main._search_next, main._search_refused), (2, None, True))
+
+    def test_saying_that_he_searches_is_a_promise(self):
+        known = mock.Mock(enabled=True, ready=True, gallery=mock.Mock(names=["Alex", "Sam"]))
+        with mock.patch.object(main.people, "recognizer", known), mock.patch.object(config, "HOUSEHOLD_RAW", "Sam, Pat"):
+            for question, reply, who in (
+                    ("Not me. Can you find Sam?", "Yes yes! Searching for Sam!", "Sam"),
+                    ("I wonder, could you find Sam for us?", "Okay. I look around now.", "Sam"),
+                    ("Is anyone in the kitchen?", "I look for Pat now.", "Pat"),
+                    ("Find Sam!", "Understand, not you, I search for Sam.", "Sam"),
+                    ("I moved.", "Okay, I look for you!", ""),
+                    ("Can you find Sam?", "I not can find Sam. Neck is tired.", None),
+                    ("Can you find Sam?", "Should I look for Sam?", None),
+                    ("Can you find Sam's keys?", "I look on desk. Many keys.", None),
+                    ("Find me a recipe.", "Searching. Soup is good!", None),
+                    ("How are you?", "Good good good!", None)):
+                self.assertEqual(main.promised_search(question, reply), who, (question, reply))
+
+    def test_a_promise_without_the_ability_starts_the_search(self):
+        class Reply:
+            stopped, text, pcm = False, "Yes! Searching for Sam!", []
+
+            def __init__(self, *a):
+                pass
+
+            def think_and_speak(self, *a):
+                pass
+
+            async def play(self, *a):
+                return True
+
+        async def send(msg):
+            return True
+        for text, called, expected in (("Yes! Searching for Sam!", False, [mock.call(False, who="Sam")]),
+                                       ("I not know that face.", False, []), ("Ok.", True, [mock.call(False, who="Sam")])):
+            Reply.text = text
+            Reply.play = (lambda c: lambda self, *a: _played(c))(called)
+            known = mock.Mock(enabled=True, ready=True, gallery=mock.Mock(names=["Alex", "Sam"]))
+            known.here.return_value, known.note.return_value = [], ""
+
+            async def _played(c):
+                if c:
+                    main.search_after(False)             # (without the name)
+                return True
+            with mock.patch.multiple(main, SpokenReply=Reply, send_to_robot=send, start_search=mock.DEFAULT, body=None,
+                                     _search_next=None, _search_who=None, awake_until=0.0) as made, \
+                    mock.patch.object(main.people, "recognizer", known), mock.patch.object(config, "HOUSEHOLD_RAW", "Sam"), \
+                    mock.patch.object(main.memory.notebook, "heard"), mock.patch.object(config, "SEND_CAMERA_TO_BRAIN", False):
+                self.assertTrue(asyncio.run(main.converse("Not me. Can you find Sam?")))
+                self.assertEqual(made["start_search"].mock_calls, expected, text)
+
     def test_the_models_own_look_and_follow(self):
         look = next(t["function"] for t in TOOLS if t["function"]["name"] == "look")
         self.assertIn("person", look["parameters"]["properties"]["direction"]["enum"])

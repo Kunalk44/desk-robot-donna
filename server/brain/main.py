@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import difflib
 import json
 import math
 import os
@@ -446,7 +447,7 @@ async def look(args: dict) -> tuple:
     move_pan = move_tilt = False
     d = args.get("direction")
     if d == "person":
-        return search_after(follow=False)
+        return search_after(False, str(args.get("name") or "").strip()[:40])
     try:
         amount = abs(float(args["degrees"])) if args.get("degrees") is not None else None
     except (TypeError, ValueError):
@@ -683,10 +684,60 @@ async def set_tracking(on: bool, announce: bool = True) -> tuple[str, bytes | No
     return ("now following the human's face" if on else "stopped following", None)
 
 
-async def find_them(follow: bool = False) -> tuple[str, str]:
+def known_people() -> dict[str, str]:
+    """Everyone he knows by name or by face: how it's said -> the name their face is under."""
+    gallery = people.recognizer.gallery
+    names = [p["name"] for p in people.roster().values()] + (list(gallery.names) if gallery is not None else [])
+    return {normalize(n): n for n in names if normalize(n) and n != "friend"}
+
+
+def wanted_person(name: str) -> str | None:
+    """Which of them is meant, also when it was heard a little differently ("Sandre")?"""
+    known, said = known_people(), normalize(name)
+    if said in known:
+        return known[said]
+    near = difflib.get_close_matches(said, list(known), n=1, cutoff=0.8) if len(said) > 3 else []
+    return known[near[0]] if near else None
+
+
+def sought_person(text: str) -> str | None:
+    """The person he knows that someone in this text looks for ("tell me, do you see where Sam is?")."""
+    known = known_people()
+    names = "|".join(re.escape(n) for n in sorted(known, key=len, reverse=True))
+    found = re.search(config.SEEK_WHO % names, normalize(text)) if names else None
+    return known[found["who"]] if found else None
+
+
+def promised_search(question: str, reply: str) -> str | None:
+    """He said he's searching for someone, but never called the ability: whom. (2026-12-30: "Searching for ...!", and
+    then nothing happened.) "": for whoever is talking."""
+    for sentence in re.findall(r"[^.!?,;:]+[.!?,;:]*", reply):
+        said = normalize(sentence)
+        if re.search(config.SEARCH_PROMISE, said) and not re.search(config.SEARCH_DENIED, said) \
+                and not sentence.rstrip().endswith("?"):
+            if name := sought_person(sentence) or sought_person(question):
+                return name
+            if re.search(config.SEARCH_YOU, said):
+                return ""
+    return None
+
+
+def cannot_find(name: str) -> str:
+    """Why he can't recognize them, if he can't: "unknown" (he has never been shown their face) or "off"."""
+    gallery = people.recognizer.gallery
+    if not people.recognizer.enabled or not people.recognizer.ready or gallery is None:
+        return "off"
+    return "" if name in gallery.names else "unknown"
+
+
+async def find_them(follow: bool = False, who: str | None = None) -> tuple[str, str]:
     """"Look at me", "find me": search for whoever says it and face them, also with FACE_TALKER off and wherever he was
-    told to look before. follow: then keep following ("follow me"). How it ended: Finder.look_for_them()."""
+    told to look before. follow: then keep following ("follow me"). How it ended: Finder.look_for_them().
+    who: "find Sam": that person."""
     global awake_until
+    if who and (why := cannot_find(who)):
+        print(f"(asked to find {who}: {why})")
+        return why, who
     if finder is None or tracker is None or robot_socket is None:
         return "busy", ""
     if head_off():
@@ -697,15 +748,17 @@ async def find_them(follow: bool = False) -> tuple[str, str]:
     await set_head_held(False)
     if tracker.enabled:
         await set_tracking(False, announce=False)
-    how, name = await finder.look_for_them()
+    how, name = await finder.look_for_them(who)
     if follow and how in ("found", "someone"):
         await set_tracking(True)
-    print(f"(asked to look at them: {how}{' ' + name if name else ''})")
+    print(f"(asked to {'find ' + who if who else 'look at them'}: {how}{' ' + name if name else ''})")
     return how, name
 
 
-def find_line(how: str, name: str) -> tuple[str, str]:
+def find_line(how: str, name: str, who: str | None = None) -> tuple[str, str]:
     """What he says about it, and with which face."""
+    if who:
+        return personality.FIND_NAMED_LINES[how].replace("{name}", who), "happy" if how == "found" else "sad"
     if how == "found":
         return personality.LINES["track_on"].replace(config.HUMAN_NAME, name), "happy"
     if how == "someone" and tracker is not None and tracker.guess:
@@ -715,9 +768,11 @@ def find_line(how: str, name: str) -> tuple[str, str]:
 
 _search: asyncio.Task | None = None      # he was asked to look for them, and is at it
 _search_next: bool | None = None         # ... or will be, once he has said this answer (True: and keep following)
+_search_who: str | None = None           # ... for this person, not for whoever is talking
+_search_refused = False                  # ... or not: he doesn't know that face, and the model has been told
 
 
-def start_search(follow: bool = False, later: bool = False) -> None:
+def start_search(follow: bool = False, later: bool = False, who: str | None = None) -> None:
     """Look for whoever asked, beside everything else, so he hears them meanwhile, and say how it went. What they say to
     him in that time ends it (stop_search)."""
     global _search, _reply_until
@@ -727,14 +782,20 @@ def start_search(follow: bool = False, later: bool = False) -> None:
     async def go() -> None:
         global _search
         try:
-            how, name = await find_them(follow)
+            try:
+                how, name = await find_them(follow, who)
+            except websockets.ConnectionClosed:
+                raise
+            except Exception as e:               # (he was asked, so he says something)
+                print(f"(looking for them: {e})")
+                how, name = "busy", ""
             for _ in range(50):                  # they're saying something: that comes first, if it's for him
                 if ears is None or not (ears.talking or ears.transcribing):
                     break
                 await asyncio.sleep(0.1)
             _search = None                       # (from here on he's telling them)
             if how != "stopped":
-                await say_found(how, name, later)
+                await say_found(how, name, later, who)
         except websockets.ConnectionClosed:
             pass
         except Exception as e:
@@ -758,9 +819,19 @@ def stop_search() -> bool:
     return True
 
 
-def search_after(follow: bool) -> tuple:
+def search_after(follow: bool, name: str = "") -> tuple:
     """The model wants to look for them: once he has said his line. He's deaf while a reply is going on."""
-    global _search_next
+    global _search_next, _search_who, _search_refused
+    _search_who = None
+    if name and normalize(name) not in ("me", "us", "you", "human", "person"):
+        who = wanted_person(name)
+        why = cannot_find(who) if who else "unknown"
+        if why:
+            _search_refused = True
+            return ((f"You have never been shown {name}'s face, so you can't find them. You are not searching. Say so."
+                     if why == "unknown" else "You can't tell faces apart right now, so you are not searching. Say so."),
+                    None)
+        _search_who = who
     _search_next = follow
     return ("You will search the room for them right after this line, and say yourself whether you found them. Say "
             "nothing more.", None, True)
@@ -2597,8 +2668,8 @@ async def converse(question: str, ended_at: float | None = None, heard_at: float
     keep_up: he listens for AWAKE_SECONDS after it (unless he was put to sleep meanwhile).
     spoken_at: when the turn that asked began, so he can tell whose voice it was.
     hello: to someone who just came into view; anything you say goes first (_question_first)."""
-    global awake_until, _hello_reply, _search_next
-    _search_next = None
+    global awake_until, _hello_reply, _search_next, _search_who, _search_refused
+    _search_next, _search_who, _search_refused = None, None, False
     sleeps = times_put_to_sleep
     computer.controller.new_turn(question)
     loop = asyncio.get_running_loop()
@@ -2679,8 +2750,13 @@ async def converse(question: str, ended_at: float | None = None, heard_at: float
             loop.run_in_executor(None, check_tts, reply.text, b"".join(reply.pcm))
     if (keep_up or (_in_talk and lives_here(spoken_at))) and times_put_to_sleep == sleeps:
         awake_until = max(awake_until, time.time() + config.AWAKE_SECONDS)   # a drawing may keep him up longer
+    if _search_next is not None and _search_who is None:
+        _search_who = sought_person(question)              # (it left out the name)
+    elif _search_next is None and not _search_refused and (sought := promised_search(question, reply.text)) is not None:
+        print(f"  (he said he's looking for {sought or 'them'}, so he does)")
+        _search_next, _search_who = False, sought or None
     if _search_next is not None and times_put_to_sleep == sleeps:
-        start_search(_search_next)
+        start_search(_search_next, who=_search_who)
     tl.report()
     return True
 
@@ -3439,9 +3515,9 @@ def _may_look_round() -> bool:
             and not (dancer is not None and dancer.dancing))
 
 
-async def say_found(how: str, name: str, later: bool = False) -> None:
+async def say_found(how: str, name: str, later: bool = False, who: str | None = None) -> None:
     """He was asked to look at them, and did what he could. later: he'll look for them whenever they talk."""
-    line, face = find_line("later" if later and how not in ("found", "someone") else how, name)
+    line, face = find_line("later" if later and how not in ("found", "someone") else how, name, who)
     print(f"{config.ROBOT_NAME} [{face}]: {line}")
     await send_to_robot({"type": "emotion", "name": face})
     await say(line)
@@ -3583,6 +3659,13 @@ async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
             await wake_up()
         await send_to_robot({"type": "emotion", "name": "curious"})
         start_search(follow)
+        return
+    asked = re.fullmatch(config.FIND_WHO, normalize(question))
+    if asked and (named := wanted_person(asked["who"])):
+        if woke:
+            await wake_up()
+        await send_to_robot({"type": "emotion", "name": "curious"})
+        start_search(who=named)
         return
     if any(p in norm for p in config.TRACK_OFF_PHRASES):
         if config.FACE_TALKER:
