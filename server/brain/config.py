@@ -111,6 +111,7 @@ PORT = 8765
 #   REPLY_FULL_WORDS
 #                 fewer words than this in those sentences ("Wrong. Was kite.
 #                 Two of five.") and he may go on, to twice as many sentences.
+#                 A story or a long answer: in proportion to its own limit.
 #   TTS_LEVEL     loudness the voice is held to (RMS, 0..1; see TTS_MAX_GAIN).
 #   TTS_HIGHPASS_HZ
 #                 bass cut before the speaker (24 dB/octave), 0 = off. Set for

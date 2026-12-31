@@ -439,8 +439,10 @@ class RobotBrain:
         self._offered = unasked
         most = {"long": config.REPLY_LONG_SENTENCES, "story": config.REPLY_STORY_SENTENCES}.get(size, config.REPLY_MAX_SENTENCES)
         limit = most + 2 if size else most      # (room to reach the ending)
-        # He often talks in fragments ("Wrong. Was kite. Two of five."): an answer of few words may go on past the limit.
-        room, enough = (limit, 0) if size or unasked else (limit * 2, config.REPLY_FULL_WORDS)
+        # He often talks in fragments ("Wrong. Was kite. Two of five."): an answer of few words may go on past the limit,
+        # a story too (its limit is higher, and so are the words that fill it).
+        room, enough = (limit, 0) if unasked else (
+            limit * 2, config.REPLY_FULL_WORDS * limit / config.REPLY_MAX_SENTENCES)
         said = 0                 # sentences spoken so far in this reply, across rounds
         for _ in range(5):
             if cancelled.is_set():

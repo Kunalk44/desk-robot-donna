@@ -75,8 +75,8 @@ class LongAnswerTests(unittest.TestCase):
         config, cut = thinking.config, thinking.personality.STORY_CUT_LINE
         with mock.patch("builtins.print"):
             for text, most, end in (("tell me about ships", config.REPLY_MAX_SENTENCES * 2, ""),
-                                    ("tell me a story", config.REPLY_STORY_SENTENCES + 2, cut),
-                                    ("tell me a long story", config.REPLY_LONG_SENTENCES + 2, "")):
+                                    ("tell me a story", (config.REPLY_STORY_SENTENCES + 2) * 2, cut),
+                                    ("tell me a long story", (config.REPLY_LONG_SENTENCES + 2) * 2, "")):
                 said = list(self.brain(30).reply(text))
                 self.assertEqual(said, [f"Line {i}." for i in range(most)] + ([end] if end else []), text)
                 self.assertEqual("This time your human asks" in self.asked[0]["messages"][0]["content"], text != "tell me about ships")
@@ -87,6 +87,14 @@ class LongAnswerTests(unittest.TestCase):
         with mock.patch("builtins.print"):
             self.assertEqual(list(self.brain(0, game).reply("a balloon")), [s.strip() for s in game])
             self.assertEqual(list(self.brain(0, full).reply("why is the sky blue")), [s.strip() for s in full[:3]])
+
+    def test_a_story_in_fragments_reaches_its_ending(self):
+        most, cut = thinking.config.REPLY_STORY_SENTENCES + 2, thinking.personality.STORY_CUT_LINE
+        short = [f"Ship {i} fly far. " for i in range(most + 4)] + ["The end."]
+        full = [f"Sentence {i} has a good ten words in it, I count. " for i in range(most + 5)]
+        with mock.patch("builtins.print"):
+            self.assertEqual(list(self.brain(0, short).reply("tell me a story")), [s.strip() for s in short])
+            self.assertEqual(list(self.brain(0, full).reply("tell me a story")), [s.strip() for s in full[:most]] + [cut])
 
     def test_an_answer_that_fits_gets_no_extra_words(self):
         with mock.patch("builtins.print"):
