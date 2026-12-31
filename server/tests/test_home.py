@@ -4,6 +4,7 @@ import base64
 import contextlib
 import hashlib
 import hmac
+import http.client
 import io
 import os
 import tempfile
@@ -75,12 +76,11 @@ class Sonos:
         self.played.append((name, volume))
         return f"Playing {name} on the Sonos."
 
-    def is_playing(self):
+    def pause_if_playing(self):
+        if self.error:
+            raise self.error
+        self.paused += self.on
         return self.on
-
-    def music(self, args):
-        assert args == {"action": "pause"}
-        self.paused += 1
 
 
 class Base(unittest.TestCase):
@@ -210,6 +210,54 @@ class HomeTests(Base):
         self.cloud.fail["http"] = urllib.error.HTTPError("https://x", 500, "tok-secret-1", {}, None)
         self.assertNotIn("secret", out + self.ask() + self.log.getvalue())
 
+    def test_an_answer_cut_off_is_no_answer(self):
+        for error in (http.client.IncompleteRead(b"x"), http.client.BadStatusLine("x")):
+            self.cloud.fail = {"switch-bot": error, "govee": error}
+            out = self.ask()
+            self.assertIn("SwitchBot didn't answer", out)
+            self.assertIn("Govee didn't answer", out)
+            with tempfile.TemporaryDirectory() as d:        # and setup still saves the keys
+                file = Path(d) / ".env"
+                self.assertFalse(home.setup(lambda q: "some-key-1234", file))
+                self.assertIn("GOVEE_API_KEY=some-key-1234", file.read_text())
+
+    def test_he_stops_waiting_and_says_whats_pending(self):
+        real = self.home.switchbot.run
+        self.home.switchbot.run = lambda scene: (time.sleep(0.3), real(scene))
+        with mock.patch.object(home, "ENOUGH_S", 0.1):
+            t = time.monotonic()
+            self.home.new_turn(True)
+            out = self.home.ability({"action": "cozy"})
+            self.assertLess(time.monotonic() - t, 0.25)
+        self.assertIn("STILL GOING, so you don't know yet, and you must say so: heating", out)
+        self.assertIn("the lights are cozy", out)
+        self.home.off()                                      # asked before the heat's second command
+        time.sleep(0.9)
+        self.assertEqual(self.cloud.ran[-1], "Rocky All Off")
+        self.assertIn("heating, late: heat command sent", self.log.getvalue())
+
+    def test_off_overtakes_a_cozy_still_going(self):
+        slow = lambda *a: (time.sleep(0.2), {"current": {"temperature_2m": 40}})[1]
+        with mock.patch.object(weather, "_forecast", slow), mock.patch.object(home, "ENOUGH_S", 0.05):
+            self.home.cozy(["climate"])
+            self.home.off(["climate"])
+            time.sleep(0.4)
+        self.assertEqual(self.cloud.ran, ["Rocky All Off"] * 2)
+
+    def test_off_when_the_sonos_cant_be_found(self):
+        self.home.sonos = music.Sonos(discover=lambda: [])
+        result = self.home.off()
+        self.assertIn("music: the Sonos didn't answer", result.bad[0])
+        self.assertIn("music not turn off", home.night_line(result))
+
+    def test_off_finds_a_sonos_not_used_yet(self):
+        paused = []
+        den = SimpleNamespace(player_name="Den", group=None, pause=lambda: paused.append(1),
+                              get_current_transport_info=lambda: {"current_transport_state": "PLAYING"})
+        self.home.sonos = music.Sonos(discover=lambda: [den])
+        self.assertIn("the music is paused", self.home.off(["music"]).good)
+        self.assertEqual(paused, [1])
+
     def test_no_keys_no_ability(self):
         with mock.patch.dict(os.environ, {k: "" for k in home.KEYS}):
             self.assertEqual(home.tools(self.home), [])
@@ -246,9 +294,12 @@ class PhraseTests(unittest.TestCase):
             self.assertFalse(home.good_night(normalize(text)), text)
 
     def test_the_line(self):
-        self.assertEqual(home.night_line(["x"], []), home.LINES["off"])
-        self.assertIn("heating not turn off", home.night_line(["x"], ["heating: SwitchBot didn't answer"]))
-        self.assertEqual(home.night_line([], ["lights: x"]), home.LINES["none"])
+        self.assertEqual(home.night_line(home.Result(["x"], [], [])), home.LINES["off"])
+        self.assertIn("heating not turn off", home.night_line(home.Result(["x"], ["heating: SwitchBot didn't answer"], [])))
+        self.assertEqual(home.night_line(home.Result([], ["lights: x"], [])), home.LINES["none"])
+        line = home.night_line(home.Result(["x"], ["music: y"], ["heating"]))
+        self.assertIn("wait for heating", line)
+        self.assertIn("Problem with music", line)
 
 
 class WhoTests(Base):
@@ -301,6 +352,13 @@ class WhoTests(Base):
         self.assertTrue(self.may())
         self.view = ["Walter"]
         self.assertFalse(self.may())
+
+    def test_his_name_alone_is_not_enough_before_he_can_tell_people_apart(self):
+        self.is_(None)
+        main._call_until = 105.0
+        with mock.patch.object(people.recognizer, "ready", False), \
+                mock.patch.object(voices.recognizer.voices, "prints", {}):
+            self.assertFalse(self.may())
 
     def test_a_short_yes_right_after(self):
         yes = lambda: setattr(self, "speaker", who.Speaker(None, 0.45, "Alex", "just spoke", 110.0, 110.0))

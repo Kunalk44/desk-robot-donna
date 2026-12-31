@@ -146,6 +146,16 @@ class Sonos:
             return self._play(s, asked)
         return self._ask(go)
 
+    def pause_if_playing(self) -> bool:
+        """Pause it; whether anything was on. Looks for the speaker if it hasn't been found yet, and raises NotDone
+        when it can't be told."""
+        def go(s) -> bool:
+            if not self._on(s):
+                return False
+            s.pause()
+            return True
+        return self._ask(go)
+
     # ── quieter while someone talks to him (called from the brain, off its event loop) ──
 
     @property
