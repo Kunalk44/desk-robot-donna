@@ -200,6 +200,47 @@ def moved_clearly(before, after, people=()) -> tuple[float, float] | None:
     return turn * config.TRACK_PAN_SIGN, up * config.TRACK_TILT_SIGN
 
 
+MARKS = 300           # landmarks(): this many details of a picture at most
+
+
+def landmarks(img, people=()) -> tuple[np.ndarray, np.ndarray] | None:
+    """The details of a picture by which he knows this view again: where each is (degrees from the middle, and its place in
+    the picture), and its code. No picture can be made from it. None: hardly any."""
+    import cv2
+    h, w = img.shape
+    room = cv2.resize(_room(img).astype(np.uint8), (w, h), interpolation=cv2.INTER_NEAREST) * 255
+    room[:h // 25] = room[-(h // 25):] = 0
+    room[:, :w // 25] = room[:, -(w // 25):] = 0
+    for x, y, pw, ph in people:
+        room[max(0, y):max(0, y + ph), max(0, x):max(0, x + pw)] = 0
+    keys, codes = cv2.ORB_create(MARKS, fastThreshold=10).detectAndCompute(cv2.GaussianBlur(img, (0, 0), 1.0), room)
+    if codes is None or len(keys) < 2 * CLEAR_MATCHES:
+        return None
+    at = np.array([k.pt for k in keys], np.float32)
+    return np.stack([bearing(at[:, 0], w, pan_fov()), bearing(at[:, 1], h, tilt_fov()),
+                     at[:, 0] * 6 // w, at[:, 1] * 8 // h], axis=1).astype(np.float32), codes
+
+
+def shift(before, after) -> tuple[float, float] | None:
+    """How far the head turned and tilted between two landmarks(), as moved_clearly() does for pictures."""
+    import cv2
+    (a, da), (b, db) = before, after
+    found = cv2.BFMatcher(cv2.NORM_HAMMING, crossCheck=True).match(da, db)
+    if len(found) < CLEAR_MATCHES:
+        return None
+    a, b = a[[m.queryIdx for m in found]], b[[m.trainIdx for m in found]]
+    turn = _agreed(a[:, 0] - b[:, 0])
+    if turn is None:
+        return None
+    agree = np.abs(a[:, 0] - b[:, 0] - turn) <= AGREE_DEG
+    ups = (b[:, 1] - a[:, 1])[agree]
+    up = float(np.median(ups))
+    sure = np.abs(ups - up) <= AGREE_DEG + 1.0
+    if sure.sum() < max(CLEAR_MATCHES, CLEAR_SHARE * len(found)) or len({tuple(c) for c in a[agree][sure][:, 2:]}) < CLEAR_CELLS:
+        return None
+    return turn * config.TRACK_PAN_SIGN, up * config.TRACK_TILT_SIGN
+
+
 def stuck(expected: float, real: float | None) -> bool:
     """A turn that clearly fell short: more than the neck's play explains. Not known (None) isn't stuck."""
     if real is None or abs(expected) < STUCK_FROM:

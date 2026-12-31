@@ -65,6 +65,9 @@ CACHE = ".faces.npz"   # in PEOPLE_DIR: each photo's face numbers, so photos are
 
 MATCH = 0.40         # cosine similarity that counts as "same person" (SFace's own suggestion is 0.363; a bit stricter)
 MAYBE_THEM = 0.30    # less alike than this to the person seen just before: somebody else (a guess, not measured)
+NOBODY = 0.15        # a clear face less alike than this to everyone he knows is somebody else ...
+CLEAR_PX = 90        # ... if it's this big (small or dim faces of people he knows score low too)
+FACE_CONTRAST = 45.0 # what a face in a sharp still is brought up to (well-lit photos have about that)
 LOOK_EVERY = 0.5     # s between looks at the camera to see who's there
 RECENT = 4.0         # s a sighting counts as "here now"
 MIN_FACE_PX = 40     # smaller faces (far away) aren't worth guessing at
@@ -231,6 +234,11 @@ def _read(path: Path):
     return img
 
 
+def nobody(score: float, size: int, facing: bool) -> bool:
+    """A face in a sharp still that's surely none of the people he knows."""
+    return facing and score < NOBODY and size >= CLEAR_PX
+
+
 # ── Known faces ─────────────────────────────────────────────────────────────
 
 class Gallery:
@@ -381,6 +389,7 @@ class Recognizer:
         self.on_look: Callable[[list[tuple[str | None, float, float]], float], None] | None = None   # every look:
         # (name, how alike, how alike to the next person he knows) per face (first_hello.py)
         self.hides: Callable[[str], bool] = lambda name: False   # who note() keeps quiet about (first_hello.py)
+        self.placed: Callable[[], list[str]] = lambda: []     # who's still where a sharp still showed them (closer.py)
         self._last_look = 0.0
         self.looks: deque[Look] = deque(maxlen=900)  # a minute, also while he looks at every picture (finder.py)
         self._examples_at: dict[str, float] = {}
@@ -413,32 +422,81 @@ class Recognizer:
         """One frame and its YuNet face rows (from the tracker's detector): note who's there."""
         now = now or time.time()
         self._last_look = now
-        labels, strangers, found, faces = [], 0, [], []
         total = len(rows) if rows is not None else 0
         rows = [r for r in (rows if rows is not None else []) if min(r[2], r[3]) >= MIN_FACE_PX]
+        faces, labels = [], []
         for row in rows:
             feature = self.faces.feature(img, row)
             name, score = self.gallery.match(feature)
             second = self.gallery.second_best(feature, name) if name else -1.0
             faces.append((name, score, second, int(min(row[2], row[3])), feature))
+            labels.append((tuple(int(v) for v in row[:4]), name or "?"))
+        self._note(faces, total, now)
+        if len(rows) == 1 and faces[0][0]:       # only learn from a frame with one face in it: never the wrong one
+            self._learn(img, rows[0], *faces[0][:2], faces[0][4], now)
+        self.labels = labels
+
+    def _note(self, faces: list, total: int, now: float) -> None:
+        """What one picture showed: who's here, who has just come, and how many he doesn't know."""
+        strangers, found = 0, []
+        for name, score, second, _, _ in faces:
             if self.on_look is not None:
                 found.append((name, score, second))
-            box = tuple(int(v) for v in row[:4])
             if name is None:
                 strangers += 1
-                labels.append((box, "?"))
                 continue
-            labels.append((box, name))
             self._arrived(name, now)
             self.seen[name] = now
-            if len(rows) == 1:       # only learn from a frame with one face in it: no chance of saving the wrong one
-                self._learn(img, row, name, score, feature, now)
         self.looks.append(Look(now, faces, total))
-        self.labels = labels
         if self.on_look is not None and found:
             self.on_look(found, now)
         if strangers:
             self.strangers, self.strangers_at = strangers, now
+
+    # ── sharp stills (closer.py; all on the tracker's thread) ──
+    def sharp(self, img) -> list[tuple[np.ndarray, np.ndarray]]:
+        """The faces in a sharp still: each one's row, and the face itself cut out upright (112x112). In dim light a big
+        picture is mostly grain, and the detector then misses faces that are plainly there: it looks at half the size,
+        a little softened. The cutout is softened too, or the grain is what gets compared."""
+        import cv2
+        small = cv2.resize(cv2.GaussianBlur(img, (0, 0), 1.0), None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA)
+        out = []
+        for row in self.faces.detect(small):
+            row = row.copy()
+            row[:14] *= 2
+            if min(row[2], row[3]) < MIN_FACE_PX:
+                out.append((row, None))
+                continue
+            x, y, w, h = (int(v) for v in row[:4])
+            x0, y0 = max(0, x - w), max(0, y - h)
+            part = img[y0:y + 2 * h, x0:x + 2 * w]
+            soft = 0.0125 * min(w, h)            # about one pixel of the cutout
+            if soft > 0.3:
+                part = cv2.GaussianBlur(part, (0, 0), soft)
+            moved = row.copy()
+            moved[[0, 4, 6, 8, 10, 12]] -= x0
+            moved[[1, 5, 7, 9, 11, 13]] -= y0
+            out.append((row, self.faces.rec.alignCrop(part, moved)))
+        return out
+
+    def whose(self, cutouts: list[np.ndarray]) -> tuple[str | None, float, float, np.ndarray]:
+        """Cutouts of one person's face (sharp()), from one still or a few: laid over each other, the grain fades and the
+        face stays. Returns the name or None, how alike, how alike to the next person, and the face's numbers."""
+        import cv2
+        face = np.mean([c.astype(np.float32) for c in cutouts], 0)
+        middle = cv2.GaussianBlur(face, (0, 0), 1.0)[20:100, 20:92].mean(2)
+        more = max(1.0, min(8.0, FACE_CONTRAST / max(1.0, float(middle.std()))))    # (dim light leaves it flat and gray)
+        face = np.clip((face - middle.mean()) * more + 120, 0, 255).astype(np.uint8)
+        f = self.faces.rec.feature(face).flatten().astype(np.float32)
+        f /= np.linalg.norm(f) or 1.0
+        name, score = self.gallery.match(f)
+        return name, score, self.gallery.second_best(f, name) if name else -1.0, f
+
+    def still(self, faces: list, total: int, now: float) -> None:
+        """What a sharp still showed, as see() notes it: (name, how alike, to the next, size, numbers, turned to him).
+        A face he can't name counts as someone he doesn't know only if it's surely nobody he knows: in dim light, or
+        turned away, people he knows score low too. (No photo is learned from a still.)"""
+        self._note([tuple(f[:5]) for f in faces if f[0] or nobody(f[1], f[3], f[5])], total, now)
 
     def _learn(self, img, row, name: str, score: float, feature: np.ndarray, now: float) -> bool:
         """Save this frame as a new photo of `name` if he's sure it's them and it would teach him something."""
@@ -538,8 +596,10 @@ class Recognizer:
             return ""
         now = now or time.time()
         people = roster()
-        names = [describe(n, people) for n in self.here(now) if not self.hides(n)]
-        strangers = self.strangers if now - self.strangers_at <= RECENT else 0
+        here = self.here(now)
+        placed = [n for n in self.placed() if n not in here]     # (one of the faces he can't tell in a small picture)
+        names = [describe(n, people) for n in here + placed if not self.hides(n)]
+        strangers = max(0, self.strangers - len(placed)) if now - self.strangers_at <= RECENT else 0
         if not names and not strangers:
             return ""
         parts = []

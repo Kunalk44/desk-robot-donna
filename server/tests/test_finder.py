@@ -1230,6 +1230,89 @@ class LookAtMeTests(unittest.TestCase):
             self.assertEqual(self.said, [], text)
             self.model.assert_awaited_once()
 
+    # ── the side where they usually are, and "no, turn around" ─────────────
+
+    def test_after_a_restart_he_starts_where_they_were(self):
+        """2026-12-30, 23:43: after a restart he turned to the far right, and the sofa is on his left."""
+        def known(sim):
+            sim.finder.memory.saw("Alex", -90, 15, sim.now - 900)
+        sim = self.ask("Hey Rocky, look at me.", [Person("Alex", -90), Person(None, 89)], setup=known)
+        self.assertEqual(self.said, ["Eyes on Alex."])
+        self.assertLess(max(d for _, k, d in sim.sent if k == "pan"), 0)
+
+        def usual(sim):
+            for i in range(4):
+                sim.finder.memory.saw("Alex", -90, 15, sim.now - 90000 + 400 * i)
+        sim = self.ask("Hey Rocky, look at me.", [Person("Alex", -90), Person(None, 89)], setup=usual)
+        self.assertLess(max(d for _, k, d in sim.sent if k == "pan"), 0)
+
+    def test_a_face_he_cannot_place_is_not_enough_if_someone_he_knows_is_usually_elsewhere(self):
+        def known(sim):
+            sim.finder.memory.saw("Alex", -80, 15, sim.now - 900)
+            sim.tracker.last_spot = (80, 15, sim.now - 300)       # (so he looks there first)
+        sim = self.ask("Hey Rocky, look at me.", [Person("Alex", -80), Person(None, 80)], setup=known)
+        self.assertEqual(self.said, ["Eyes on Alex."])
+        self.assertLess(abs(sim.head() + 80), 14)
+        sim = self.ask("Hey Rocky, look at me.", [Person(None, 80)], setup=known)          # no one there: back to them
+        self.assertEqual(self.said, [main.personality.FIND_LINES["someone"]])
+        self.assertLess(abs(sim.head() - 80), 14)
+        self.assertTrue(any(d < -60 for _, k, d in sim.sent if k == "pan"))
+        self.assertTrue(sim.tracker.attending)
+        sim = self.ask("Hey Rocky, look at me.", [Person(None, 80), Person(None, -80)], setup=known)
+        self.assertLess(abs(sim.head() + 80), 14)                 # two he can't place: the one where Alex usually is
+
+    def test_too_far_away_to_tell_is_not_a_stranger(self):
+        lines = main.personality.FIND_LINES
+        sim = self.ask("Hey Rocky, look at me.", [Person(None, 60, size=30)])
+        self.assertEqual(self.said, [lines["far"]])
+        self.assertLess(abs(sim.head() - 60), 14)
+        self.assertTrue(sim.tracker.attending)
+        for people, how in (([Person(None, 60, size=30)], "far"), ([Person(None, 60, size=30), Person(None, -60)], "unsure")):
+            self.find("Hey Rocky, find Sam.", people)
+            self.assertEqual(self.said, [main.personality.FIND_NAMED_LINES[how].replace("{name}", "Sam")])
+
+    def test_he_does_not_look_away_from_someone_he_was_just_with(self):
+        def known(sim):
+            sim.finder.memory.saw("Alex", -80, 15, sim.now - 900)
+            sim.tracker.last_spot = (80, 15, sim.now - 20)
+        sim = self.ask("Hey Rocky, look at me.", [Person("Alex", -80), Person(None, 80)], setup=known)
+        self.assertLess(abs(sim.head() - 80), 14)
+        self.assertGreater(min(d for _, k, d in sim.sent if k == "pan"), 0)
+
+    def test_no_turn_around_means_the_other_side(self):
+        for people, said in (([Person(None, 80), Person("Alex", -80)], "Eyes on Alex."),
+                             ([Person("Sam", 80), Person("Alex", -30)], "Eyes on Alex."),
+                             ([Person(None, 80), Person(None, -90)], main.personality.FIND_LINES["someone"]),
+                             ([Person(None, 80)], main.personality.FIND_LINES["none"])):
+            for text in ("No, turn around.", "Hey Rocky, I'm on the other side!", "No. Look the other way, please."):
+                def there(sim):
+                    sim.turn("pan", 80)
+                    sim.tracker.note_pose(pan=80)
+                    sim.run(3)
+                    sim.tracker.attending = True
+                    sim.sent.clear()
+                sim = self.ask(text, people, setup=there)
+                self.assertEqual(self.said, [said], (text, len(people)))
+                self.assertLess(sim.moves()[0][2], 0)
+                if len(people) > 1:
+                    self.assertLess(sim.head(), 0)
+        self.model.assert_not_awaited()
+
+    def test_that_is_not_me_only_counts_after_a_search(self):
+        def just_looked(sim):
+            sim.finder.ended_at = time.time()
+        self.ask("No, that's not me.", [Person("Alex", -80)], setup=just_looked)
+        self.assertEqual(self.said, ["Eyes on Alex."])
+        for text in ("No, that's not me.", "Turn around the picture.", "What is on the other side?"):
+            self.ask(text, [Person("Alex", -80)])
+            self.assertEqual(self.said, [], text)
+            self.model.assert_awaited_once()
+
+    def test_the_model_can_ask_for_the_other_side(self):
+        with mock.patch.multiple(main, _search_next=None, _search_who=None, _search_other=False):
+            self.assertTrue(asyncio.run(main.look({"direction": "other_side", "see": True}))[2])
+            self.assertEqual((main._search_next, main._search_other), (False, True))
+
     # ── one person ("find Sam") ─────────────────────────────────────────────
 
     def find(self, text, people, faces=("Alex", "Sam"), setup=lambda sim: None, then=""):
@@ -1327,8 +1410,8 @@ class LookAtMeTests(unittest.TestCase):
 
         async def send(msg):
             return True
-        for text, called, expected in (("Yes! Searching for Sam!", False, [mock.call(False, who="Sam")]),
-                                       ("I not know that face.", False, []), ("Ok.", True, [mock.call(False, who="Sam")])):
+        for text, called, expected in (("Yes! Searching for Sam!", False, [mock.call(False, who="Sam", other=False)]),
+                                       ("I not know that face.", False, []), ("Ok.", True, [mock.call(False, who="Sam", other=False)])):
             Reply.text = text
             Reply.play = (lambda c: lambda self, *a: _played(c))(called)
             known = mock.Mock(enabled=True, ready=True, gallery=mock.Mock(names=["Alex", "Sam"]))

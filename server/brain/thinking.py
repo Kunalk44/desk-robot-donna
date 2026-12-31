@@ -145,16 +145,18 @@ TOOLS = [
                 "When a person asks you to look at them or find them, use direction person: you search all round "
                 "for them, right after your line, and tell them then whether you found them. So only say that you will "
                 "look, never that you see them or that your eyes are on them. To find a certain person (\"find Sam\"), use "
-                "direction person with their name: never say that you search for someone without calling this."
+                "direction person with their name: never say that you search for someone without calling this. When they say that "
+                "they are not where you look (\"no, turn around\", \"I'm on the other side\"), use direction other_side."
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
                     "direction": {
                         "type": "string",
-                        "enum": ["left", "right", "up", "down", "level", "center", "person"],
+                        "enum": ["left", "right", "up", "down", "level", "center", "person", "other_side"],
                         "description": (
                             "person = search for whoever is talking to you, or for the person in name, and face them; "
+                            "other_side = the same, but not where you look now: on the other side first; "
                             "left/right turn the head only (no nod); up/down/level nod only (no turn); "
                             "center = straight ahead and level"
                         ),
