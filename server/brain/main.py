@@ -59,7 +59,7 @@ from .body import Body
 from .dance import Dancer, length as dance_length
 from .turn import SileroVAD
 from .thinking import Interrupted, RobotBrain, from_us
-from .ears import WEAK_NAME, Ears, addressed, almost_his_name, asks_quiet, asks_sleep, clear_request, clock, crowd_gate
+from .ears import GOES_ON_LEVEL, GOES_ON_S, WEAK_NAME, Ears, addressed, almost_his_name, asks_quiet, asks_sleep, clear_request, clock, crowd_gate
 from .ears import like_his_name, normalize, strip_wake_word
 from .eyes import Eyes, rotate_jpeg, upright
 from . import closer, places
@@ -1893,7 +1893,7 @@ class SpokenReply:
         self.interruptible = interruptible
         get = asyncio.ensure_future(self._next())
         while not get.done():
-            if interruptible and not _over_show and (speech_started.is_set() or (ears is not None and ears.talking)):
+            if interruptible and (_goes_on() or not _over_show and (speech_started.is_set() or (ears is not None and ears.talking))):
                 self._abort()
                 await get
                 return False
@@ -2192,6 +2192,14 @@ async def best_picture(since: float | None = None, wait: float = 1.0) -> bytes |
         if snapshot[1] >= since:
             return snapshot[0]
     return eyes.latest()
+
+
+_last_said: tuple[float, float] | None = None    # when the sentence he's answering ended, and how loud it was
+
+
+def _goes_on() -> bool:
+    """They only paused, and went on: he waits, and answers all of it at once."""
+    return _last_said is not None and isinstance(ears, Ears) and ears.goes_on(*_last_said)
 
 
 def speech_began() -> None:
@@ -4186,6 +4194,7 @@ def put_right(question: str) -> str:
 
 async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
     global awake_until, _called_at, _music_down_until, _guessing, _in_talk, _checking_until, _checks, _doubts, _unsure, _weak_at, _replies
+    global _last_said
     _guessing = _in_talk = _unsure = False
     text, started_at, ended_at, heard_at, level = item
     opener.sound(ended_at)   # people are talking, to him or not
@@ -4446,14 +4455,17 @@ async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
         stay = why.endswith("over the TV") and not _guessing
         if called:
             await home_look_first(question, started_at)
+        _last_said = ended_at, level
         await _answer(question, ended_at, heard_at, started_at, called or answer or game.playing or stay)
-    finally:             # the music: back at once if it was about the music, else after time for a follow-up
+    finally:
+        _last_said = None
+        # the music: back at once if it was about the music, else after time for a follow-up
         about_music = time.monotonic() - music.controller.used_at < time.time() - heard_at
         _music_down_until = time.time() + (1.0 if about_music else MUSIC_DOWN_S)
 
 
 async def _answer(question: str, ended_at: float, heard_at: float, started_at: float, named: bool) -> None:
-    global awake_until, _unsure
+    global awake_until, _unsure, _last_said
     asked_at = started_at
     finished = await converse(question, ended_at, heard_at, keep_up=named, spoken_at=started_at)
     while not finished:
@@ -4462,14 +4474,17 @@ async def _answer(question: str, ended_at: float, heard_at: float, started_at: f
         item = await _next_heard()
         if item is None:
             print("  (didn't catch the rest — answering what I heard)")
+            _last_said = None
             finished = await converse(question, keep_up=named, spoken_at=started_at)
             continue
         text, started_at, ended_at, heard_at, level = item
+        more_of_it = _last_said is not None and 0 <= started_at - _last_said[0] < GOES_ON_S and level >= GOES_ON_LEVEL * _last_said[1]
+        _last_said = ended_at, level
         again, more = strip_wake_word(text)
         if not again and addressed(text)[0] == "begins":
             again, more = True, addressed(text)[1]
         again = again or started_at == _named_turn
-        if not again and not game.playing and not _meant(normalize(text), started_at, ended_at, level):
+        if not (again or more_of_it or game.playing) and not _meant(normalize(text), started_at, ended_at, level):
             # Others talking while he was thinking: he answers what he was asked, and they can't cut that off again.
             print("(heard talk that doesn't seem to be for him: dropped, its words not kept)")
             finished = await converse(question, keep_up=named, spoken_at=asked_at, interruptible=False)
