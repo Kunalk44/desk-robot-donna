@@ -677,6 +677,13 @@
             are; only their person hears them. Deleting a person deletes their profile and memories (a guest's voice,
             and the face pictures he took, too); face photos you added stay in server/people/. Delete anything here; by voice: "forget that", "what do you know about me?"</p>
         </div>
+        <div class="card" id="onlinecard" hidden>
+          <h2 class="label"><span>Looked up online</span><span class="sonar-state" id="onlinestate">—</span></h2>
+          <p id="onlinetask" class="hint"></p>
+          <p id="onlinesay" aria-live="polite"></p>
+          <ul class="results" id="onlinelinks"></ul>
+          <p class="hint">Ask "<span data-robot-name>{name}</span>, look up …". His browser has no accounts: he can't log in, order, book or send anything.</p>
+        </div>
         <div class="card">
           <h2 class="label"><span>Focus</span><span class="sonar-state" id="focusstate">—</span></h2>
           <div class="row">
@@ -1831,13 +1838,29 @@ const FaceKit = (() => {
     }
     setTimeout(tick, server.running && liveTab() && !document.hidden ? 200 : 1500);
   }
+  let onlineSeen;   // the answer already on the page
+  function renderOnline(o) {
+    $("onlinecard").hidden = !o || !(o.on || o.last);
+    if (!o) return;
+    $("onlinestate").textContent = o.now ? (o.now.kind === "browser" ? "in his browser…" : "searching…") : o.on ? "ready" : "off";
+    const a = o.last, key = a ? a.at : 0;
+    if (key === onlineSeen) return;
+    onlineSeen = key;
+    $("onlinetask").textContent = a ? `${new Date(a.at * 1000).toLocaleString()}: ${a.task} (about $${a.usd.toFixed(2)})` : "Nothing yet.";
+    $("onlinesay").textContent = a ? a.say : "";
+    $("onlinelinks").replaceChildren(...(a ? a.links : []).filter(u => /^https?:\/\//.test(u)).map(u => {
+      const li = document.createElement("li"), l = document.createElement("a");
+      l.href = u; l.textContent = u.replace(/^https?:\/\/(www\.)?/, "").slice(0, 70); l.target = "_blank"; l.rel = "noopener noreferrer";
+      li.append(l); return li;
+    }));
+  }
   let pcSeen;   // the last computer action already shown (undefined until the first status)
   function render(s) {
     status = s;
     const pc = s.computer?.last;
     if (pc && pcSeen !== undefined && pc[1] !== pcSeen) toast(`${NAME} on your computer: ${pc[0]}`);
     pcSeen = pc ? pc[1] : null;
-    renderFocus(s.focus); renderHello(s.first_hello); renderMemory(s.memory);
+    renderFocus(s.focus); renderHello(s.first_hello); renderMemory(s.memory); renderOnline(s.online);
     const linked = !!s.robot, fresh = s.frame_age_s != null && s.frame_age_s < 3;
     $("link").textContent = linked ? "on WiFi" : "not connected"; $("link").className = "v" + (linked ? " good" : " warn");
     $("fps").textContent = fresh ? s.fps + " fps" : "no signal"; $("fps").className = "v" + (fresh ? "" : " warn");

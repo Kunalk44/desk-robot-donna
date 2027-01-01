@@ -50,7 +50,7 @@ import numpy as np
 import websockets
 
 from . import appletv, arrival, bodies, catchphrases, computer, config, days, decisions, drawing, faces, home, interrupt, mouth, music, \
-    neck, people, personality, pictionary, settings, updates, weather
+    neck, online, people, personality, pictionary, settings, updates, weather
 from . import focus as focus_mode
 from . import memory
 from . import voices, who
@@ -1290,6 +1290,22 @@ async def watch_react(event: str) -> None:
     await converse(watcher.note(event), interruptible=False)
 
 
+async def online_found(note: str) -> None:
+    """What he looked up is here (online.py): he tells you, once nobody is talking."""
+    global awake_until
+    sleeps = times_put_to_sleep
+    for _ in range(120):          # (up to a minute)
+        if not (focus_busy() or (ears is not None and ears.hearing)):
+            break
+        await asyncio.sleep(0.5)
+    if focus.active or times_put_to_sleep != sleeps:
+        return                    # not in a focus session, and not once he was sent to sleep: it waits to be asked for
+    if time.time() >= awake_until:
+        awake_until = time.time() + config.AWAKE_SECONDS
+        await wake_up()
+    await converse(note, interruptible=False)
+
+
 main_loop: asyncio.AbstractEventLoop | None = None
 ABILITIES = {
     "look": _sync(look),
@@ -1301,6 +1317,7 @@ ABILITIES = {
     "watch_for": _sync(watch_ability),
     "remember_face": _sync(remember_face_ability),
     "weather": lambda args: (weather.look_up(args), None),
+    "go_online": online.controller.ability,   # he looks things up (online.py)
     "count_days": lambda args: (days.count(args), None),
     "memory": memory.ability,   # remember / forget / what do you know about me (memory.py)
     # the computer abilities (computer.py) are plain functions: no event loop, nothing sent to the robot
@@ -2992,6 +3009,7 @@ def console_state() -> dict:
         "tuning": {k: getattr(config, k) for k in TUNABLE},
         "speech": speech_now.snapshot() if speech_now is not None else None,   # his words as he says them
         "computer": computer.controller.status(),
+        "online": online.controller.status(),
         "focus": focus.status(),
         "first_hello": first_hello.status(),
         "opener": {**opener.status(now), "camera_fps": camera_rate[0],
@@ -4021,6 +4039,7 @@ async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
         # "Rocky, sleep": goodnight line, sleepy face, and only "hey Rocky"
         # wakes him. No brain call.
         awake_until = 0.0
+        online.controller.hush()
         opener.hush(time.time(), math.inf)   # quiet until someone says his name
         print(f"{config.ROBOT_NAME} [sleepy]: {lines['sleep']}")
         if tracker is not None and tracker.enabled:
@@ -4133,7 +4152,8 @@ async def main() -> None:
         print(f"long memory ({memory.MODE}): {len(memory.store.notes)} notes, {len(memory.store.summaries)} summaries")
     brain = RobotBrain(
         ABILITIES, quick=computer.QUICK | music.QUICK | appletv.QUICK,
-        extra_tools=lambda: [weather.tool(), days.TOOL] + music.tools() + appletv.tools() + home.tools() + music.beside(computer.tools(computer.controller)) + (
+        extra_tools=lambda: [weather.tool(), days.TOOL] + music.tools() + appletv.tools() + home.tools() + online.tools() + music.beside(
+            computer.tools(computer.controller, online.available())) + (
             [focus_mode.TOOL, watch_mode.TOOL] if decisions.available() else []) + (
             [people.TOOL] if people.recognizer.enabled else []) + (   # both need the Decisions API
             [memory.TOOL] if memory.ENABLED else []),
@@ -4210,6 +4230,7 @@ async def main() -> None:
     watcher.listening = lambda: ears is not None and ears.hearing
     watcher.aim = watch_aim
     watcher.react = watch_react
+    online.controller.tell = lambda note: asyncio.run_coroutine_threadsafe(online_found(note), loop)
     perception.start()
     tracker.start()
     print("face tracking:", "on" if config.TRACKING else f"off — say \"{config.ROBOT_NAME}, track me\" or type `track on`")

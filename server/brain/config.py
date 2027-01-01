@@ -97,6 +97,20 @@ MODEL = os.environ.get("LLM_MODEL") or "anthropic/claude-haiku-5.5"
 # option; without it a question with a picture can come back empty); other providers get nothing.
 LLM_REASONING = False
 
+# Looking things up online (brain/online.py), with Anthropic's web search, and his own browser for longer tasks
+# (brain/browser.py). ONLINE=off in server/.env turns both off, ONLINE_BROWSER=off the browser. A search costs about 2
+# to 5 cents, a browser task about 10 to 50.
+ONLINE = os.environ.get("ONLINE", "on").strip().lower() not in ("off", "0", "false", "no")
+ONLINE_BROWSER = os.environ.get("ONLINE_BROWSER", "on").strip().lower() not in ("off", "0", "false", "no")
+ONLINE_BROWSER_SHOW = os.environ.get("ONLINE_BROWSER_SHOW", "off").strip().lower() in ("on", "1", "true", "yes")
+ONLINE_MODEL = os.environ.get("ONLINE_MODEL") or "claude-sonnet-5-6"
+ONLINE_PRICES = (2.0, 10.0, 2.5, 0.1)     # $ per million tokens of that model: read, written, cached, read from the cache
+ONLINE_SEARCH_S = 40.0                    # s for a search ...
+ONLINE_BROWSER_S = 300.0                  # ... and for a browser task,
+ONLINE_BROWSER_STEPS = 40                 # which also ends after this many turns of the model
+ONLINE_BROWSER_USD = 0.50                 # or once it has cost this much
+ONLINE_AN_HOUR = {"search": 30, "browser": 6}
+
 # WebSocket port the robot connects to.
 PORT = 8765
 
