@@ -59,7 +59,7 @@ from .body import Body
 from .dance import Dancer, length as dance_length
 from .turn import SileroVAD
 from .thinking import Interrupted, RobotBrain, from_us
-from .ears import Ears, addressed, almost_his_name, asks_sleep, clear_request, clock, crowd_gate, like_his_name
+from .ears import WEAK_NAME, Ears, addressed, almost_his_name, asks_sleep, clear_request, clock, crowd_gate, like_his_name
 from .ears import normalize, strip_wake_word
 from .eyes import Eyes, rotate_jpeg, upright
 from . import closer, places
@@ -3615,7 +3615,7 @@ _over_show = False           # the Apple TV is on: a show may be talking all the
 _tv_look: asyncio.Task | None = None
 # His name with no "hey" and no request is weak when it's softer than this at the robot's mic and he's asleep: on 2026-12-31 a faint
 # "I'm ... Rocky." (0.0036) at 1:15 woke him, and he answered the next remark. The softest real talk to him that evening: 0.0088.
-WEAK_NAME = 0.007
+# (WEAK_NAME in ears.py)
 _weak_at = -1e9              # when he was last called that weakly: then only a clear request counts as the question
 SHOW_FLOOR = 0.4             # over a show, the request after "hey Rocky" is at least this loud, as a share of the call
 
@@ -3821,6 +3821,9 @@ async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
             and isinstance(ears, Ears) and ears.talk(started_at)[0] <= CALL_S and not await look_at_tv(0.5)):
         woke, question = True, ""
         print("  (written down as something else, but it sounds like \"hey Rocky\")")
+    if woke and started_at >= awake_until and started_at != _named_turn and isinstance(ears, Ears) and ears.name_in_doubt(started_at):
+        woke = False
+        print(f"  (his name, but faint ({level:.4f}), and not there on a second look: not waking)")
     # (over a show, how loud it has to be is up to _meant_over_show)
     if _dropped_as_faraway(item, woke or _over_show
                            or (started_at < awake_until and _NAMED.fullmatch(normalize(text)) is not None)):
