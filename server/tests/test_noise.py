@@ -351,6 +351,16 @@ class StayingUpTests(Conversation):
                 self.hear(text, level)
                 self.assertEqual(main.awake_until > 0, wakes, (text, level, show))
 
+    def test_a_faint_name_not_found_again_does_not_wake_him(self):
+        for doubt, awake_until, wakes in ((True, 0.0, False), (False, 0.0, True), (True, time.time() + 60, True)):
+            self.model.reset_mock()
+            fake = mock.Mock(spec=Ears, source="robot", hearing=False, transcribing=False)
+            fake.name_in_doubt.return_value, fake.background.return_value, fake.talk.return_value = doubt, 0.003, (1.0, 0.9)
+            with mock.patch.multiple(main, ears=fake, awake_until=awake_until, _called_at=0.0, _weak_at=-1e9,
+                                     look_at_tv=mock.AsyncMock(return_value=False)):
+                self.hear("Rocky, what's nine times nine?", 0.004)
+                self.assertEqual(self.asked(), ["what's nine times nine?"] if wakes else [], (doubt, awake_until))
+
     def test_after_a_faint_name_only_a_request_counts(self):
         for call, level, said, answers in (("Rocky.", 0.0036, "It's late.", False), ("Rocky.", 0.0036, "What time is it?", True),
                                            ("Rocky.", 0.0036, "Turn off the lights.", True), ("Rocky.", 0.0036, "गाना बजाओ", True),

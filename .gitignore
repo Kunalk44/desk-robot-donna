@@ -21,6 +21,8 @@ server/places.local.json*
 server/settings.json
 # Where the Govee lights last were on the home WiFi (brain/lan_lights.py)
 server/lights.local.json*
+# What the air conditioners were last sent (brain/devices.py)
+server/climate.local.json*
 # Perception models: downloaded on first run (brain/perception.py), pinned and checksummed
 server/models/*.task
 server/models/rfdetr_*.onnx
