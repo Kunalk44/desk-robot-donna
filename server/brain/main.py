@@ -1575,7 +1575,10 @@ async def send_face_pack() -> None:
 def wants_camera(question: str) -> bool:
     """Does the question sound like it's about what Rocky can see? (config.CAMERA_WORDS, as whole words)"""
     q = " " + normalize(question) + " "
-    return any(f" {w} " in q for w in config.CAMERA_WORDS)
+    words = config.CAMERA_WORDS
+    if online.looks_online(question):      # "look at three air purifiers under $200": the rest of it may still be about seeing
+        words = [w for w in words if w not in ("look at", "take a look", "have a look")]
+    return any(f" {w} " in q for w in words)
 
 
 # ── Speaking ─────────────────────────────────────────────────────────────────
@@ -3034,7 +3037,7 @@ async def converse(question: str, ended_at: float | None = None, heard_at: float
     memory.context.speaker = asked_by       # whose memories he may use in this reply
     memory.context.in_view = [n for n in people.recognizer.here() if not people.recognizer.hides(n)]
     notes = " ".join(n for n in (faces_note, voice_note, personality.language_note(question), notes,
-                                  devices.unclear(question)) if n)
+                                  devices.unclear(question), online.hint(question) if not camera_wanted else "") if n)
     if notes:
         print("  " + notes)
     if hello and _hello_off:
