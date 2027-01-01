@@ -29,7 +29,7 @@ from difflib import SequenceMatcher
 
 import numpy as np
 
-from . import config, phrases
+from . import commands, config, phrases
 from .turn import VAD_CHUNK, SileroVAD, SmartTurn
 
 SAMPLE_RATE = 16_000
@@ -41,6 +41,12 @@ NAME_WINDOW_S = 2.5      # each look hears this much
 NAME_EVERY_S = 0.6       # a look this often...
 NAME_BUSY = 0.25         # ...or less often, so looks never take more than this share of the time
 WEAK_NAME = 0.007        # softer than this, his name alone isn't enough to wake him (real calls were 0.012 and up)
+QUIET_NAME = 0.006       # ... and in a quiet room (the false wakes were 0.005 and softer, a real call once 0.0064)
+GOES_ON_S = 2.5          # what begins this long after a turn is more of it (a pause, and the time it took to write the turn down)
+GOES_ON_LEVEL = 0.6      # ... if it's this much of its level, or louder
+NAME_HOLD_S = 0.75      # after his name and nothing else, this much quiet before the turn ends (at the next check: 0.8 s)
+NAME_ALONE_S = 1.2      # ... if no more was said than this
+COMMAND_S = 5.0         # a longer turn than this isn't one of his everyday requests (commands.py)
 BUMP = 2.0               # a sound this many times louder than the room stands out (Segmenter.missed)
 NAME_AFTER_S = 1.5       # only in a turn already this long: a shorter one ends by itself and is heard whole
 CALL_MAX_S = 2.5         # a pause this early in a turn: "hey Rocky", and then the question? See Ears._called_already
@@ -160,6 +166,7 @@ class Segmenter:
         self.newest: deque[np.ndarray] = deque(maxlen=int(NAME_WINDOW_S / CHUNK_SECONDS))   # the last seconds of sound
         self.ran_on = False      # the last turn was cut at its limit, not ended: this one is more of the same
         self.background = 0.0    # how loud the room already was when this turn began
+        self.only_name: Callable[[np.ndarray], bool] | None = None    # is that just his name? (Ears sets it)
         self.gate = 0.0          # in a turn cut out by named(): quieter than this is the TV or music, not them
         self._limit = self.max_chunks
         self.current: list[np.ndarray] = []
@@ -340,10 +347,19 @@ class Segmenter:
             if self.judge is None:
                 return self._finish(f"{pause:.1f}s pause")
             p = self.judge.complete_probability(np.concatenate(self.current))
-            if p > config.TURN_THRESHOLD:
+            if p > config.TURN_THRESHOLD and self._just_called(pause):
+                print("  (turn: his name and nothing else yet — still listening)")
+            elif p > config.TURN_THRESHOLD:
                 return self._finish(f"sounds finished, p={p:.2f} after {pause:.1f}s pause, {self.judge.last_ms:.0f} ms")
-            print(f"  (turn: not finished, p={p:.2f} after {pause:.1f}s pause — still listening)")
+            else:
+                print(f"  (turn: not finished, p={p:.2f} after {pause:.1f}s pause — still listening)")
         return None
+
+    def _just_called(self, pause: float) -> bool:
+        """"Rocky." and a breath, before the request: 0.2 s of quiet sounds finished, and cut the two apart."""
+        if pause >= NAME_HOLD_S or self.only_name is None or self.gate or len(self.levels) * CHUNK_SECONDS > NAME_ALONE_S:
+            return False
+        return self.only_name(np.concatenate(self.current))
 
     def _note(self, level: float, prob: float, taken: bool) -> None:
         """Between turns: a sound clearly louder than the room, as long as a call, that didn't count as speech."""
@@ -488,6 +504,36 @@ class Transcriber:
         prompt = self._glance_prompt[hint]
         out = self.model.model.generate(encoded, [prompt], beam_size=1, max_length=len(prompt) + 24)
         return self.model.hf_tokenizer.decode(out[0].sequences_ids[0]).strip()
+
+    def command(self, audio: np.ndarray, written: str) -> tuple[str, float] | None:
+        """One of his everyday requests (commands.py), when that's what the sound is most like. written: what transcribe()
+        made of it, without his name."""
+        from faster_whisper.audio import pad_or_trim
+        tokens = self.model.hf_tokenizer
+        want = int(len(audio) / SAMPLE_RATE * 100) + 100
+        want = 3000 if self._glance_whole else want - want % 2
+        encoded = self.model.encode(pad_or_trim(self.model.feature_extractor(audio), want))
+        special = lambda *names: [tokens.token_to_id(n) for n in names]
+        prompt = (special("<|startofprev|>") + self._ids(config.STT_PROMPT) + special("<|startoftranscript|>")
+                  + (special("<|en|>", "<|transcribe|>") if self.multilingual else []))
+
+        def fits(sentence: str) -> float:
+            ids = self._ids(f"{config.ROBOT_NAME}, {sentence.rstrip('.,!? ')}.")
+            return float(np.log(np.maximum(self.model.model.align(encoded, prompt, [ids], want // 2)[0].text_token_probs, 1e-12)).sum())
+
+        # (confused, the model says the same thing again and again: once is enough to compare with)
+        return commands.match(fits, re.split(r"(?<=[.?!])\s", written)[0])
+
+    def _ids(self, text: str) -> list[int]:
+        """Tokens, word by word: this model's tokenizer file lacks one rule, and cuts "turn" and "to" in two."""
+        tokens, ids = self.model.hf_tokenizer, []
+        for word in text.split():
+            bare = re.match(r"\w*", word)[0]
+            whole = tokens.token_to_id("\u0120" + bare) if bare else None
+            rest = word if whole is None else word[len(bare):]
+            ids += [whole] if whole is not None else []
+            ids += tokens.encode((" " if whole is None else "") + rest, add_special_tokens=False).ids if rest else []
+        return ids
 
     def detect(self, audio: np.ndarray) -> tuple[str, bool]:
         """English, or Hindi / Punjabi ("hi")? And whether that's clear. Judged on what comes after the first second, because an English "hey
@@ -703,6 +749,9 @@ def _save_wav(audio: np.ndarray, path: str) -> None:
         pass
 
 
+_HIS_NAME_FIRST = re.compile(rf"\W*{config.ROBOT_NAME}\b(?:'s\b)?\W*", re.IGNORECASE)
+
+
 class Ears:
     """Owns the microphone stream and a worker thread. Calls
     on_utterance(text, started_at, ended_at, level) from the worker thread for
@@ -712,6 +761,8 @@ class Ears:
     CANCEL_MIN_SPEECH and is at least as loud as floor() says."""
 
     source = "mac"                  # whose audio is live
+    on_clip: Callable[[np.ndarray, dict], None] | None = None   # gets the sound of each turn and its words: see _hear
+    _last_turn = (0.0, 0.0)         # when it began, and how loud it was
     _faint: float | None = None     # the last turn (started_at) whose name is in doubt: see name_in_doubt
 
     def __init__(
@@ -755,6 +806,7 @@ class Ears:
         self._error_at = 0.0            # when one was last logged
         self._highpass = HighPass()
         self._segmenter = Segmenter(SileroVAD(), SmartTurn(), on_speech_start, floor=floor)
+        self._segmenter.only_name = self._only_name
         self.transcriber = Transcriber()
         self.set_source(self.source)
 
@@ -928,6 +980,13 @@ class Ears:
         """Seconds of speech in the turn that began at `started_at`, and its highest speech score."""
         return next((t[1:] for t in reversed(self._talk) if t[0] == started_at), (0.0, 0.0))
 
+    def goes_on(self, ended_at: float, level: float) -> bool:
+        """Whether whoever stopped talking at `ended_at`, `level` loud, went on right after: a pause inside a sentence can
+        sound finished. Someone clearly softer (a TV) isn't them."""
+        seg = self._segmenter
+        last = (seg.started_at, loudness(seg.levels)) if seg.talking else self._last_turn
+        return 0 <= last[0] - ended_at < GOES_ON_S and last[1] >= GOES_ON_LEVEL * level
+
     def name_in_doubt(self, started_at: float) -> bool:
         """In the turn that began at `started_at` his name was faint, and a second look didn't find it."""
         return started_at == self._faint
@@ -936,10 +995,17 @@ class Ears:
         """His name in a faint sound may be the speech model's own hint coming back ("Rocky, Sam." out of noise, or a TV next
         door): look again without the hint. Not for louder calls: that look misses half of the short ones."""
         seg = self._segmenter
-        if self.source != "robot" or seg.level >= WEAK_NAME or seg.started_at == self._named_in:
+        if self.source != "robot" or seg.started_at == self._named_in:
             return
-        if not (strip_wake_word(text)[0] or addressed(text)[0] or almost_his_name(text)):
+        if seg.level >= (QUIET_NAME if seg.background < seg.level / 4 else WEAK_NAME):
             return
+        called, rest = strip_wake_word(text)
+        if not called:
+            called, rest = addressed(text)
+        if not (called or almost_his_name(text)):
+            return
+        if called and len(rest.split()) >= 3 and clear_request(rest):
+            return      # (the hint holds no request: this was said)
         try:
             plain = self.transcriber.glance(sound[:int(6 * SAMPLE_RATE)], hint=False)
         except Exception as e:      # (then it counts as his name)
@@ -947,6 +1013,33 @@ class Ears:
             return
         if not (his_name_in(plain) or almost_his_name(plain)):
             self._faint = seg.started_at
+
+    def _command(self, sound: np.ndarray, text: str) -> str | None:
+        """An everyday request that was written down wrong: only after his name, and only a short sentence."""
+        if not commands.ENABLED:
+            return None
+        called, rest = strip_wake_word(text)
+        if not called:
+            called, rest = (m := _HIS_NAME_FIRST.match(text)) is not None, text[m.end():] if m else ""
+        if not called or not rest or self.source != "robot" or self.transcriber.language != "en" or len(sound) > COMMAND_S * SAMPLE_RATE:
+            return None
+        t0 = time.time()
+        try:
+            got = self.transcriber.command(sound, rest)
+        except Exception as e:      # (then it's what was written)
+            print(f"(comparing with his everyday requests failed: {e})")
+            return None
+        if (took := time.time() - t0) > 1:
+            print(f"  (comparing with his everyday requests took {took:.1f}s)")
+        return f"{config.ROBOT_NAME}, {got[0]}." if got else None
+
+    def _only_name(self, sound: np.ndarray) -> bool:
+        try:
+            text = self.transcriber.glance(sound * min(0.9 / max(float(np.abs(sound).max()), 1e-4), 20.0))
+        except Exception as e:
+            print(f"(looking for his name at a pause failed: {e})")
+            return False
+        return called_by_name(text) and set(normalize(text).split()) <= {"hey", "hi", config.ROBOT_NAME.lower()}
 
     def _listen_for_name(self) -> None:
         """A TV or music with singing is speech that doesn't stop, so "hey Rocky" said over it sat inside a "turn"
@@ -1044,10 +1137,12 @@ class Ears:
             self._listen_for_name()
             return
         self._rooms.append((segmenter.started_at, segmenter.background))
+        self._last_turn = (segmenter.started_at, segmenter.level)
         self._talk.append((segmenter.started_at, len(segmenter.levels) * CHUNK_SECONDS, segmenter.score))
         if self.on_turn_end is not None:
             self.on_turn_end()
         # Bring quiet speech up to a healthy level for the model.
+        sound = utterance
         peak = float(np.abs(utterance).max())
         if peak > 0.001:
             utterance = utterance * min(0.9 / peak, 20.0)
@@ -1063,9 +1158,19 @@ class Ears:
         print(f"  (turn: {segmenter.last_decision}; transcribed{heard_in} in {time.time() - t0:.2f}s; "
               f"level {segmenter.level:.4f})")
         self._check_faint(text, utterance)
+        written, how = text, ""
         if (said := phrases.fix(text)) != text:
             print(f"  (written down as \"{text}\": that's \"{said}\")")
-            text = said
+            text, how = said, "phrases"
+        if command := self._command(utterance, text):
+            print(f"  (written down as \"{text}\": most like \"{command}\")")
+            text, how = command, "commands"
+        if self.on_clip is not None and text:
+            try:    # (only to be put aside there: this thread is the one that listens)
+                self.on_clip(sound, {"started_at": segmenter.started_at, "ended_at": segmenter.ended_at, "source": self.source,
+                                     "level": segmenter.level, "score": segmenter.score, "written": written, "text": text, "how": how})
+            except Exception as e:
+                print(f"(putting that sound aside failed: {e})")
         if strip_wake_word(text)[0]:
             segmenter.newest.clear()     # heard already: not again by _listen_for_name
         if text:
