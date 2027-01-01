@@ -52,7 +52,7 @@ import websockets
 from . import appletv, arrival, bodies, catchphrases, computer, config, days, decisions, drawing, faces, home, interrupt, mouth, music, \
     neck, people, personality, pictionary, settings, updates, weather
 from . import focus as focus_mode
-from . import knowing, memory, study
+from . import clips, knowing, memory, study
 from . import voices, who
 from . import watch as watch_mode
 from .body import Body
@@ -2875,6 +2875,8 @@ async def converse(question: str, ended_at: float | None = None, heard_at: float
             opener.talked(time.time(), asked_by or (near[0] if len(near) == 1 else ""))
         memory.notebook.heard(asked_by, question, reply.text)   # in RAM until the conversation is summarized
         study.day.turn(asked_by, question, reply.text)          # counts; words only if it went wrong (study.py)
+        # its sound, to learn from: only said to him, by someone he's sure of who lives here (clips.py)
+        clips.store.keep(spoken_at, asked_by, knowing.ability.lives_here(asked_by), question)
         if asked_by and memory.ENABLED:
             memory.store.talked(asked_by)                        # their profile: when he last talked with them
         if config.DEBUG_TTS_CHECK and reply.pcm:
@@ -3012,6 +3014,7 @@ def console_state() -> dict:
         "who": who.asker.status(),
         "memory": memory.store.status(),
         "study": study.study.status(),
+        "clips": clips.store.status(),
         "robot_mic_ago": round(time.time() - robot_mic_at, 1) if robot_mic_at else None,
     }
 
@@ -3237,6 +3240,14 @@ async def _console_command(action: str, payload: dict) -> dict:
             return {"deleted": delete_person(str(payload["person"]))}
         if not memory.store.delete(str(payload.get("delete") or "")):
             raise ValueError("no such memory (deleted already?)")
+    elif action == "clips":
+        # the dashboard's "Sound clips" card: {"delete": "all"} or {"delete": "<name>"}
+        what = str(payload.get("delete") or "")
+        if not what:
+            raise ValueError("delete must be all or a name")
+        gone = await asyncio.get_running_loop().run_in_executor(None, clips.store.delete, None if what == "all" else what)
+        print(f"(clips: deleted {gone})")
+        return {"deleted": gone}
     elif action == "study":
         # the dashboard's "What he learned" list: {"delete": "<id>"} deletes one lesson or misheard-words pair
         if not study.study.delete(str(payload.get("delete") or "")):
@@ -3299,6 +3310,8 @@ async def start_listening() -> None:
             ),
         )
         mic = await loop.run_in_executor(None, ears.start)
+        if clips.ENABLED and hasattr(ears, "on_clip"):     # (the hook in ears.py: each turn's sound, as the mic gave it)
+            ears.on_clip = clips.store.heard
     except Exception as e:
         ears = None
         print(f"(could not start listening: {e})")

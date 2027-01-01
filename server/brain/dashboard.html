@@ -667,6 +667,15 @@
           </div>
           <p class="hint" id="hellonote"></p>
         </div>
+        <div class="card" id="clipscard" hidden>
+          <h2 class="label"><span>Sound clips to learn from</span><span class="sonar-state" id="clipsstate">—</span></h2>
+          <ul class="results" id="clipslist" aria-live="polite"></ul>
+          <div class="row"><button type="button" id="clipsall">Delete all clips</button></div>
+          <p class="hint">Short recordings of the people who live here talking to him, kept only on this computer to
+            train his hearing on your voices. Only sentences said to him that he answered, and only when he was sure who
+            spoke. Never guests, never the TV, never health, money or codes. The oldest are deleted by themselves.
+            CLIPS=off in server/.env keeps none.</p>
+        </div>
         <div class="card" id="studycard" hidden>
           <h2 class="label"><span>What he learned</span><span class="sonar-state" id="studystate">—</span></h2>
           <ul class="results" id="studyreports" aria-live="polite"></ul>
@@ -1756,6 +1765,28 @@ const FaceKit = (() => {
     if (!items.length) { const li = document.createElement("li"); li.textContent = "Nothing remembered yet."; ul.append(li); }
   }
 
+  // ── sound clips ────────────────────────────────────────────────────────
+  let clipsShown = "";
+  $("clipsall").onclick = () => { if (confirm("Delete every sound clip Rocky has kept?")) act("clips", { delete: "all" }, "Deleted all clips"); };
+  function renderClips(c) {
+    $("clipscard").hidden = !c || !c.on;
+    if (!c || !c.on) return;
+    const names = Object.keys(c.people || {}).sort();
+    $("clipsstate").textContent = c.mb + " of " + c.max_mb + " MB, kept " + c.keep_days + " days";
+    const key = names.map(n => n + c.people[n].clips + "." + c.people[n].corrected).join();
+    if (key === clipsShown) return;
+    clipsShown = key;
+    const ul = $("clipslist");
+    ul.replaceChildren(...names.map(n => {
+      const p = c.people[n], li = document.createElement("li"), span = document.createElement("span"), b = document.createElement("button");
+      span.textContent = n + ": " + p.clips + " clips, " + Math.round(p.seconds / 6) / 10 + " minutes, " + p.corrected + " with corrected words";
+      b.type = "button"; b.textContent = "Delete";
+      b.onclick = () => { if (confirm("Delete all of " + n + "'s sound clips?")) act("clips", { delete: n }, "Deleted " + n + "'s clips"); };
+      li.append(span, " ", b); return li;
+    }));
+    if (!names.length) { const li = document.createElement("li"); li.textContent = "No clips kept yet."; ul.append(li); }
+  }
+
   // ── nightly study ──────────────────────────────────────────────────────
   let studyShown = "";
   function renderStudy(st) {
@@ -1874,7 +1905,7 @@ const FaceKit = (() => {
     const pc = s.computer?.last;
     if (pc && pcSeen !== undefined && pc[1] !== pcSeen) toast(`${NAME} on your computer: ${pc[0]}`);
     pcSeen = pc ? pc[1] : null;
-    renderFocus(s.focus); renderHello(s.first_hello); renderMemory(s.memory); renderStudy(s.study);
+    renderFocus(s.focus); renderHello(s.first_hello); renderMemory(s.memory); renderStudy(s.study); renderClips(s.clips);
     const linked = !!s.robot, fresh = s.frame_age_s != null && s.frame_age_s < 3;
     $("link").textContent = linked ? "on WiFi" : "not connected"; $("link").className = "v" + (linked ? " good" : " warn");
     $("fps").textContent = fresh ? s.fps + " fps" : "no signal"; $("fps").className = "v" + (fresh ? "" : " warn");
