@@ -149,77 +149,6 @@ class Sim:
         return [s for s in self.sent if s[1] == "pan"]
 
 
-class QuestionToComeTests(unittest.TestCase):
-    """2027-01-01: "Rocky, how's the weather outside?" in one breath. A short pause ended the sentence after his name, his
-    head began to turn, and his motors drowned out the rest: for him too, so listening() didn't say so."""
-
-    def ask(self, sim, says=(), called=True):
-        """says: when someone speaks (from, to), after his name. He can't hear it while a motor runs. Gives who he found,
-        when his head was sent somewhere, and how much of what they said he could hear."""
-        sim.run(1)
-        began, heard, step = sim.now, [], sim.step
-        hums = lambda: any(sim.now - m.moved_at < 0.1 for m in sim.real.values())
-        speaks = lambda: any(began + a <= sim.now < began + b for a, b in says)
-
-        def watched(dt=0.01):
-            step(dt)
-            if speaks():
-                heard.append(not hums())
-        sim.step = watched
-        sim.finder.listening = lambda: speaks() and not hums()
-        if called:
-            sim.finder.awaits(True)
-        found = asyncio.run(sim.finder._go())
-        return found, [t - began for t, _, _ in sim.sent], sum(heard) / max(1, len(heard))
-
-    def room(self):
-        sim = Sim([Person("Alex", 80)])
-        sim.finder.places["Alex"] = (-60, 15, sim.now - 60)
-        return sim
-
-    def test_a_question_that_has_begun_is_heard_to_its_end(self):
-        says = [(0.0, 1.5), (2.0, 3.0)]                  # (with a breath in it)
-        found, moves, heard = self.ask(self.room(), says)
-        self.assertEqual((found, heard), ("Alex", 1.0))
-        self.assertGreater(moves[0], 3.0)
-        self.assertLess(self.ask(self.room(), says, called=False)[2], 0.9)     # (how it was)
-
-    def test_no_question_yet_he_turns_at_once(self):
-        sim = self.room()
-        found, moves, _ = self.ask(sim)
-        self.assertEqual(found, "Alex")
-        self.assertLess(moves[0], 0.2)
-        self.assertTrue(sim.finder.quiet())              # facing them, he makes no small moves for a little while
-        self.assertFalse(sim.finder.waiting)
-        sim.run(4)
-        self.assertFalse(sim.finder.quiet())
-
-    def test_the_question_ends_the_wait(self):
-        sim = self.room()
-        sleep, began = sim.finder.sleep, sim.now + 1
-
-        async def heard_at_half(seconds):
-            await sleep(seconds)
-            if sim.now > began + 0.5 and sim.finder.waiting:
-                sim.finder.awaits(False)
-        sim.finder.sleep = heard_at_half
-        found, moves, _ = self.ask(sim, [(0, 5)])
-        self.assertEqual(found, "Alex")
-        self.assertLess(moves[0], 0.7)
-
-    def test_a_tv_that_talks_on_does_not_keep_him(self):
-        found, moves, _ = self.ask(self.room(), [(0, 99)])
-        self.assertEqual(found, "Alex")
-        self.assertLess(moves[0], 9)
-
-    def test_something_else_has_the_head(self):
-        sim = self.room()
-        sim.finder.awaits(True)
-        self.assertTrue(sim.finder.quiet())
-        sim.finder.stop()
-        self.assertFalse(sim.finder.quiet() or sim.finder.waiting)
-
-
 class FindTests(unittest.TestCase):
     def test_no_second_look_round_right_after_one_in_vain(self):
         sim = Sim()
@@ -1643,19 +1572,6 @@ class SpokenToTests(unittest.TestCase):
         self.tracker.attending = True
         asyncio.run(main.look({"direction": "left", "see": False}))
         self.assertFalse(self.tracker.attending)
-
-    def test_only_his_name_means_a_question_is_coming(self):
-        order = []
-        with mock.patch.object(main, "_expect_question", lambda: order.append("ears")), \
-                mock.patch.object(self.finder, "spoken_to", lambda called: order.append("head")):
-            self.hear("Hey Rocky.")
-            self.assertTrue(self.finder.waiting and self.finder.quiet())
-            self.assertEqual(order, ["ears", "head"])
-            self.hear("How are you?")
-            self.assertFalse(self.finder.waiting or self.finder.quiet())
-            self.hear("Hey Rocky, how are you?")
-            self.assertFalse(self.finder.waiting or self.finder.quiet())
-            self.assertEqual(order, ["ears", "head", "head", "head"])
 
     def test_the_log_says_when_his_head_turned(self):
         head, pan = main.HeadLog(), self.tracker.motion["pan"]

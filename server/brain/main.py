@@ -3733,8 +3733,6 @@ async def _next_heard() -> tuple[str, float, float, float, float] | None:
 def look_for_talker(called: bool, question: str = "") -> bool:
     """Someone is talking to him: turn to them (finder.py), unless they're asking about what he sees now, or he was
     told where to look. True if his head is on its way, or on someone already."""
-    if finder is not None:
-        finder.awaits(called and not question)
     if finder is None or not config.FACE_TALKER or head_held or (question and wants_camera(question)):
         return False
     if finder.facing():
@@ -3990,8 +3988,6 @@ async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
     if woke:
         # Heard his name: eyes open, head back to eye level. Not when he was told where to look (head_held) or is
         # watching something: "hey Rocky, tell me when this pot boils" mustn't lift his eyes off the pot.
-        if not question:
-            _expect_question()           # (before his head moves: the question may be right behind his name)
         await wake_up()
         await send_to_robot({"type": "emotion", "name": "surprised"})
         if not look_for_talker(True, question) and (tracker is None or not tracker.tracking) and not head_held \
@@ -4004,6 +4000,7 @@ async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
     if woke and not question:
         # Just "hey Rocky" — wait for the actual question. Without a word: he can't hear while he talks, so a spoken
         # "Question?" here swallowed the start of yours. His wide-open eyes and raised head say he's listening.
+        _expect_question()
         print(f"({config.ROBOT_NAME} is listening for your question)")
         return
     if (searching or (_stopped_him_at and started_at < _stopped_him_at + 3)) and _JUST_STOP.fullmatch(normalize(question)):
@@ -4102,6 +4099,7 @@ async def main() -> None:
     body = Body(send_to_robot, tracker)
     tracker.needed = lambda: watcher.active
     tracker.free = lambda: robot_socket is not None and not finder.active    # (he follows them while he talks, too)
+    tracker.quiet = lambda: ears is not None and ears.hearing                 # (the servos hum)
     tracker.bodies = bodies.bodies.people
     finder = Finder(tracker, send_to_robot)
     finder.memory = Places(places.FILE)
@@ -4111,7 +4109,6 @@ async def main() -> None:
     finder.knows = lambda: people.recognizer.ready and bool(people.recognizer.gallery.names)
     finder.hot = lambda: camera_pace.hot
     finder.listening = lambda: ears is not None and ears.hearing
-    tracker.quiet = finder.quiet     # (the servos hum)
     finder.started = lambda: send_camera_rate(only_if_changed=True)
     dancer = Dancer(send_to_robot, tracker)
     dancer.ready = lambda: not thinking and not speaking_now()
@@ -4125,7 +4122,7 @@ async def main() -> None:
                         if current_emotion == "sleepy" else "dancing" if dancer.dancing else "watching something"
                         if watcher.active else "the head is switched off" if head_off() else "")
     body.hot = lambda: camera_pace.hot
-    body.listening = finder.quiet
+    body.listening = lambda: ears is not None and ears.hearing
     eyes.has_annotator = True
     perception = Perception(eyes, lambda name: asyncio.run_coroutine_threadsafe(gesture_seen(name), loop))
     perception.awake = lambda: time.time() < awake_until

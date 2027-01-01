@@ -22,11 +22,6 @@ Asked to find someone ("find Sam"), he looks for that one person: only their rec
 place gets its moment and is passed over (`unsure` remembers there was one), and if they aren't found he goes back to
 where he was.
 
-If his name was all they said ("Rocky."), the question often follows at once, and his motors right at the microphone are
-louder than their voice: while they turn he can't even tell that someone is speaking. So he doesn't begin to turn while he
-hears them, nor right after, and once he's done looking he makes no small moves for HOLD_S (awaits()). The ears only hand over
-his name alone after a second of quiet (ears.py), so there's no wait for that here.
-
 It's kept short, since the camera's full rate heats him: FIND_MAX_S at most, not again for FIND_AGAIN_S unless he hears
 his name, and when he's hot only the place he last saw someone. If the camera shows that the head didn't turn when told
 to (tracker.stuck_until), he waits a moment and tries that turn once more, and stops if it fails again.
@@ -50,10 +45,6 @@ from .tracker import Face, Tracker, View, say
 FIRST_PICTURE_S = 3.0     # the camera is off while he sleeps: this long for its first picture
 NEXT_PICTURE_S = 4.5      # (a picture that doesn't change after a turn is given up on after 4 s: tracker.LAG_MAX_S)
 LISTEN_S = 4.0            # looking for them, he waits this long in all for people to finish what they're saying
-HOLD_S = 2.5              # called by his name alone: no small moves for this long once he's done looking
-HEARD_S = 1.0             # ... and no turn until this long after they spoke: it takes a moment to write down what they said
-HOLD_MAX_S = 8.0          # ... but he waits no longer than this (a TV talks on and on)
-WAITING_S = 30.0          # the longest a look round after his name alone can take
 NAME_S = 1.2              # a face in view gets this long to be recognized ...
 SURE_S = 0.3              # ... or this long if the voice has said who's talking (one picture can be wrong)
 BLINK_S = 1.5             # a face that was there a moment ago gets this long to be found again
@@ -90,8 +81,6 @@ class Finder:
         self.neck_failed = False             # the last look round ended because his head didn't turn
         self.listening: Callable[[], bool] = lambda: False      # someone's speaking (main.py)
         self._waited = 0.0
-        self._waiting_until = 0.0            # they said his name and nothing else: the question is still to come
-        self._hush_until = 0.0               # no small moves until then
         self._asked = False                  # they asked him to look for them: everywhere, even when he's hot
         self._near = False                   # they got away just now: only look nearby
         self._for: str | None = None         # the one person he was asked to find
@@ -118,19 +107,6 @@ class Finder:
     @property
     def active(self) -> bool:
         return self._task is not None and not self._task.done()
-
-    def awaits(self, question: bool) -> None:
-        """They said his name and nothing else, so the question is still to come (or here it is: False)."""
-        self._waiting_until = self.clock() + WAITING_S if question else 0.0
-        self._hush_until = self.clock() + HOLD_S if question else 0.0
-
-    @property
-    def waiting(self) -> bool:
-        return self.clock() < self._waiting_until
-
-    def quiet(self) -> bool:
-        """No small moves now: someone is speaking, or about to."""
-        return self.listening() or self.clock() < self._hush_until
 
     def spoken_to(self, called: bool) -> None:
         """Someone said something to him. called: with his name in it."""
@@ -167,7 +143,7 @@ class Finder:
         t, now = self.tracker, self.clock()
         if self.active or not t.attending or t.enabled or t.last_spot is None or not self.allowed() or self.hot() \
                 or now < t.stuck_until or now - self._lost_at < LOST_AGAIN_S \
-                or now - self.failed_at < config.FIND_AGAIN_S or self.quiet():
+                or now - self.failed_at < config.FIND_AGAIN_S:
             return
         self._lost_at = now
         self._asked, self._waited, self._near = False, 0.0, True
@@ -206,7 +182,6 @@ class Finder:
 
     def stop(self) -> None:
         """Something else has the head now (a look, a dance, sleep): stop looking round, and stop staying on anyone."""
-        self.awaits(False)
         if self._task is not None and not self._task.done():
             self._task.cancel()
         self._task = None
@@ -226,9 +201,6 @@ class Finder:
         finally:
             self._asked, self._near, self._for, self._other = False, False, None, False
             self.ended_at = self.clock()
-            if self.waiting:
-                self._waiting_until = 0.0
-                self._hush_until = self.clock() + self._arrival() + HOLD_S
 
     def _who(self) -> str | None:
         """Whom he's looking for, if he knows."""
@@ -266,7 +238,7 @@ class Finder:
                     if self._avoid is not None or not (t.view.faces and began - t.view.at < 1.0):   # no one in view (or no picture yet, just
                         here = (t.motion["pan"].head, config.FIND_TILT)      # woken): start turning straight away
                         goal = first or here
-                        began += await (self._hear_them_out() if self.waiting else self._let_them_finish())
+                        began += await self._let_them_finish()
                         moved = await self._turn(*self._aimed(*goal))
                     if first is not None and t.last_spot is not None and began - t.last_spot[2] < AGAIN_S:
                         self._empty_looks = AGAIN_LOOKS
@@ -361,21 +333,6 @@ class Finder:
             waited += 0.1
             await self.sleep(0.1)
         return waited
-
-    def _arrival(self) -> float:
-        now = self.clock()
-        return max(m.arrival_in(now) for m in self.tracker.motion.values())
-
-    async def _hear_them_out(self) -> float:
-        """Something followed his name already: no turn until they've said it. How long that took."""
-        began = until = self.clock()
-        if self.listening():
-            until += HEARD_S
-        while self.waiting and self.clock() < min(until, began + HOLD_MAX_S):
-            if self.listening():
-                until = max(until, self.clock() + HEARD_S)
-            await self.sleep(0.05)
-        return self.clock() - began
 
     async def _examine(self, wait: float) -> Face | None:
         """Who's in this direction? The person to stay on, or None."""
