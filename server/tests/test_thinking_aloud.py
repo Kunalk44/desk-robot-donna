@@ -112,6 +112,22 @@ class LongAnswerTests(unittest.TestCase):
             list(b.reply("yes"))
             self.assertNotIn("[pass]", str(self.asked[0]["messages"]))
 
+    def test_corrected_he_says_one_sentence_and_asks_nothing(self):
+        for text in ("Rocky, that's not Ann.", "No, that's not me.", "That's wrong.", "I'm not Leo.", "That's not Ann, that's Nora.",
+                     "No, not Ann.", "Rocky, go ahead."):
+            self.assertTrue(thinking.little_to_say(text, "[happy] Hello Ann! Good day, question?"), text)
+        for text in ("That's not working, can you try again?", "It's not cold in here", "Not Ann, call Leo", "That's not what I asked, play jazz",
+                     "I'm not sure what to cook", "What's wrong with it?", "Go ahead and play some jazz", "It's not on", "No"):
+            self.assertFalse(thinking.little_to_say(text), text)
+        self.assertFalse(thinking.little_to_say("Yes, go ahead.", "[happy] I tell you a story, question?"))
+        with mock.patch("builtins.print"):
+            for words, said in ((["[sad] ", "Oh. ", "Sorry, not Ann. ", "Who is this, friend?"], ["Oh.", "Sorry, not Ann."]),
+                                (["[sad] Sorry! ", "My eyes bad. ", "I learn. ", "Who, question?"], ["Sorry!", "My eyes bad."]),
+                                (["[happy] Who is this, question?"], ["Okay."])):
+                b = self.brain(0, words)
+                self.assertEqual(list(b.reply("Rocky, that's not Ann.")), said)
+                self.assertEqual(b.history[-1]["content"].split("] ")[1], " ".join(said))
+
     def test_an_answer_that_fits_gets_no_extra_words(self):
         with mock.patch("builtins.print"):
             for last in ("Three.", "Three. "):

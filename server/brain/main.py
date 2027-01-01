@@ -2799,6 +2799,7 @@ async def converse(question: str, ended_at: float | None = None, heard_at: float
     spoken_at: when the turn that asked began, so he can tell whose voice it was.
     hello: to someone who just came into view; anything you say goes first (_question_first)."""
     global awake_until, _hello_reply, _search_next, _search_who, _search_other, _search_refused, _doubts
+    global _again_at, _reply_until
     _search_next, _search_who, _search_other, _search_refused = None, None, False, False
     sleeps = times_put_to_sleep
     computer.controller.new_turn(question)
@@ -2872,8 +2873,16 @@ async def converse(question: str, ended_at: float | None = None, heard_at: float
         return False
     if reply.passed:
         print("  (it makes no sense as something said to him: he says nothing)")
-        _doubts = max(0, _doubts - 1)       # (he said nothing the show could go on from)
         await send_to_robot({"type": "emotion", "name": "neutral"})
+        if clear_request(question) and time.time() - _again_at > AGAIN_EVERY_S and times_put_to_sleep == sleeps:
+            # It begins like a request ("turn the, um, the living room"): someone may be waiting for him. Two words, and
+            # then silence again for a while, as a show asks things too.
+            _again_at = time.time()
+            await say(personality.LINES_AGAIN)
+            _reply_until = time.time() + config.REPLY_S
+            awake_until = max(awake_until, _reply_until + 2)
+        else:
+            _doubts = max(0, _doubts - 1)       # (he said nothing the show could go on from)
         return True
     if reply.text:
         eyes.last_said = reply.text
@@ -3711,6 +3720,8 @@ def _view_log(start: float, end: float) -> str:
 
 
 SHOW_VOICE = 0.33            # over a show: as alike as this to someone from the home. TV talk is hardly ever over 0.28
+AGAIN_EVERY_S = 60.0         # "Say again?" at most this often
+_again_at = 0.0
 _unsure = False              # what he's answering may be the show, or people talking to each other: thinking.PASS_NOTE
 _doubts = 0                  # sentences in a row that counted over a show with neither his name nor a voice he knows
 

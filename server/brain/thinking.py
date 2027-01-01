@@ -102,6 +102,21 @@ def from_us(question: str) -> bool:
     return question.startswith("(")
 
 
+_WRONG = re.compile(r"(?:rocky|no|nope|hey|ok|okay|oh|sorry|but|well|um|uh|[,.! ])*"
+                    r"(?:(?:that|this|it|he|she)(?:'?s| is| was)(?: not|n't)|i'?m not|i am not|not)(?: really)? "
+                    r"(?:(?-i:[A-Z])[\w'-]+|me|him|her|them|it|you|us|right|true|correct|what i (?:said|asked|meant|say))"
+                    r"(?:[,.! ]+(?:(?:that|this|it)(?:'?s| is) (?:(?-i:[A-Z])[\w'-]+|me|him|her)|rocky))?[,.! ]*"
+                    r"|(?:rocky|no|nope|[,.! ])*(?:(?:that|you)(?:'?s|'?re| is| are) )?(?:wrong|incorrect|mistaken)(?: person| name)?(?:[,.! ]+rocky)?[,.! ]*", re.IGNORECASE)
+_GO_AHEAD = re.compile(r"(?:rocky|ok|okay|yes|yeah|sure|please|[,.! ])*go ahead(?:[,.! ]+(?:rocky|please))*[,.! ]*", re.IGNORECASE)
+_OFFER = re.compile(r"\b(?:want|wants|shall|should i|i can|can i|may i|tell you|show you|like me to|i tell|i do)\b", re.IGNORECASE)
+
+
+def little_to_say(question: str, before: str = "") -> bool:
+    """He's corrected, or told "go ahead" with nothing to go ahead with (`before`: what he said last). One sentence, and
+    no question back: the prompt says so too, but the model always asked (2027-01-01: "Who is this, friend?")."""
+    return bool(_WRONG.fullmatch(question.strip()) or _GO_AHEAD.fullmatch(question.strip()) and not _OFFER.search(before))
+
+
 def reply_size(question: str, after_story: bool = False) -> str:
     """"long" (they clearly ask for a long answer), "story" (a story, or more of the one he just told), or ""."""
     if _BRIEF.search(question):
@@ -381,9 +396,14 @@ class RobotBrain:
         spoken: list[str] = []
         error: tuple[str, str] | None = None
 
+        before = next((m["content"] for m in reversed(self.history[:mark]) if m.get("role") == "assistant"), "")
+        little, enough = little_to_say(question, before if isinstance(before, str) else ""), False
         gen = self._converse(on_emotion, cancelled or threading.Event(), user_msg)
         try:
             for sentence in gen:
+                if little and (enough or sentence.rstrip("\"') ").endswith("?")):
+                    continue         # (read to the end, for an ability he may use)
+                enough = len(sentence.split()) > 1       # ("Oh." isn't it yet)
                 spoken.append(sentence)
                 yield sentence
         except (Interrupted, GeneratorExit):
@@ -418,6 +438,9 @@ class RobotBrain:
         if self.passed:
             self._forget(mark, user_msg)
             return
+        if little and not spoken:
+            spoken.append("Okay.")
+            yield "Okay."
         if spoken:
             # Remember what was actually said, so he can't refer back to a
             # part that got cut.

@@ -95,6 +95,19 @@ class ConverseTests(unittest.TestCase):
             self.assertTrue(asyncio.run(main.converse("the other one of", spoken_at=time.time() - 3)))
             self.assertEqual((len(self.notebook.turns), main.awake_until, main._doubts), (before, 0.0, 0))
 
+    def test_half_a_request_gets_two_words_but_not_again_and_again(self):
+        with mock.patch.object(FakeReply, "passed", True), mock.patch.object(FakeReply, "text", ""), \
+                mock.patch.object(main, "_unsure", True), mock.patch.object(main, "_reply_until", 0.0), \
+                mock.patch.object(main, "_again_at", 0.0), mock.patch.object(main, "say", mock.AsyncMock()) as say:
+            for text, count in (("You can't just walk out on them, Felix.", 0), ("The car left the garage at nine.", 0),
+                                ("Turn the, um, the living room", 1), ("What time does the", 1)):
+                asyncio.run(main.converse(text, spoken_at=time.time() - 3))
+                self.assertEqual(say.call_count, count, text)
+            self.assertGreater(main._reply_until, time.time())
+            main._again_at -= main.AGAIN_EVERY_S + 1
+            asyncio.run(main.converse("What time does the", spoken_at=time.time() - 3))
+            self.assertEqual(say.call_count, 2)
+
     def test_the_conversation_can_be_summarized(self):
         self.ask(ANN)
         self.ask()

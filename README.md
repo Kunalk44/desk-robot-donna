@@ -973,7 +973,7 @@ show can't keep a talk with him going. Talk doesn't stop him while he answers, o
 Apple TV whether it's on, not whether something plays: a paused show counts too.
 
 With or without a TV, unless he's sure whose voice it is, the language model may find that the words make no sense as
-something said to him: then he says nothing.
+something said to him: then he says nothing, or "Say again?" (once a minute at most) if it began like a request.
 
 What he still gets wrong:
 

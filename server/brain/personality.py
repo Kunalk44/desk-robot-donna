@@ -205,6 +205,7 @@ LINES = {
     "track_off": "Okay. Eyes free.",
 }
 
+LINES_AGAIN = "Say again?"       # half a request, by the sound of it, and not sure it was for him (main.converse)
 # His last words when a story is cut at its limit (thinking.py). Any other answer just ends.
 STORY_CUT_LINE = "The rest, I tell another time."
 
