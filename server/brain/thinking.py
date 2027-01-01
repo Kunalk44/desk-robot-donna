@@ -28,6 +28,7 @@ from collections.abc import Callable, Iterable, Iterator
 import openai
 
 from . import config
+from . import online
 from . import personality
 
 _PASS = re.compile(r"\s*(?:\[\w+\]\s*)?\[pass\]", re.I)     # "that wasn't for me": see reply(), may_pass
@@ -451,6 +452,7 @@ class RobotBrain:
         nudged = False
         question = asked["content"][0]["text"]
         unasked = from_us(question)
+        from_web = question.startswith(online.NOTE)   # a web page's words are in it: he only talks
         if unasked:
             size = ""            # (and what he last told stays: they may say yes to more of it)
         else:
@@ -592,7 +594,9 @@ class RobotBrain:
                         args = {}
                     action = self.actions.get(c["name"])
                     ok = done = False
-                    if action is None:
+                    if from_web:
+                        text = "Not now: this is only to tell them what you found. Say it, and use no abilities."
+                    elif action is None:
                         text = f"unknown ability {c['name']}"
                     else:
                         try:

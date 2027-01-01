@@ -647,6 +647,33 @@ accounts):
 
 Without a key he opens Spotify's search for you to pick from.
 
+### Let him look things up online
+
+"Rocky, look up when the pharmacy closes", "who won last night?", "find the
+three best air purifiers under 200 dollars". He says he's looking, keeps
+listening, and tells you when he has it. "What did you find?" repeats the
+last answer, "stop looking" ends it.
+
+- **A search** takes some seconds and costs about 2 to 5 cents (Anthropic's
+  web search, with Claude Sonnet). He also does one by himself when the
+  answer may have changed, instead of guessing.
+- **His own browser** is for what a search can't do: a site's search form,
+  dates, filters, several pages. Say "use your browser". It takes minutes
+  and costs about 10 to 50 cents, and stops at 5 minutes or 50 cents. It is
+  a clean Chrome without a window, with nobody's accounts, thrown away
+  after. It types no passwords, cards, emails or addresses, presses no
+  button that buys, books, signs up or sends, and can't open anything on
+  your home network.
+
+The answer and its links are on the dashboard (Live, "Looked up online").
+Whatever a web page says, he only tells you: he uses none of his abilities
+in that reply. After "Rocky, sleep" he doesn't speak up with an answer.
+
+It needs an Anthropic key (the one he thinks with, or `ANTHROPIC_API_KEY`).
+Settings are in `server/.env.example`; try it with
+`python -m brain.online "a question"` in `server/`, and the browser with
+`--browser`.
+
 ### Update or restart him by voice
 
 "Hey Rocky, check for updates" makes him look for a newer brain. He says what's new and asks; on your yes he installs
@@ -1262,6 +1289,9 @@ Nothing is unlocked by voice; who may install an update still goes by face.
   the internet. The robot asks an internet time server for the time, and
   Open-Meteo for the weather at the location you set (rounded to about
   1 km); the dashboard's town search sends what you type to Open-Meteo.
+  When he looks something up, the question as he words it and your town and
+  time zone go to Anthropic; in his browser, the pages he opens do too, and
+  those sites see your home's internet address, as with any browser.
   With a Spotify key, "play ..." sends the search words to Spotify.
   With "make it cozy" set up, commands for your lights and heating go to
   Govee and SwitchBot, only when someone asks.
