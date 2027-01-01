@@ -35,6 +35,8 @@ import math
 import time
 from collections.abc import Awaitable, Callable
 
+import numpy as np
+
 from . import bodies, config, neck
 from .people import MIN_FACE_PX
 from .places import REMEMBER_S, Places
@@ -83,6 +85,7 @@ class Finder:
         self._for: str | None = None         # the one person he was asked to find
         self._passed: list[tuple[float, float]] = []       # faces he couldn't place, looking for that person
         self._began = 0.0
+        self._looks: list[dict] = []         # what this look round showed, direction by direction, for the log
         self._other = False                  # "no, turn around": not where he's looking now ...
         self._avoid: float | None = None     # ... which was here
         self.ended_at = -1e9
@@ -209,7 +212,7 @@ class Finder:
         self.note_places()
         before, was_on = (t.who, t.guess), t.attending
         self._passed, self.unsure, self.far, self.blind = [], False, False, False
-        self._began = began
+        self._began, self._looks = began, []
         self._avoid = t.motion["pan"].head if self._other else None
         if self._other:
             t.last_spot = None               # (that wasn't them)
@@ -281,6 +284,8 @@ class Finder:
                         goal = there
                         moved = await self._turn(*self._aimed(*there)) or moved
                     self.blind = t.view.seq == first_seq
+                    why = ("where he began" if self._for or not (self._bodies or first) else
+                           "where a body was" if self._bodies else "where he last saw someone")
                     back = start if self._for else self._bodies[0] if self._bodies else first or start
                     if moved:                # someone's there who didn't show their face, or was; or where he began
                         await self._turn(*(self._aimed(*back) if back is not start else start))
@@ -303,9 +308,19 @@ class Finder:
                 self.failed_at = self.clock()
             self._ended(f"did not find {self._for or 'anyone'}{', but a face he could not place' if self.unsure else ''}",
                         began)
+            say(f"(he looked {self._saw()}; then back to {why})")
             return None
         finally:
             t.eager = False
+
+    def _saw(self) -> str:
+        """What a look round in vain showed, for the log: where were they?"""
+        return "; ".join(
+            f"at {n['pan']:.0f}: " + ("no picture" if not n["pictures"] else
+                                      f"{n['pictures']} pictures, light {'?' if n['light'] is None else round(n['light'])}, "
+                                      + (f"{n['faces']} faces" if n["faces"] else "no face")
+                                      + ("" if n["body"] is None else f", a body at {n['body']:.0f}"))
+            for n in self._looks)
 
     async def _let_them_finish(self) -> float:
         """The servos hum at his microphone: no turn while someone speaks, for LISTEN_S in all. How long that took."""
@@ -320,10 +335,16 @@ class Finder:
         """Who's in this direction? The person to stay on, or None."""
         t = self.tracker
         empty, turned_to, until, clues, seen_at = 0, False, None, 0, 0.0
+        look = {"pan": t.motion["pan"].target_head(), "pictures": 0, "faces": 0, "light": None, "body": None}
+        self._looks.append(look)
         while True:
             view = await self._picture(wait)
             if view is None:
                 return None
+            look["pictures"] += 1
+            look["faces"] = max(look["faces"], len(view.faces))
+            if view.gray is not None and np.ndim(view.gray) == 2:
+                look["light"] = float(np.mean(view.gray[::8, ::8]))
             wait = NEXT_PICTURE_S
             self.note_places(view)
             faces = t.real_faces(view.faces, self.clock())
@@ -343,6 +364,7 @@ class Finder:
                 head = await self._head_nearby(view) if clues < BODY_TURNS else None
                 if head is None:
                     return None                    # no one
+                look["body"] = head.pan
                 if max(abs(head.off_pan), abs(head.off_tilt)) < config.TRACK_START:
                     self._bodies.append((head.pan, head.tilt))
                     if clues or self._empty_looks > EMPTY_LOOKS or empty > EMPTY_LOOKS:

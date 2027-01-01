@@ -160,6 +160,23 @@ class FindTests(unittest.TestCase):
             sim.finder.lost()
         self.assertFalse(sim.finder.active)
 
+    def test_the_log_says_what_a_search_in_vain_showed(self):
+        class Faceless(Sim):                 # (too dim, say, or turned away)
+            def picture(self):
+                _, pose, bodies = super().picture()
+                return [], pose, bodies
+        for sim, back in ((Sim(), "where he began"), (Faceless([Person("Alex", -100)], see_bodies=True), "where a body was"),
+                          (Sim(), "where he last saw someone")):
+            if "last saw" in back:
+                sim.finder.places["Alex"] = (-110, 15, sim.now - 300)
+            sim.run(1)
+            with mock.patch("brain.finder.say") as say:
+                self.assertIsNone(sim.find()[0])
+            line = say.call_args[0][0]
+            self.assertRegex(line, r"^\(he looked at -?\d+: \d pictures, light ")
+            self.assertTrue(line.endswith(f"; then back to {back})"), line)
+            self.assertEqual("a body at -10" in line, back == "where a body was", line)
+
     def test_nobody_at_the_newest_place_then_where_he_knew_someone(self):
         """Someone he couldn't name went off to one side; before that he had recognized Alex on the other."""
         sim = Sim([Person("Alex", -62)])
