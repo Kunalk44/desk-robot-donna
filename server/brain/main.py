@@ -52,7 +52,7 @@ import websockets
 from . import appletv, arrival, bodies, catchphrases, computer, config, days, decisions, drawing, faces, home, interrupt, mouth, music, \
     neck, people, personality, pictionary, settings, updates, weather
 from . import focus as focus_mode
-from . import memory
+from . import habits, memory
 from . import voices, who
 from . import watch as watch_mode
 from .body import Body
@@ -2175,6 +2175,8 @@ async def person_arrived(name: str) -> None:
     free. Asleep, busy, or someone was just greeted: no hello, but the note with the next question still names them."""
     global _greeted_at
     now = time.time()
+    if memory.store.known(name) and not first_hello.hides(name):
+        habits.store.arrived(name, now)   # the first time today he sees them (habits.py)
     if first_hello.hides(name) or first_hello.armed or first_hello.delivering:
         return   # the special one comes first, and nothing gets in its way
     if (robot_socket is None or now >= awake_until or focus.active or watcher.active
@@ -2549,6 +2551,7 @@ def delete_person(name: str) -> dict:
         out["voice"] = voices.recognizer.voices.forget(name)
         who.asker.forget(name)
         out["face_learned"] = people.recognizer.forget_face(name) > 0
+    out["habits"] = habits.store.forget_person(name)   # what they asked for, and when
     print(f"(memory: deleted {name}'s profile: {out})")
     return out
 
@@ -2766,6 +2769,7 @@ async def converse(question: str, ended_at: float | None = None, heard_at: float
     _search_next, _search_who, _search_other, _search_refused = None, None, False, False
     sleeps = times_put_to_sleep
     computer.controller.new_turn(question)
+    habits.recorder.used = []   # the abilities this reply uses (habits.py)
     loop = asyncio.get_running_loop()
     tl = Timeline(ended_at or time.time())
     if heard_at is not None:
@@ -2846,6 +2850,8 @@ async def converse(question: str, ended_at: float | None = None, heard_at: float
         memory.notebook.heard(asked_by, question, reply.text)   # in RAM until the conversation is summarized
         if asked_by and memory.ENABLED:
             memory.store.talked(asked_by)                        # their profile: when he last talked with them
+    if not hello and habits.ENABLED:
+        habits.recorder.flush(asked_by, habits.store)   # what he was asked to do, by whom (if sure) and when
         if config.DEBUG_TTS_CHECK and reply.pcm:
             loop.run_in_executor(None, check_tts, reply.text, b"".join(reply.pcm))
     if (keep_up or (_in_talk and lives_here(spoken_at))) and times_put_to_sleep == sleeps:
@@ -2980,6 +2986,7 @@ def console_state() -> dict:
         "interrupt": interrupt_log,
         "who": who.asker.status(),
         "memory": memory.store.status(),
+        "habits": habits.store.status(),
         "robot_mic_ago": round(time.time() - robot_mic_at, 1) if robot_mic_at else None,
     }
 
@@ -3203,6 +3210,9 @@ async def _console_command(action: str, payload: dict) -> dict:
         # the dashboard's Memory card: {"delete": "<id>"} deletes one note or summary; {"person": "<name>"} a profile
         if payload.get("person"):
             return {"deleted": delete_person(str(payload["person"]))}
+        if payload.get("routine"):   # {"routine": "<key>"}: he never brings that one up again
+            habits.store.mute(str(payload["routine"]))
+            return {}
         if not memory.store.delete(str(payload.get("delete") or "")):
             raise ValueError("no such memory (deleted already?)")
     elif action == "update_result":
@@ -4081,8 +4091,14 @@ async def main() -> None:
         memory.store.load()
         memory.store.seed(people.roster(), first_meetings())   # you, the household and family; who he has met
         print(f"long memory ({memory.MODE}): {len(memory.store.notes)} notes, {len(memory.store.summaries)} summaries")
+    if habits.ENABLED:
+        habits.store.load()
+        memory.ability.forgot_person = habits.store.forget_person   # "forget everything about me"
+        memory.ability.stop_offering = lambda what, who: [habits.store.describe(r) for r in
+                                                         habits.store.mute_like(what, who)]
+        print(f"habits: {len(habits.store.events)} things logged, {len(habits.store.routines())} routines")
     brain = RobotBrain(
-        ABILITIES, quick=computer.QUICK | music.QUICK | appletv.QUICK,
+        habits.recorder.wrap(ABILITIES) if habits.ENABLED else ABILITIES, quick=computer.QUICK | music.QUICK | appletv.QUICK,
         extra_tools=lambda: [weather.tool(), days.TOOL] + music.tools() + appletv.tools() + home.tools() + music.beside(computer.tools(computer.controller)) + (
             [focus_mode.TOOL, watch_mode.TOOL] if decisions.available() else []) + (
             [people.TOOL] if people.recognizer.enabled else []) + (   # both need the Decisions API
@@ -4092,7 +4108,8 @@ async def main() -> None:
         unsayable=lambda sentence: game.playing and pictionary.names(game.secret, sentence),
         wordless=lambda: {"pictionary"} if game.playing else (
             {"home"} if home.controller.wanted() and home.about_home(normalize(eyes.last_heard or "")) else set()),
-        extra_prompt=lambda: first_hello.persona() + memory.store.prompt(memory.context))
+        extra_prompt=lambda: first_hello.persona() + memory.store.prompt(memory.context)
+        + habits.store.prompt(memory.context))
     tracker = Tracker(eyes, lambda p, t, on: loop.call_soon_threadsafe(head_moves.put_nowait, (p, t, on)))
     tracker.tilt_locked = current_settings["rocky"]["tilt_locked"]
     tracker.on_tilt_lock = lambda: asyncio.run_coroutine_threadsafe(tilt_lock(True), loop)
