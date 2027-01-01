@@ -128,8 +128,8 @@ class LightTests(DeviceBase):
         self.assertEqual(self.cloud.set, [])
 
     def test_all_lights_and_a_mix(self):
-        self.assertEqual(self.ask({"device": "lights", "color": "red"}, {"device": "heat", "temperature": 21}),
-                         "Lamp red. TV lights red, sent. Living room and kitchen AC: heat 21 degrees, sent.")
+        self.assertEqual(self.ask({"device": "lights", "color": "red"}, {"device": "heat", "temperature": 70}),
+                         "Lamp red. TV lights red, sent. Living room and kitchen AC: heat 70 degrees, sent.")
 
     def test_what_makes_no_sense_changes_nothing(self):
         for change in ({"device": "lamp"}, {"device": "lamp", "brightness": 300}, {"device": "lamp", "brightness": "a lot"},
@@ -162,71 +162,82 @@ class ClimateTests(DeviceBase):
         return line, self.cloud.sent[:1]
 
     def test_degrees(self):
-        line, sent = self.heat(temperature=21)
-        self.assertEqual(line, "Living room and kitchen AC: heat 21 degrees, sent.")
+        line, sent = self.heat(temperature=70)
+        self.assertEqual(line, "Living room and kitchen AC: heat 70 degrees, sent.")
         self.assertEqual(self.cloud.sent, [("ac1", "setAll", "21,5,1,on")] * 2)
         self.assertEqual(self.heat(temperature=72)[1], [("ac1", "setAll", "22,5,1,on")])
         self.assertIn("72 degrees", self.heat(temperature=72)[0])
         self.assertEqual(self.heat(temperature=68, mode="cool", fan="low")[1], [("ac1", "setAll", "20,2,2,on")])
-        for n in (35, 5, 100, 40):
+        for n in (21, 5, 100, 59):
             line, sent = self.heat(temperature=n)
             self.assertEqual(sent, [], n)
             self.assertIn("I can do", line)
 
+    def test_always_fahrenheit_unless_said_or_set(self):
+        self.assertIn("61 to 86", self.heat(temperature=21)[0])
+        self.assertEqual(self.heat(temperature=21, unit="C")[1], [("ac1", "setAll", "21,5,1,on")])
+        self.assertEqual(self.heat(warmer=2)[0], "Living room and kitchen AC: heat 72 degrees, sent.")
+        self.assertEqual(self.heat(warmer=1)[0], "Living room and kitchen AC: heat 73 degrees, sent.")
+        self.assertIn("they use Fahrenheit", str(self.d.tool()))
+        home.weather._home["units"] = "c"
+        self.assertEqual(self.heat(temperature=21)[0], "Living room and kitchen AC: heat 21 degrees, sent.")
+        self.assertEqual(self.heat(warmer=1)[0], "Living room and kitchen AC: heat 22 degrees, sent.")
+        self.assertEqual(self.heat(temperature=70)[1], [("ac1", "setAll", "21,5,1,on")])
+
     def test_warmer_starts_from_the_last_thing_sent(self):
-        self.assertIn("Tell me number", self.heat(warmer=1)[0])
+        self.assertIn("Tell me number", self.heat(warmer=2)[0])
         self.home.new_turn(True)
         self.home.ability({"action": "cozy", "only": ["heat"]})          # the scene: 22
-        self.assertEqual(self.heat(warmer=1)[1], [("ac1", "setAll", "23,5,1,on")])
+        self.assertEqual(self.heat(warmer=2)[1], [("ac1", "setAll", "23,5,1,on")])
         self.make()                                                     # a restart
-        self.assertEqual(self.heat(warmer=-2)[1], [("ac1", "setAll", "21,5,1,on")])
+        self.assertEqual(self.heat(warmer=-4)[1], [("ac1", "setAll", "21,5,1,on")])
         self.home.new_turn(True)
         self.home.ability({"action": "off", "only": ["heat"]})
         self.assertFalse(self.d.last({"id": "ac1"})["on"])
-        self.assertIn("Tell me number", self.heat(warmer=1)[0])
+        self.assertIn("Tell me number", self.heat(warmer=2)[0])
 
     def test_heat_or_cool(self):
         self.outside = 90
-        self.assertEqual(self.heat(temperature=22)[1], [("ac1", "setAll", "22,2,1,on")])
+        self.assertEqual(self.heat(temperature=72)[1], [("ac1", "setAll", "22,2,1,on")])
         self.outside = 40                                               # (it's on cooling: that stays)
-        self.assertEqual(self.heat(temperature=23)[1], [("ac1", "setAll", "23,2,1,on")])
+        self.assertEqual(self.heat(temperature=73)[1], [("ac1", "setAll", "23,2,1,on")])
         self.ask({"device": "AC", "power": "off"})
         self.assertEqual(self.cloud.sent[-1], ("ac1", "turnOff", "default"))
-        self.assertEqual(self.heat(temperature=23)[1], [("ac1", "setAll", "23,5,1,on")])
+        self.assertEqual(self.heat(temperature=73)[1], [("ac1", "setAll", "23,5,1,on")])
         self.ask({"device": "AC", "power": "off"})
         self.outside = 70
-        self.assertEqual(self.heat(temperature=23), ("Heat or cool air?", []))
+        self.assertEqual(self.heat(temperature=73), ("Heat or cool air?", []))
 
     def test_rooms(self):
-        self.assertIn("Bedroom ac, I not reach", self.ask({"device": "bedroom AC", "temperature": 21}))
+        self.assertIn("Bedroom ac, I not reach", self.ask({"device": "bedroom AC", "temperature": 70}))
         self.assertEqual(self.cloud.sent, [])
-        self.assertIn("Living room and kitchen", self.ask({"device": "kitchen", "temperature": 21}))
+        self.assertIn("Living room and kitchen", self.ask({"device": "kitchen", "temperature": 70}))
         self.cloud.remotes.append({"deviceId": "ac2", "deviceName": "Bedroom AC", "remoteType": "DIY Air Conditioner"})
         with mock.patch.dict(os.environ, {"AC_ROOMS": "Air Conditioner: living room, kitchen; Bedroom AC: bedroom"}):
             self.make()
             self.cloud.sent.clear()
-            self.assertEqual(self.ask({"device": "heat", "temperature": 21}), "Which room?")
-            self.assertEqual(self.ask({"device": "bedroom", "temperature": 19}), "Bedroom AC: heat 19 degrees, sent.")
+            self.assertEqual(self.ask({"device": "heat", "temperature": 70}), "Which room?")
+            self.assertEqual(self.ask({"device": "bedroom", "temperature": 66}), "Bedroom AC: heat 66 degrees, sent.")
         self.assertEqual({s[0] for s in self.cloud.sent}, {"ac2"})
 
     def test_two_remotes_with_one_name_are_one_until_renamed(self):
         self.cloud.remotes.append({"deviceId": "ac2", "deviceName": "Air Conditioner", "remoteType": "Air Conditioner"})
-        self.assertEqual(self.ask({"device": "AC", "temperature": 21}), "Living room and kitchen AC: heat 21 degrees, sent.")
+        self.assertEqual(self.ask({"device": "AC", "temperature": 70}), "Living room and kitchen AC: heat 70 degrees, sent.")
         self.assertEqual([s[0] for s in self.cloud.sent], ["ac1", "ac2"] * 2)
         self.cloud.remotes[-1]["deviceName"] = "Kitchen AC"
         self.cloud.sent.clear()
         with mock.patch.dict(os.environ, {"AC_ROOMS": "Air Conditioner: living room; Kitchen AC: kitchen"}):
             self.make()
-            self.assertEqual(self.ask({"device": "kitchen", "temperature": 20}), "Kitchen AC: heat 20 degrees, sent.")
+            self.assertEqual(self.ask({"device": "kitchen", "temperature": 68}), "Kitchen AC: heat 68 degrees, sent.")
             self.assertEqual({s[0] for s in self.cloud.sent}, {"ac2"})
             self.cloud.sent.clear()
-            self.ask({"device": "kitchen", "temperature": 20}, {"device": "living room", "temperature": 22})
+            self.ask({"device": "kitchen", "temperature": 68}, {"device": "living room", "temperature": 72})
         self.assertEqual(sorted(s[0] for s in self.cloud.sent), ["ac1", "ac1", "ac2", "ac2"])
 
     def test_good_night_stops_a_second_signal(self):
         with mock.patch.object(home, "AGAIN_S", 0.3):
             self.home.new_turn(True)
-            self.d.ability({"changes": [{"device": "AC", "temperature": 21}]})
+            self.d.ability({"changes": [{"device": "AC", "temperature": 70}]})
             self.home.climate("off")
             time.sleep(0.4)
         self.assertEqual(len(self.cloud.sent), 1)
@@ -234,15 +245,15 @@ class ClimateTests(DeviceBase):
     def test_a_refusal(self):
         self.ask()
         self.cloud.fail["commands"] = OSError("no net")
-        self.assertEqual(self.ask({"device": "AC", "temperature": 21}), "Problem: living room and kitchen AC not listen.")
+        self.assertEqual(self.ask({"device": "AC", "temperature": 70}), "Problem: living room and kitchen AC not listen.")
         self.assertIsNone(self.d.last({"id": "ac1"}))
 
 
 class TalkTests(DeviceBase):
     def test_how_it_is_now(self):
-        self.ask({"device": "AC", "temperature": 21}, {"device": "lamp", "color": "red"})
+        self.ask({"device": "AC", "temperature": 70}, {"device": "lamp", "color": "red"})
         self.assertEqual(self.ask(), "")
-        for part in ("lamp: on, 100%, color #ff0000", "TV lights: on, 50%", "last sent heat 21 C"):
+        for part in ("lamp: on, 100%, color #ff0000", "TV lights: on, 50%", "last sent heat 70 degrees"):
             self.assertIn(part, self.out)
 
     def test_the_model_knows_the_names(self):

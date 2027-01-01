@@ -576,7 +576,7 @@ knows they were sent, not that the unit heard.
 
 ### One light, or the heat to a number
 
-"Make the lamp blue", "TV lights to 20 percent", "dim the lights", "heat to 21",
+"Make the lamp blue", "TV lights to 20 percent", "dim the lights", "heat to 70",
 "a bit warmer", "AC off", "TV lights, follow the TV": one thing at a time, or
 several in one sentence. He says what was done, and "sent" when nothing can
 confirm it. Ask "how is the lamp set?" and he looks. For the same people as
@@ -585,7 +585,8 @@ cozy, and with the same keys:
   Others, like a sync box, need a Govee key in `GOVEE_LIGHT_KEY`. That one is
   used only here, so cozy keeps its shortcuts.
 - **Heating and cooling** go through the air conditioner remotes in the SwitchBot
-  app, 16 to 30 C (61 to 86 F; a number of 45 or more counts as Fahrenheit).
+  app, 61 to 86 F (16 to 30 C), in the units set for the weather. The remotes
+  only know whole degrees C, so Fahrenheit goes to the nearest of those.
   Infrared goes one way, so "a bit warmer" starts from what he last sent, not
   from a change on the wall remote. `AC_ROOMS` in `server/.env` tells him which
   rooms a remote reaches. Two units on one remote, or
