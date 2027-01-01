@@ -103,6 +103,7 @@ class TiltLockTests(unittest.TestCase):
         t.same = lambda a, b: abs(a - b) < 2
         t.clearly = lambda a, b, people: (b - a, 0.0)
         t.arrival_in = lambda: Tracker.arrival_in(t, now[0])
+        self.slept = t
 
         def look():
             there = self.socket.moves().count(("pan", 0)) > lost and now[0] - age >= 1000.0 + 0.9
@@ -110,7 +111,8 @@ class TiltLockTests(unittest.TestCase):
 
         async def sleep(seconds):
             now[0] += seconds
-            look()
+            if fresh:
+                look()                           # (else his camera sends nothing)
             main._wakes += wakes
         look()
         if not fresh:
@@ -122,6 +124,7 @@ class TiltLockTests(unittest.TestCase):
                     mock.patch.object(main, "watcher", mock.Mock(active=False, reminding=False)), \
                     mock.patch.object(main, "stop_pictionary", mock.AsyncMock()), \
                     mock.patch.object(main, "clear_drawing", mock.AsyncMock()), \
+                    mock.patch.object(main, "send_camera_rate", mock.AsyncMock()), \
                     mock.patch.object(main, "_dozing", None), contextlib.redirect_stdout(out):
                 await main.fall_asleep()
                 if main._dozing is not None:
@@ -154,11 +157,13 @@ class TiltLockTests(unittest.TestCase):
             return [(m["type"], m.get("deg", m.get("on"))) for m in self.socket.got if m["type"] in ("pan", "asleep")]
         self.asleep_from()
         self.assertEqual(order(), [("pan", 0), ("asleep", True)])
+        self.assertIsNone(self.slept.unsure)
         self.asleep_from(lost=1)
         self.assertEqual(order(), [("pan", 0), ("pan", 0), ("asleep", True)])
         for case in ({"lost": 9}, {"fresh": False}):             # still away, or unknown: he sleeps, then tries again
             self.asleep_from(**case)
             self.assertEqual(order()[-2:], [("asleep", True), ("pan", 0)], case)
+            self.assertEqual(round(self.slept.unsure), -91)      # (so he won't learn places by a wrong angle)
         self.asleep_from(wakes=True)                             # called meanwhile: he stays awake
         self.assertEqual(order(), [("pan", 0)])
         self.asleep_from(start=5.0)

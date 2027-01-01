@@ -870,11 +870,17 @@ async def fall_asleep() -> None:
         await set_tracking(False)
     await set_head_held(False)
     high = tracker.high_picture() if tracker is not None else None
-    turned = _turned_away()
     global _dozing, _camera_on_until
+    if tracker is not None and robot_socket is not None and not tracker.asleep and \
+            abs(tracker.motion["pan"].head) >= HOME_FROM:
+        _camera_on_until = time.time() + HOME_CHECK_S    # until it's clear that he came back
+        wakes = _wakes
+        await _fresh_picture()
+        if _wakes != wakes:
+            _camera_on_until = 0.0
+            return                                       # (called again meanwhile)
+    turned = _turned_away()
     away = turned is not None
-    if away:                                             # the camera stays on until it's clear that he came back
-        _camera_on_until = time.time() + HOME_CHECK_S
     sent = await send_to_robot({"type": "pan", "deg": 0})
     await send_to_robot({"type": "tilt", "deg": 0})
     if tracker is not None:
@@ -882,6 +888,7 @@ async def fall_asleep() -> None:
         tracker.note_pose(pan=0, tilt=0, sure=True, judge=not away)
         tracker.home_from = None
     if away:
+        tracker.unsure = turned[1]
         print(f"asleep: first his head back to the middle from about {turned[1]:.0f}" + ("" if sent else
               " (not sent: his neck is being left alone, or he isn't connected)"))
         _dozing = asyncio.create_task(_settle_asleep(high, turned, _wakes))
@@ -896,7 +903,17 @@ _wakes = 0                               # how often he was woken: going to slee
 _camera_on_until = 0.0                   # dozing off, but his camera is needed until then
 HOME_CHECK_S = 12.0      # at most this long, to see whether his head came back to the middle
 HOME_FROM = 20.0         # ... if it was turned at least this far (deg)
+FRESH_PICTURE_S = 1.0    # he waits this long for one
 HOME_PICTURE_S = 10.0    # ... and the picture to compare with is at most this old, if he hasn't moved since
+
+
+async def _fresh_picture() -> None:
+    """A picture to compare with, if the last one is old (a sharp still stops the stream for a while)."""
+    until = time.time() + FRESH_PICTURE_S
+    if time.time() - tracker.view.at > 1.0:
+        await send_camera_rate()
+        while time.time() < until and time.time() - tracker.view.at > 1.0:
+            await asyncio.sleep(0.05)
 
 
 def _turned_away() -> tuple | None:
@@ -969,6 +986,7 @@ async def _home_first(before, start: float, wakes: int) -> bool | None:
         if before is None:
             return None                          # (said already)
         if seen >= 2:
+            tracker.unsure = None
             print(f"asleep: his head came back to the middle from about {start:.0f}" + (", the second time" if last else ""))
             return True
         if no < 4:

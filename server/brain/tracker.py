@@ -302,6 +302,7 @@ class Tracker:
         self._rescue: Rescue | None = None
         self._up_at = 0.0        # since when he's been looking up with no one there (0: he isn't)
         self.needed: Callable[[], bool] = lambda: False     # main.py: he's looking up on purpose (watching something)
+        self.unsure: float | None = None     # he may still be turned this far: nobody saw him come back to the middle
         self.asleep = False      # main.py: his camera slows down or stops, and the robot centers its head by itself
         self.tilt_locked = False    # twice in a row: the head is left alone (pan too: the firmware powers the tilt
         #                             servo whenever the head pans) until a tilt check passes
@@ -779,6 +780,7 @@ class Tracker:
         return None
 
     def _turn_worked(self, mv: Move) -> None:
+        self.unsure = None       # (the servo goes to an angle, not by one: now he's where he was sent)
         self.fails.clear()
         side = self._jam[0]
         if side and max(side * mv.was, side * mv.want) >= neck.STUCK_FROM:
@@ -903,6 +905,7 @@ class Tracker:
         m.advance(now)
         m.pos = m.target = m.head = self.pan = self._good_pan = pan
         m.vel = 0.0
+        self.unsure = None
         self.offset, self._move = (0.0, self.offset[1]), None
 
     def _check_home(self, gray, rested: bool) -> None:
@@ -910,7 +913,10 @@ class Tracker:
         if self.home_from is None or self.asleep or not rested:
             return
         (before, start), self.home_from = self.home_from, None
-        if self.came_home(before, start, gray) is False:
+        home = self.came_home(before, start, gray)
+        if home:
+            self.unsure = None
+        if home is False:
             say(f"neck: he never came back to the middle before he slept: he's still at about {start:.0f}")
             self.put(start)
 
