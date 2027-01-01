@@ -64,6 +64,7 @@ class Lamp:
             self.brightness = m["data"]["value"]
         if m["cmd"] == "colorwc":
             self.color, self.on = m["data"]["color"], self.on or self.wakes
+            self.kelvin = m["data"].get("colorTemInKelvin", 0)
 
     def lan(self, file=None):
         return Lan(self.scans.getsockname(), self.reply, self.commands.getsockname()[1], file)

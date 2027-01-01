@@ -56,6 +56,8 @@ TV_SHORTCUT_S = 25.0     # the shortcut for when the TV goes on may switch the l
 TV_WAIT_S = 72 * 3600.0  # how long he waits for the TV to go on
 KEEP_S = 60 * 60.0       # the lists of scenes and lights are read again after this long
 SCENES = {"boost": "Rocky Heat Boost", "heat": "Rocky Heat", "cool": "Rocky Cool", "off": "Rocky All Off"}
+# What those scenes set (degrees C and mode), so "a bit warmer" knows where it starts. Change both together.
+SCENE_SETS = {"boost": (23, "heat"), "heat": (22, "heat"), "cool": (24, "cool")}
 FREEZING_F, COLD_F, HOT_F = 32, 60, 78     # outside: below = boost, up to = heat, above = cool, between = leave it
 BRIGHTNESS = 40
 ORANGE = 0xFF7F00
@@ -98,12 +100,12 @@ class SwitchBot:
     def ready() -> bool:
         return bool(_env("SWITCHBOT_TOKEN") and _env("SWITCHBOT_SECRET"))
 
-    def _call(self, path: str, post: bool = False) -> object:
+    def _call(self, path: str, post: bool = False, body: dict | None = None) -> object:
         token, t, nonce = _env("SWITCHBOT_TOKEN"), str(int(time.time() * 1000)), str(uuid.uuid4())
         sign = hmac.new(_env("SWITCHBOT_SECRET").encode(), f"{token}{t}{nonce}".encode(), hashlib.sha256).digest()
         headers = {"Authorization": token, "sign": base64.b64encode(sign).decode(), "t": t, "nonce": nonce}
         try:
-            out = self.fetch(SWITCHBOT + path, headers, post=post)
+            out = self.fetch(SWITCHBOT + path, headers, body, post=post)
         except urllib.error.HTTPError as e:
             raise NotDone("SwitchBot doesn't accept the key" if e.code in (401, 403) else
                           f"SwitchBot had a problem ({e.code})") from None
@@ -137,20 +139,20 @@ class SwitchBot:
 
 
 class Govee:
-    def __init__(self, fetch=None) -> None:
+    def __init__(self, fetch=None, key: str = "GOVEE_API_KEY") -> None:
+        self.key = key          # the setting its key is in
         self.fetch = fetch or (lambda *a, **k: _request(*a, **k))
         self._lights: list[dict] = []
         self._at = 0.0
         self.settle = 1.0       # s before asking a light how it is
 
-    @staticmethod
-    def ready() -> bool:
-        return bool(_env("GOVEE_API_KEY"))
+    def ready(self) -> bool:
+        return bool(_env(self.key))
 
     def _call(self, path: str, payload: dict | None = None) -> dict:
         body = None if payload is None else {"requestId": str(uuid.uuid4()), "payload": payload}
         try:
-            out = self.fetch(GOVEE + path, {"Govee-API-Key": _env("GOVEE_API_KEY")}, body, post=body is not None)
+            out = self.fetch(GOVEE + path, {"Govee-API-Key": _env(self.key)}, body, post=body is not None)
         except urllib.error.HTTPError as e:
             raise NotDone("Govee doesn't accept the key" if e.code in (401, 403) else
                           "Govee says too many requests, try in a minute" if e.code == 429 else
@@ -205,6 +207,12 @@ class Govee:
         return not any(c.get("instance") == "online" and (c.get("state") or {}).get("value") is False
                        for c in (got.get("payload") or {}).get("capabilities") or [])
 
+    def state(self, light: dict) -> dict:
+        """{instance: value}: powerSwitch, brightness, colorRgb, online..."""
+        got = self._call("/device/state", {"sku": light["sku"], "device": light["device"]})
+        return {c.get("instance"): (c.get("state") or {}).get("value")
+                for c in (got.get("payload") or {}).get("capabilities") or []}
+
     def switch(self, light: dict, on: bool, newest=lambda: True) -> None:
         steps = [("on_off", "powerSwitch", int(on))]
         if on:
@@ -252,6 +260,8 @@ class Home:
         self.switchbot, self.govee = switchbot or SwitchBot(), govee or Govee()
         self.sonos = sonos or music.controller
         self.lock = threading.Lock()
+        self.turn = 0            # counts the questions
+        self.on_scene = lambda which: None       # told which scene went out (devices.py)
         self.may = False         # whether whoever is asking now may (main.py, with each question)
         self.guest = False       # he knows who it is, and they don't live here
         self._used = True        # once per question: a model that repeats itself doesn't
@@ -267,6 +277,7 @@ class Home:
     def new_turn(self, may: bool, guest: bool = False) -> None:
         with self.lock:
             self.may, self.guest, self._used = may, guest, False
+            self.turn += 1
 
     def _ticket(self, part: str):
         """Take over that part: returns whether this is still the newest request for it."""
@@ -314,6 +325,7 @@ class Home:
             raise NotDone("they asked for something else meanwhile")
         print(f"home: heating: scene {SCENES[scene]} ({why})")
         self.switchbot.run(SCENES[scene])
+        self.on_scene(scene)
         threading.Thread(target=self._again, args=(SCENES[scene], newest), daemon=True, name="home-again").start()
         return said
 
@@ -586,7 +598,7 @@ TOOL = {"type": "function", "function": {
                    "make the place cozy, warm or comfortable, or to put the cozy lights or the heat on. It picks heat or "
                    "cooling by the weather itself. Call it with off when they ask to turn things off, are leaving, or go "
                    "to bed. Only for a request they are making right now, to you: not for talk about homes, stories, a "
-                   "TV, or a question. \"I'm home\" alone: greet them and ask if they want it cozy. You can do this "
+                   "TV, or a question, and not for one light, a color, a brightness or a number of degrees: that's home_device. \"I'm home\" alone: greet them and ask if they want it cozy. You can do this "
                    "yourself: it needs no computer and no switch. It takes a few seconds, so say nothing before you "
                    "call it.",
     "parameters": {"type": "object", "properties": {
