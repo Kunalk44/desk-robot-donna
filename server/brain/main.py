@@ -2890,7 +2890,8 @@ async def converse(question: str, ended_at: float | None = None, heard_at: float
     asked_by = sure_speaker(spoken_at)      # a name only when he's sure, else None (typed: always None)
     memory.context.speaker = asked_by       # whose memories he may use in this reply
     memory.context.in_view = [n for n in people.recognizer.here() if not people.recognizer.hides(n)]
-    notes = " ".join(n for n in (faces_note, voice_note, personality.language_note(question), notes) if n)
+    notes = " ".join(n for n in (faces_note, voice_note, personality.language_note(question), notes,
+                                  devices.unclear(question)) if n)
     if notes:
         print("  " + notes)
     if hello and _hello_off:
@@ -3916,13 +3917,18 @@ async def voice_loop() -> None:
             _answering = _guessing = False
 
 
+def put_right(question: str) -> str:
+    """Short requests for the TV or a light that the speech recognizer wrote down as something else."""
+    return devices.heard(appletv.heard(question))
+
+
 async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
     global awake_until, _called_at, _music_down_until, _guessing, _in_talk, _checking_until, _checks, _doubts, _unsure, _weak_at
     _guessing = _in_talk = _unsure = False
     text, started_at, ended_at, heard_at, level = item
     opener.sound(ended_at)   # people are talking, to him or not
     woke, question = strip_wake_word(text)
-    question = appletv.heard(question)
+    question = put_right(question)
     if not woke and started_at == _named_turn:
         woke = True     # the ears caught his name in it, though the whole of it reads differently
     how, weak = "", False
@@ -3931,11 +3937,11 @@ async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
         how, rest = addressed(text)
         weak = level < WEAK_NAME and ears is not None and ears.source == "robot"
         if how == "begins" or (how == "ends" and not await look_at_tv(0.5)):    # ("Come on, Rocky!" may be the film)
-            woke, question = True, appletv.heard(rest)
+            woke, question = True, put_right(rest)
         elif how == "after":        # "Pause the TV. Rocky." is a call. "I'm Alex. Rocky.", faint or from a show: not enough to wake him
             asks = clear_request(text)
             if asks or started_at < awake_until or not (weak or await look_at_tv(0.5)):
-                woke, question = True, appletv.heard(text) if asks else ""
+                woke, question = True, put_right(text) if asks else ""
     if not woke and home.controller.wanted() and home.calls_him(normalize(text)):
         woke = True     # "Rocky, I'm home", without the "hey"
     if started_at >= awake_until and woke:
