@@ -18,12 +18,20 @@ import threading
 import time
 from pathlib import Path
 
-from . import memory
+from . import learning, memory
 
 FILE = "knowing.json"
 US = memory.HOUSEHOLD
 AT_A_TIME = 3             # subjects handed to him per call: he asks them one by one
 HINTS_A_DAY = 4           # his prompt carries the "one thing you could ask" line this many replies a day, per person
+WORTH = 0.2               # he asks in a situation while about one time in five or more it gets an answer there
+
+
+def situation(alone: bool, now: float) -> str:
+    """The moment, as the learned choice sees it (learning.ask_today): who is there and the part of the day."""
+    hour = time.localtime(now).tm_hour
+    return ("alone" if alone else "together") + "|" + (
+        "morning" if 5 <= hour < 12 else "afternoon" if hour < 17 else "evening" if 17 <= hour < 22 else "night")
 
 # subject -> what he's finding out (he words the question himself, in character)
 PERSON = {
@@ -59,6 +67,7 @@ class Knowing:
         self.lock = threading.Lock()
         self.done: dict[str, dict[str, dict]] = {}     # who (lowercase, or "household") -> subject -> {at, how}
         self.hinted: dict[str, list] = {}              # who -> [date, times shown today]
+        self.asked: dict[str, tuple[str, str]] = {}    # who -> (date, situation) of a hint not yet answered
         self.loaded = False
 
     def _path(self) -> Path:
@@ -124,6 +133,9 @@ class Knowing:
         if action in ("answered", "skip"):
             if not self.mark(who, str(args.get("subject") or ""), "answered" if action == "answered" else "skipped"):
                 return "No such subject. Use a subject name exactly as you were given it.", None
+            asked = self.asked.pop(speaker.lower(), None)      # his own question at this moment: did it go well?
+            if asked is not None:
+                learning.ask_today.reward(asked[1], "ask", action == "answered")
         elif action != "next":
             return "Unknown action.", None
         left = self.open(who)
@@ -161,8 +173,18 @@ class Knowing:
                 seen = self.hinted[key] = [today, 0]
             if seen[1] >= HINTS_A_DAY:
                 return ""
-            seen[1] += 1
+            asked = self.asked.get(key)
         alone = all(n.lower() == key for n in self.ctx.in_view)
+        if asked is not None and asked[0] != today:            # yesterday's question got no answer: it went badly
+            self.asked.pop(key, None)
+            learning.ask_today.reward(asked[1], "ask", False)
+            asked = None
+        where = situation(alone, now)
+        if asked is None and not learning.ask_today.worth(where, "ask", WORTH):
+            return ""                                          # not a moment that has worked so far
+        with self.lock:
+            seen[1] += 1
+        self.asked.setdefault(key, (today, where))
         for who in ((key, US) if alone else (US, key)):   # both of them there: something about them together first
             left = self.open(who if who == US else speaker)
             if left:

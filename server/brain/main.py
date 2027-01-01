@@ -52,7 +52,7 @@ import websockets
 from . import appletv, arrival, bodies, catchphrases, computer, config, days, decisions, drawing, faces, home, interrupt, mouth, music, \
     neck, people, personality, pictionary, settings, updates, weather
 from . import focus as focus_mode
-from . import clips, knowing, memory, study
+from . import clips, knowing, learning, memory, study
 from . import voices, who
 from . import watch as watch_mode
 from .body import Body
@@ -2579,6 +2579,9 @@ def _ask_for_study(prompt: str) -> str:
     return out.choices[0].message.content or ""
 
 
+_trained_on = [""]      # the day his models were last trained
+
+
 async def study_loop() -> None:
     """Each day that is over gets studied once (study.py): from STUDY_HOUR on, or whenever the brain is next up."""
     loop = asyncio.get_running_loop()
@@ -2593,6 +2596,11 @@ async def study_loop() -> None:
                     print(f"(study: {date}: {report['score']} {len(report['lessons'])} new lessons, "
                           f"{len(report['heard_as'])} misheard words, {len(report['suggestions'])} suggestions)")
             await loop.run_in_executor(None, study.study.tidy)
+            today = time.strftime("%Y-%m-%d")
+            if learning.ENABLED and _trained_on[0] != today and time.localtime().tm_hour >= study.STUDY_HOUR:
+                _trained_on[0] = today      # once a day, from the same hour as the study
+                for r in await loop.run_in_executor(None, learning.night):
+                    print(f"(learning: {r['says']})")
         except Exception as e:   # a failed night is tried again in five minutes; no one's words in the log
             print(f"(study: failed: {type(e).__name__}; carrying on)")
 
@@ -2865,6 +2873,7 @@ async def converse(question: str, ended_at: float | None = None, heard_at: float
     if reply.passed:
         print("  (it makes no sense as something said to him: he says nothing)")
         study.day.turn(asked_by, question, "", passed=True)
+        learning.for_him.outcome(False)     # he took it up, and it made no sense as said to him
         _doubts = max(0, _doubts - 1)       # (he said nothing the show could go on from)
         await send_to_robot({"type": "emotion", "name": "neutral"})
         return True
@@ -2875,6 +2884,7 @@ async def converse(question: str, ended_at: float | None = None, heard_at: float
             opener.talked(time.time(), asked_by or (near[0] if len(near) == 1 else ""))
         memory.notebook.heard(asked_by, question, reply.text)   # in RAM until the conversation is summarized
         study.day.turn(asked_by, question, reply.text)          # counts; words only if it went wrong (study.py)
+        learning.for_him.outcome(True)                          # (if taking it up was his own call: it was right)
         # its sound, to learn from: only said to him, by someone he's sure of who lives here (clips.py)
         clips.store.keep(spoken_at, asked_by, knowing.ability.lives_here(asked_by), question)
         if asked_by and memory.ENABLED:
@@ -3015,6 +3025,7 @@ def console_state() -> dict:
         "memory": memory.store.status(),
         "study": study.study.status(),
         "clips": clips.store.status(),
+        "learning": learning.status(),
         "robot_mic_ago": round(time.time() - robot_mic_at, 1) if robot_mic_at else None,
     }
 
@@ -3753,6 +3764,39 @@ def _meant(norm: str, started_at: float, ended_at: float, level: float = 0.0) ->
     return "a reply" if started_at < _reply_until else ""
 
 
+_HARD = ("anything counts", "he can't see", "just called", "his name, or go to sleep", "his name, over the TV")
+
+
+def _learned_meant(why: str, text: str, started_at: float, ended_at: float, level: float) -> str:
+    """The same question put to the model learned from his own days (learning.for_him). The rule's answer stands
+    unless that task is live (LEARN_LIVE), and always where the rule has a hard reason; either way the numbers and
+    what comes of it are kept as an example. Never raises."""
+    if why in _HARD or not learning.ENABLED:
+        return why
+    try:
+        looks, faces, turned = _in_view(started_at - 0.5, ended_at + 0.5)
+        room = _background(started_at)
+        heard_as = voices.recognizer.turn(started_at, wait=0)
+        g = heard_as.guess if heard_as is not None else voices.NO_GUESS
+        home_voice = bool(g.name) and g.name.lower() in {n for n, p in people.roster().items() if p["home"]}
+        x = {"pictures": looks, "with_face": faces, "turned": turned, "turned_share": turned / looks if looks else 0.0,
+             "level_over_room": min(20.0, level / room) if room > 0 else 0.0,
+             "level_over_call": min(5.0, level / _caller_level) if _caller_level > 0 else 0.0,
+             "just_replied": float(started_at < _reply_until), "over_show": float(bool(_over_show)),
+             "words": len(text.split()), "seconds": ended_at - started_at,
+             "voice_score": float(g.score or 0.0), "voice_from_home": float(home_voice and bool(g.clear)),
+             "asks_something": float(bool(clear_request(text)))}
+    except Exception as e:
+        print(f"  (learning: for_him: {type(e).__name__}; going by the rule)")
+        return why
+    decided, _ = learning.for_him.watch(x, bool(why))
+    if decided == bool(why):
+        return why
+    print(f"  (the learned model says {'it is for him' if decided else 'it is not for him'}; the rule said "
+          f"{'yes: ' + why if why else 'no'})")
+    return ("maybe for him, learned" + (", over the TV" if _over_show else "")) if decided else ""
+
+
 def _not_for_him() -> None:
     """People are talking to each other. With nobody in view he goes back to sleep soon."""
     global awake_until
@@ -3918,8 +3962,11 @@ async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
             print("(nothing asked yet: still listening for your question)")
             return
     answer, why = opener.answers(started_at), ""    # to what he started himself: as good as his name
+    learning.for_him.current = None                 # (with his name it isn't his own call: nothing to learn)
+    if woke:
+        learning.for_him.called()                   # what he let pass just before was for him after all
     if not (called or answer or game.playing):
-        why = _meant(normalize(text), started_at, ended_at, level)
+        why = _learned_meant(_meant(normalize(text), started_at, ended_at, level), text, started_at, ended_at, level)
         if not why:
             if not show:
                 watcher.heard()   # ("the water is boiling!" - "coming!" stops his reminders, whoever it was for)
@@ -4132,6 +4179,8 @@ async def main() -> None:
         print(f"long memory ({memory.MODE}): {len(memory.store.notes)} notes, {len(memory.store.summaries)} summaries")
     if memory.ENABLED:
         knowing.ability.load()
+    if learning.ENABLED:
+        learning.load()
     if study.ENABLED:
         study.study.load()
         print(f"nightly study: {len(study.study.lessons)} lessons, {len(study.study.heard_as)} misheard words")
