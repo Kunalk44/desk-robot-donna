@@ -98,6 +98,28 @@ class TheDay(Base):
         self.assertFalse((self.folder / "study").exists())
 
 
+class TheAnswersInNumbers(Base):
+    def test_length_speed_and_what_came_next_without_words(self):
+        self.day.turn("Alex", "what is the weather", "Cold. Bring coat.", now=NOON,
+                      numbers={"words": 37, "seconds": 15.9, "first_sound": 2.2, "limit": "3", "bad": True})
+        self.day.then("cut_off")
+        self.day.then("silence")                        # (only the first thing that came next counts)
+        self.day.turn(None, "and tomorrow", "Warm.", now=NOON + 30, numbers={"words": 11, "seconds": 6.0, "first_sound": 8.6})
+        turns = self.record()["turns"]
+        self.assertEqual(turns[0], {"h": 12, "sure": True, "words": 37, "seconds": 15.9, "first_sound": 2.2,
+                                    "limit": "3", "then": "cut_off"})
+        self.assertNotIn("then", turns[1])
+        self.assertNotIn("weather", json.dumps(turns))
+        line = study.answers_line(turns)
+        self.assertIn("2 answers, 24 words and 10.9 s on average", line)
+        self.assertIn("first sound 5.4 s after their last word on average, 8.6 s at worst", line)
+        self.assertIn("met with: cut_off 1", line)
+        asked = []
+        self.study.run(lambda p: asked.append(p) or "{}", "2027-01-04", NEXT_4AM)
+        self.assertIn("His answers: 2 answers, 24 words", asked[0])
+        self.assertEqual(study.answers_line([]), "no numbers kept")
+
+
 ANSWER = json.dumps({
     "score": "11 of 12 requests went right; one mishearing of cozy mode.",
     "lessons": ["When someone asks for cozy mode, use the home ability at once.", "My doctor is nice."],

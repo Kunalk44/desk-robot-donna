@@ -200,6 +200,63 @@ class Choices(Base):
         self.assertEqual(again.status()["morning|offer"], {"good": 0, "bad": 40})
 
 
+class AnswerLength(Base):
+    def setUp(self):
+        super().setUp()
+        self.bandit = Bandit("answer_length", self.folder, seed=5)
+        self.bandit.load()
+        self.length = learning.Length(self.bandit)
+        p = mock.patch.object(learning, "LIVE", {"answer_length"})
+        p.start()
+        self.addCleanup(p.stop)
+
+    def answer(self, who, what, met, stopped=False, at=T0):
+        self.length.asked(who, what, 3)
+        n = self.length.limit()
+        self.length.said(stopped, now=at)
+        return n, self.length.then(met, now=at + 5)
+
+    def test_never_longer_than_today_and_mostly_today_at_first(self):
+        picks = [self.answer("Alex", "question", None)[0] for _ in range(60)]
+        self.assertEqual(set(picks) - {1, 2, 3}, set())
+        self.assertGreater(picks.count(3), 30)
+
+    def test_talked_over_and_too_long_teach_him_shorter_for_that_person_only(self):
+        for i in range(120):
+            self.length.asked("Alex", "question", 3)
+            n = self.length.limit()
+            self.length.said(stopped=(n == 3 and i % 2 == 0), now=T0)
+            self.length.then("okay that is too long" if n == 3 and i % 2 else "thanks", now=T0 + 5)
+        picks = [self.answer("Alex", "question", "thanks")[0] for _ in range(40)]
+        self.assertLess(picks.count(3), 6)
+        others = [self.answer("Sandra", "question", "thanks")[0] for _ in range(40)]
+        self.assertGreater(others.count(3), 15)                     # nothing was learned about her
+
+    def test_go_on_counts_against_a_short_answer(self):
+        self.assertEqual(self.answer("Alex", "chat", "tell me more")[1], "more")
+        self.assertEqual(sum(v["bad"] for v in self.bandit.status().values()), 1)
+
+    def test_what_came_next_in_one_word(self):
+        self.assertEqual(learning.reaction("be quiet", False, 2), "quiet")
+        self.assertEqual(learning.reaction("what about the quiet car on the train to Boston tomorrow", False, 2), "follow_up")
+        self.assertEqual(learning.reaction("go on", False, 2), "more")
+        self.assertEqual(learning.reaction("anything", True, 2), "cut_off")
+        self.assertEqual(learning.reaction("hello", False, 300), "silence")
+        self.assertEqual(learning.reaction(None, False, None), "silence")
+        self.assertEqual([learning.kind("turn on the lamp", True), learning.kind("how far is the moon"),
+                          learning.kind("that was a long day")], ["request", "question", "chat"])
+
+    def test_not_live_or_off_today_s_limit_stands(self):
+        with mock.patch.object(learning, "LIVE", set()):
+            self.length.asked("Alex", "question", 3)
+            self.assertIsNone(self.length.limit())
+        self.length.asked("Alex", "question", 1)
+        self.assertIsNone(self.length.limit())                      # nothing shorter to try
+        self.assertIsNone(self.length.then("hello"))                # nothing was chosen: nothing to settle
+        with self.assertRaises(ValueError):
+            self.bandit.choose("x", ["1", "2"], usual="3")
+
+
 class Grouping(unittest.TestCase):
     def test_alike_vectors_share_a_group(self):
         rng = np.random.default_rng(0)

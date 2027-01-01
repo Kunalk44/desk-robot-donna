@@ -1,6 +1,8 @@
 """The nightly study session: he looks back at his own day and learns from what went wrong.
 
 During the day (`Day`), in server/memory/study/day-<date>.json on this computer (never committed):
+- Per answer, numbers only (`turns`): how many words and seconds it had, how long after the person's last word his
+  first sound came, the sentence limit it was given, and what came next (cut_off, quiet, more, follow_up, silence).
 - Counts, no words: how many times he woke, how many of those nobody then said anything (a wake by mistake), how many
   requests he answered, how many he let pass as senseless, how often he was sure who spoke, how often he was cut off.
 - Trouble: the few exchanges that went wrong, with their words, because that's what there is to learn from: someone
@@ -43,6 +45,7 @@ MAX_REPORTS = 30          # one per day studied
 KEEP_DAYS = 7             # a day's counts are deleted after this long, studied or not
 REPEAT_S = 45             # the same thing asked again within this long: he got it wrong the first time
 MAX_CHARS = 160           # of one side of a trouble exchange
+MAX_TURNS = 400           # answers a day whose numbers are kept (length, time to first sound, what came next)
 PROMPT_LESSONS = 12
 
 ENABLED = memory.ENABLED and (os.environ.get("STUDY") or "").strip().lower() not in ("off", "0", "false", "no")
@@ -102,11 +105,12 @@ class Day:
             data = json.loads(self._file(date).read_text())   # (a restart in the middle of the day)
         except (OSError, json.JSONDecodeError):
             data = {}
-        self.data = {"date": date, "counts": {k: 0 for k in COUNTS}, "by_hour": {}, "trouble": []}
+        self.data = {"date": date, "counts": {k: 0 for k in COUNTS}, "by_hour": {}, "trouble": [], "turns": []}
         if isinstance(data, dict):
             self.data["counts"].update({k: int(v) for k, v in (data.get("counts") or {}).items() if k in COUNTS})
             self.data["by_hour"] = dict(data.get("by_hour") or {})
             self.data["trouble"] = [t for t in data.get("trouble") or [] if isinstance(t, dict)]
+            self.data["turns"] = [t for t in data.get("turns") or [] if isinstance(t, dict)]
 
     def _save(self) -> None:
         try:
@@ -145,8 +149,18 @@ class Day:
                 self._add("empty_wakes", now)
                 self._save()
 
+    def then(self, what: str | None) -> None:
+        """What the last answer met with (learning.reaction): onto its numbers."""
+        if not ENABLED or not what:
+            return
+        with self.lock:
+            turns = self.data.get("turns") or []
+            if turns and "then" not in turns[-1]:
+                turns[-1]["then"] = what
+                self._save()
+
     def turn(self, speaker: str | None, question: str, reply: str, passed: bool = False, cut_off: bool = False,
-             now: float | None = None) -> str | None:
+             now: float | None = None, numbers: dict | None = None) -> str | None:
         """One thing said to him and what came of it. Returns the kind of trouble it was, if any."""
         if not ENABLED or not (question or "").strip() or question.lstrip().startswith("("):
             return None   # (a note from the brain itself: not something said to him)
@@ -165,6 +179,9 @@ class Day:
             self.data["by_hour"][hour] = self.data["by_hour"].get(hour, 0) + 1
             if cut_off:
                 self._add("cut_off", now)
+            if numbers is not None and len(self.data["turns"]) < MAX_TURNS:
+                self.data["turns"].append({"h": int(hour), "sure": bool(speaker), **{
+                    k: v for k, v in numbers.items() if isinstance(v, (int, float, str)) and not isinstance(v, bool)}})
             kind = trouble_kind(question, reply, self.previous, now)
             self.previous = (now, question)
             if kind:
@@ -199,6 +216,8 @@ The day ({date}):
 
 Requests by hour of the day: {hours}
 
+His answers: {answers}
+
 Exchanges that went wrong ({n}):
 {trouble}"""
 
@@ -212,6 +231,28 @@ def _day_lines(counts: dict) -> str:
         f"- sure who was speaking for {c['sure_who']} of {asked}",
         f"- corrected {c['corrections']} times, asked the same again {c['repeats']} times, "
         f"said he did not understand {c['not_understood']} times, cut off mid-answer {c['cut_off']} times"])
+
+
+def answers_line(turns: list) -> str:
+    """The day's answers in numbers: how long, how quick, and what they met with."""
+    turns = [t for t in turns if isinstance(t, dict)]
+    if not turns:
+        return "no numbers kept"
+    def mean(key):
+        values = [float(t[key]) for t in turns if isinstance(t.get(key), (int, float))]
+        return sum(values) / len(values) if values else None
+    met = {}
+    for t in turns:
+        if t.get("then"):
+            met[t["then"]] = met.get(t["then"], 0) + 1
+    words, seconds, first = mean("words"), mean("seconds"), mean("first_sound")
+    slow = max((float(t["first_sound"]) for t in turns if isinstance(t.get("first_sound"), (int, float))), default=None)
+    return (f"{len(turns)} answers"
+            + (f", {words:.0f} words" if words is not None else "") + (f" and {seconds:.1f} s" if seconds is not None else "")
+            + (" on average" if words is not None or seconds is not None else "")
+            + (f"; first sound {first:.1f} s after their last word on average, {slow:.1f} s at worst" if first is not None else "")
+            + ("; met with: " + ", ".join(f"{k} {v}" for k, v in sorted(met.items())) if met else "")
+            + " (cut_off = talked over, quiet = told to be quiet or that it was too long, more = asked to go on)")
 
 
 def plain_score(counts: dict) -> str:
@@ -321,6 +362,7 @@ class Study:
             try:
                 data = memory._first_json(ask(STUDY_PROMPT.format(
                     lessons=have, date=date, counts=_day_lines(counts), hours=hours or "none", n=len(trouble),
+                    answers=answers_line(day.get("turns") or []),
                     trouble=talk)))
             except Exception as e:   # no internet, no key: the counts still make a report
                 print(f"(study: the model couldn't be asked: {type(e).__name__})")   # never the words

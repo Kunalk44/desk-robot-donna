@@ -344,6 +344,7 @@ class RobotBrain:
         self.unsayable = unsayable or (lambda sentence: False)
         self.wordless = wordless or set
         self.extra_prompt = extra_prompt or (lambda: "")
+        self.sentence_limit = None      # () -> most sentences for this answer, or None (learning.length, set by main)
         self.emotion = "neutral"        # emotion of the reply in progress
         self._inflight: tuple[int, dict] | None = None  # (index, user message) being answered
         self._size = ""          # reply_size() of the last question
@@ -485,6 +486,11 @@ class RobotBrain:
             self._size = size
         self._offered = unasked
         most = {"long": config.REPLY_LONG_SENTENCES, "story": config.REPLY_STORY_SENTENCES}.get(size, config.REPLY_MAX_SENTENCES)
+        if not size and self.sentence_limit is not None:   # a length learned for this person and kind of question
+            try:
+                most = max(1, min(most, int(self.sentence_limit() or most)))
+            except Exception:                              # (learning must never cost him an answer)
+                pass
         limit = most + 2 if size else most      # (room to reach the ending)
         # He often talks in fragments ("Wrong. Was kite. Two of five."): an answer of few words may go on past the limit,
         # a story too (its limit is higher, and so are the words that fill it).

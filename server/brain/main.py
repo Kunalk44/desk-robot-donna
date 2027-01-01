@@ -869,6 +869,7 @@ async def fall_asleep() -> None:
     global times_put_to_sleep
     times_put_to_sleep += 1
     study.day.slept()            # (nothing asked since he woke: a wake by mistake, for tonight's study)
+    study.day.then(learning.length.then(None) or "silence")
     if dancer is not None:
         dancer.stop()
     await stop_pictionary()
@@ -2808,6 +2809,7 @@ def _ask_for_study(prompt: str) -> str:
 
 
 _trained_on = [""]      # the day his models were last trained
+_answered_at = 0.0      # when he last finished an answer
 
 
 async def study_loop() -> None:
@@ -3027,7 +3029,7 @@ async def converse(question: str, ended_at: float | None = None, heard_at: float
     keep_up: he listens for AWAKE_SECONDS after it (unless he was put to sleep meanwhile).
     spoken_at: when the turn that asked began, so he can tell whose voice it was.
     hello: to someone who just came into view; anything you say goes first (_question_first)."""
-    global awake_until, _hello_reply, _search_next, _search_who, _search_other, _search_refused, _doubts
+    global awake_until, _hello_reply, _search_next, _search_who, _search_other, _search_refused, _doubts, _answered_at
     global _again_at, _reply_until
     _search_next, _search_who, _search_other, _search_refused = None, None, False, False
     sleeps = times_put_to_sleep
@@ -3077,6 +3079,10 @@ async def converse(question: str, ended_at: float | None = None, heard_at: float
         voice_note = "(What they ask of the house, they may: do it, and don't ask who it is.)"
     asked_by = sure_speaker(spoken_at)      # a name only when he's sure, else None (typed: always None)
     memory.context.speaker = asked_by       # whose memories he may use in this reply
+    if spoken_at is not None:               # what the last answer met with, and how long this one may be (learning.py)
+        met = learning.length.then(question)
+        study.day.then(learning.reaction(question, False, time.time() - _answered_at) if met is None else met)
+        learning.length.asked(asked_by, learning.kind(question, bool(clear_request(question))), config.REPLY_MAX_SENTENCES)
     memory.context.in_view = [n for n in people.recognizer.here() if not people.recognizer.hides(n)]
     notes = " ".join(n for n in (faces_note, voice_note, personality.language_note(question), notes,
                                   devices.unclear(question)) if n)
@@ -3103,6 +3109,8 @@ async def converse(question: str, ended_at: float | None = None, heard_at: float
         if body is not None:
             body.quiet()
     if not finished:
+        if reply.stopped:
+            learning.length.said(True)      # talked over: that counts against the length this answer had
         print("  (you said something first: no hello)" if hello else
               "  (you kept talking — Rocky will hear the rest and answer once)")
         await send_to_robot({"type": "emotion", "name": "neutral"})
@@ -3130,7 +3138,12 @@ async def converse(question: str, ended_at: float | None = None, heard_at: float
             near = memory.context.in_view
             opener.talked(time.time(), asked_by or (near[0] if len(near) == 1 else ""))
         memory.notebook.heard(asked_by, question, reply.text)   # in RAM until the conversation is summarized
-        study.day.turn(asked_by, question, reply.text)          # counts; words only if it went wrong (study.py)
+        _answered_at = time.time()
+        study.day.turn(asked_by, question, reply.text, numbers={   # counts; words only if it went wrong (study.py)
+            "words": len(reply.text.split()), "seconds": round(len(b"".join(reply.pcm)) / 32000, 1) if reply.pcm else None,
+            "first_sound": round(tl.marks["first audio"] - tl.t0, 2) if "first audio" in tl.marks else None,
+            "limit": learning.length.chosen[1] if learning.length.chosen else None})
+        learning.length.said(reply.stopped)
         learning.for_him.outcome(True)                          # (if taking it up was his own call: it was right)
         # its sound, to learn from: only said to him, by someone he's sure of who lives here (clips.py)
         keep_clip(spoken_at, asked_by, question)
@@ -4530,6 +4543,8 @@ async def main() -> None:
                 home.about_home(n := normalize(eyes.last_heard or "")) or devices.about_one(n)) else set()),
         extra_prompt=lambda: first_hello.persona() + memory.store.prompt(memory.context) + knowing.ability.hint()
         + study.study.prompt() + habits.store.prompt(memory.context))
+    if learning.ENABLED:
+        brain.sentence_limit = learning.length.limit     # how long an answer may be, learned (learning.py)
     tracker = Tracker(eyes, lambda p, t, on: loop.call_soon_threadsafe(head_moves.put_nowait, (p, t, on)))
     tracker.tilt_locked = current_settings["rocky"]["tilt_locked"]
     tracker.on_tilt_lock = lambda: asyncio.run_coroutine_threadsafe(tilt_lock(True), loop)

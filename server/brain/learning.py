@@ -32,6 +32,7 @@ import json
 import math
 import os
 import random
+import re
 import threading
 import time
 import uuid
@@ -51,7 +52,11 @@ MARGIN = 0.03             # a new model must beat the rule, and the model before
 MAX_REPORTS = 30
 
 ENABLED = memory.ENABLED and (os.environ.get("LEARN") or "").strip().lower() not in ("off", "0", "false", "no")
-LIVE = {t.strip() for t in (os.environ.get("LEARN_LIVE") or "").split(",") if t.strip()}
+# Which learned things act, not only watch. Unset: the two that can only make him quieter (shorter answers, fewer
+# questions of his own). "for_him" decides whether he answers at all, so it acts only when listed here by hand.
+LIVE = {t.strip() for t in (os.environ["LEARN_LIVE"] if "LEARN_LIVE" in os.environ else "answer_length,ask_today"
+                            ).split(",") if t.strip()}
+USUAL_HEAD_START = 4      # today's way starts as if it had gone well this many times: change comes in small steps
 
 
 def _dir(folder: Path | None) -> Path:
@@ -367,14 +372,17 @@ class Bandit:
                            if isinstance(v, list) and len(v) == 2}
             self.loaded = True
 
-    def choose(self, situation: str, allowed: list[str]) -> str:
-        """One of `allowed`, and never anything else. With nothing learned yet: any of them, evenly."""
+    def choose(self, situation: str, allowed: list[str], usual: str | None = None) -> str:
+        """One of `allowed`, and never anything else. `usual` is today's way: it is what he does when this is off,
+        and it starts with a head start, so the others are tried now and then and win only by doing better."""
         if not allowed:
             raise ValueError("nothing is allowed here")
+        if usual is not None and usual not in allowed:
+            raise ValueError("the usual way must be one of the allowed ones")
         if not ENABLED or len(allowed) == 1:
-            return allowed[0]
+            return usual or allowed[0]
         with self.lock:
-            draws = [(self.rng.betavariate(1 + a, 1 + b), option)
+            draws = [(self.rng.betavariate(1 + a + (USUAL_HEAD_START if option == usual else 0), 1 + b), option)
                      for option in allowed for a, b in [self.counts.get(f"{situation}|{option}", (0.0, 0.0))]]
         return max(draws)[1]
 
@@ -407,6 +415,83 @@ class Bandit:
     def status(self) -> dict:
         with self.lock:
             return {k: {"good": int(a), "bad": int(b)} for k, (a, b) in sorted(self.counts.items())}
+
+
+_QUIET = re.compile(r"\b(?:be quiet|quiet|too long|too much|shorter|short answers?|stop talking|shut up|enough|"
+                    r"you talk too much|less talking|zip it|okay okay|ok ok)\b", re.IGNORECASE)
+_MORE = re.compile(r"\b(?:tell me more|go on|what else|more detail|in detail|explain more|say more|elaborate|"
+                   r"keep going|continue|and then what)\b", re.IGNORECASE)
+_ASKS = re.compile(r"^(?:what|who|when|where|why|how|which|is|are|was|were|do|does|did|can|could|will|would|should)\b",
+                   re.IGNORECASE)
+
+
+def kind(question: str, request: bool = False) -> str:
+    """What sort of thing was said, as far as answer length goes: a request to do something, a question, or chat."""
+    q = (question or "").strip()
+    return "request" if request else "question" if q.endswith("?") or _ASKS.match(q) else "chat"
+
+
+def reaction(question: str | None, stopped: bool, gap: float | None) -> str:
+    """What came after an answer, in one word: cut_off (talked over), quiet ("too long", "be quiet"), more ("go
+    on"), follow_up (they went on within a minute), or silence."""
+    if stopped:
+        return "cut_off"
+    if question and _QUIET.search(question) and len(question.split()) <= 8:
+        return "quiet"
+    if question and _MORE.search(question):
+        return "more"
+    return "follow_up" if question and gap is not None and gap <= 60 else "silence"
+
+
+class Length:
+    """How many sentences an answer may have at most, learned per person and kind of thing asked. Never more than
+    today's limit: the options are 1 up to that. An answer that was talked over or met with "too long" counts against
+    the length it had; one that met "go on" counts against it too (too short); anything else counts for it."""
+
+    NAME = "answer_length"
+
+    def __init__(self, bandit: Bandit) -> None:
+        self.bandit = bandit
+        self.lock = threading.Lock()
+        self.next_up: tuple[str, int] | None = None     # (situation, today's limit) for the answer being thought up
+        self.chosen: tuple[str, str] | None = None      # (situation, option) of that answer
+        self.waiting: tuple[str, str, float, bool] | None = None   # ... of the last answer given, when, talked over
+
+    @property
+    def live(self) -> bool:
+        return ENABLED and self.NAME in LIVE
+
+    def asked(self, who: str | None, what: str, usual: int) -> None:
+        with self.lock:
+            self.next_up, self.chosen = (f"{(who or 'someone').lower()}|{what}", int(usual)), None
+
+    def limit(self) -> int | None:
+        """For the answer being thought up (thinking.py asks once per answer). None: today's limit."""
+        with self.lock:
+            up = self.next_up
+        if up is None or not self.live or up[1] < 2:
+            return None
+        pick = self.bandit.choose(up[0], [str(n) for n in range(1, up[1] + 1)], usual=str(up[1]))
+        with self.lock:
+            self.chosen = (up[0], pick)
+        return int(pick)
+
+    def said(self, stopped: bool, now: float | None = None) -> None:
+        """The answer is out (or was talked over)."""
+        with self.lock:
+            if self.chosen is not None:
+                self.waiting = (*self.chosen, now or time.time(), bool(stopped))
+            self.next_up = self.chosen = None
+
+    def then(self, question: str | None, now: float | None = None) -> str | None:
+        """What came next (the next thing said to him, or None when he goes to sleep). Settles the last answer."""
+        with self.lock:
+            w, self.waiting = self.waiting, None
+        if w is None:
+            return None
+        what = reaction(question, w[3], (now or time.time()) - w[2])
+        self.bandit.reward(w[0], w[1], what in ("follow_up", "silence"))
+        return what
 
 
 # ── unsupervised ──────────────────────────────────────────────────────────────
@@ -450,8 +535,9 @@ FOR_HIM = ["pictures", "with_face", "turned", "turned_share", "level_over_room",
 
 for_him = Task("for_him", FOR_HIM)
 ask_today = Bandit("ask_today")          # knowing.py: is now a good moment for a get-to-know question?
+length = Length(Bandit(Length.NAME))     # how many sentences, per person and kind of thing asked
 TASKS = [for_him]
-BANDITS = [ask_today]
+BANDITS = [ask_today, length.bandit]
 
 
 def load(folder: Path | None = None) -> None:

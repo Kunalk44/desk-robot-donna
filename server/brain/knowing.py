@@ -180,7 +180,7 @@ class Knowing:
             learning.ask_today.reward(asked[1], "ask", False)
             asked = None
         where = situation(alone, now)
-        if asked is None and not learning.ask_today.worth(where, "ask", WORTH):
+        if asked is None and "ask_today" in learning.LIVE and not learning.ask_today.worth(where, "ask", WORTH):
             return ""                                          # not a moment that has worked so far
         with self.lock:
             seen[1] += 1
