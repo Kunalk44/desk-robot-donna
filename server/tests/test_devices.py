@@ -292,6 +292,22 @@ class TalkTests(DeviceBase):
                      "I have the day off", "music on", "Alex is working on", "what are you working on"):
             self.assertEqual(devices.unclear(text, self.d), "", text)
 
+    def test_on_then_off(self):
+        """Lights asked to go on don't go off by a misunderstanding, and do as soon as someone says off."""
+        def say(text, **change):
+            text = devices.heard(text, self.d)
+            self.home.new_turn(True, said=text)
+            return self.d.ability({"changes": [{"device": "lamp", **change}]})[1]
+        self.ask()
+        self.assertEqual(say("Turn on the lamb", power="on"), "Lamp on.")
+        for change in ({"power": "off"}, {"brightness": 0}):
+            self.assertEqual(say("yes", **change), home.LINES["on"])
+        self.assertTrue(self.lamp.on)
+        say("Live off.", power="on")         # unclear: he asks which
+        self.assertEqual(say("the lamp", power="off"), "Lamp off.")
+        say("Live on.", power="on")
+        self.assertEqual(say("Lamb off", power="off"), "Lamp off.")
+
 
 if __name__ == "__main__":
     unittest.main()
