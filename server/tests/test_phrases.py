@@ -14,6 +14,12 @@ class MisheardTests(unittest.TestCase):
         self.assertEqual(phrases.fix("Closing mode, please."), "Turn on cozy mode please.")
         self.assertEqual(phrases.fix("Turn on closing mode"), "Turn on cozy mode.")
 
+    def test_a_name_of_the_household_in_its_place(self) -> None:
+        names = phrases.config._STT_NAMES
+        if names:
+            self.assertEqual(phrases.fix(f"Rocky turn on {names[0]}."), "Rocky turn on cozy mode.")
+            self.assertEqual(phrases.fix(f"Call {names[0]}."), f"Call {names[0]}.")
+
     def test_everything_else_stays(self) -> None:
         for said in ("The store is closing more", "Rocky, closing time.", "Rocky, turn on focus mode.", "Turn on the lights.", "Turn off closing mode",
                      "Call Sam.", "Rocky, turn on cozy mode.", "Rocky, turn on movie mode", "I like a cozy mood in winter.", "Turn on cool mode",

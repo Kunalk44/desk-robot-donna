@@ -7,14 +7,18 @@ from __future__ import annotations
 
 import re
 
+from . import config
+
 _COZY = (r"(?:co[sz]e?y|cou?[sz]ie|cou?sy|cosn?ey|cozi|k[oi][sz]{1,2}[yi]|k[ou]ji|coji|kozimo|closing|closed?|clothing|closey|closer|causing|"
          r"cou?[sz]ing|cau?se he|close he|cruising|cruise|rosy|posi|posy|pose he|tozzy|koki)")
 _MODE = r"(?:modes?|moods?|mod|molds?|moat|mow|more|load|note|moles?|mouth|mouse)"
 _START = r"(\W*(?:(?:hey|hi|ok|okay|a)\W+)?(?:(?:rocky|rockie|ricky)\b)?[\s,.!?]*(?:(?:can|could|will|would) you |please |and |now )?)"
 _ON = r"(?:turns?|turned|switch|put)(?: it)? (?:on|into|in)(?: (?:the|a|my|our|some))?|(?:start|activate|set|go(?: in)?to)(?: (?:the|a|my|our))?"
 _TAIL = r"((?: (?:on|please|now|for me|for us|again|rocky|thanks|thank you))*)[\s.,!?]*"
+# ("Turn on Alex." The model is told the household's names to expect, and takes "cozy" for one. Nobody can be turned on.)
+_NAMES = "".join("|" + re.escape(n.lower()) for n in config._STT_NAMES)
 _REQUEST = re.compile(rf"{_START}(?:(?:{_ON}) (?:{_COZY} {_MODE}|co[sz]e?y|cosn?ey)|{_COZY} (?:mode|mood)|"
-                      rf"(?:turn|switch|put) on (?:a )?(?:call|closing|clothing|causing|kozimo)(?: him)?){_TAIL}", re.IGNORECASE)
+                      rf"(?:turn|switch|put) on (?:a )?(?:call|closing|clothing|causing|kozimo{_NAMES})(?: him)?){_TAIL}", re.IGNORECASE)
 
 
 def fix(text: str) -> str:

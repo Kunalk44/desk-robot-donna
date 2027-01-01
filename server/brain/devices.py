@@ -103,6 +103,29 @@ def celsius(n: float, unit: object = "") -> tuple[int, str]:
     return c, f"{n:g} degrees"
 
 
+NORMAL_C = (17, 25)      # heat or cooling anyone may ask for
+
+
+def _each(changes) -> list:
+    return [changes] if isinstance(changes, dict) else list(changes or [])
+
+
+def off(c) -> bool:
+    return isinstance(c, dict) and (_plain(c.get("power")) == "off" or c.get("brightness") in (0, "0"))
+
+
+def serious(c) -> bool:
+    """A change that takes someone who lives here: something off, or an unusual temperature."""
+    if not isinstance(c, dict) or off(c):
+        return True
+    if c.get("temperature") in (None, ""):
+        return False
+    try:
+        return not NORMAL_C[0] <= celsius(_number(c["temperature"], "temperature"), c.get("unit"))[0] <= NORMAL_C[1]
+    except Ask:
+        return True
+
+
 class Devices:
     def __init__(self, h: home.Home | None = None, file: Path | None = None) -> None:
         self.home, self.file = h or home.controller, file
@@ -532,19 +555,17 @@ class Devices:
         """Like home.Home.ability: what happened, and his line word for word ("": the model finds the words)."""
         h = self.home
         with h.lock:
-            if not h.may:
+            changes = args.get("changes")
+            if h.only_on and any(off(c) for c in _each(changes)):
+                return home.NOT_OFF, home.LINES["on"]
+            if not h.may and not (h.everyday and not any(serious(c) for c in _each(changes))):
                 return ("Nothing done: you only do this for the crew who live here, and you can't tell that this is one "
                         "of them."), home.LINES["guest" if h.guest else "who"]
             turn = h.turn
-        changes = args.get("changes")
-        if isinstance(changes, dict):
-            changes = [changes]
+        changes = _each(changes)
         if not changes:
             return f"How it is now: {self.status()}. Nothing was changed.", ""
         with h.lock:
-            if h.only_on and any(
-                    isinstance(c, dict) and (_plain(c.get("power")) == "off" or c.get("brightness") in (0, "0")) for c in changes):
-                return home.NOT_OFF, home.LINES["on"]
             if self._turn == turn:
                 return "You did that already for this question. Just say your line.", ""
             self._turn = turn

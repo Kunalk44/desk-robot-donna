@@ -108,6 +108,14 @@ class ConverseTests(unittest.TestCase):
             asyncio.run(main.converse("What time does the", spoken_at=time.time() - 3))
             self.assertEqual(say.call_count, 2)
 
+    def test_his_question_waits_for_its_answer_unless_he_was_guessing(self):
+        for guessing, unsure, replies, waits in ((False, False, 0, True), (True, False, 1, True), (True, True, 1, False),
+                                                 (True, False, 3, False)):
+            with mock.patch.multiple(main, _guessing=guessing, _unsure=unsure, _replies=replies, _reply_until=0.0, _over_show=False), \
+                    mock.patch.object(FakeReply, "text", "Good. What you cook, question?"):
+                self.ask(ANN)
+                self.assertEqual(main._reply_until > time.time() + 10, waits, (guessing, unsure, replies))
+
     def test_the_conversation_can_be_summarized(self):
         self.ask(ANN)
         self.ask()

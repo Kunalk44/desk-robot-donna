@@ -50,7 +50,7 @@ class Listening(unittest.TestCase):
                 (main, "ears", FakeEars()), (main, "tracker", self.tracker), (main, "finder", None),
                 (main, "awake_until", 0.0), (main, "_call_until", 0.0), (main, "_call_floor", 0.0),
                 (main, "_crowd_floor", 0.0), (main, "_called_at", 0.0), (main, "_reply_until", 0.0),
-                (main, "_stopped_him_at", 0.0), (main, "_unsure", False),
+                (main, "_stopped_him_at", 0.0), (main, "_unsure", False), (main, "_replies", 0),
                 (main, "_guessing", False), (main, "_in_talk", False), (main, "_named_turn", -1.0), (main, "drawing_until", 0.0),
                 (config, "NEARBY_LEVEL", 0.0), (config, "FOLLOW_UPS", "signs"),
                 (main.time, "time", lambda: self.now),
@@ -209,6 +209,30 @@ class MeantTests(Listening):
                                  ("Could you be more quiet", "I sleep, question?", False),
                                  ("What's two and two?", "Four. Good night.", False)):
             self.assertEqual(main.promised_sleep(asked, said), yes, asked)
+
+    def test_his_own_questions_do_not_keep_a_talk_between_others_going(self):
+        """A question of his waits longer for its answer (converse, ASKED_S), but not for ever."""
+        sure = mock.Mock(guess=main.voices.Guess("Alex", 0.6, True, True))
+        self.hear("Hey Rocky, hello.")
+        self.assertTrue(main.may_ask_on())
+        self.now += main.CALLED_S
+        with mock.patch.object(main.voices.recognizer, "turn", lambda *a, **k: sure), \
+                mock.patch.object(main.people, "roster", lambda: {"alex": {"home": True}}):
+            for want in (True, True, False):
+                main._reply_until = self.now + config.REPLY_S
+                self.hear("And then we went to the sea.", wait=2)
+                self.assertEqual((main._guessing, main.may_ask_on()), (True, want))
+        self.hear("Hey Rocky, hello.")
+        self.now += main.CALLED_S
+        main._reply_until = self.now + config.REPLY_S
+        self.hear("And then we went to the sea.", wait=2)             # a voice he doesn't know: not once
+        self.assertFalse(main.may_ask_on())
+
+    def test_a_home_request_after_his_name_is_never_passed_over(self):
+        self.hear("Hey Rocky.")
+        self.hear("Turn on cozy mode.", wait=3)
+        self.assertEqual(self.answered[-1], "Turn on cozy mode.")
+        self.assertFalse(main._unsure)
 
     def test_a_guess_without_the_tv_may_also_be_passed_over(self):
         self.hear("Hey Rocky, hello.")
