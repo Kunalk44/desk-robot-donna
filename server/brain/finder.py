@@ -75,7 +75,8 @@ class Finder:
         self.started: Callable[[], Awaitable[object]] | None = None   # ask for the full camera rate now
         self.clock, self.sleep = time.time, asyncio.sleep
         self.memory = Places()               # where he saw people (main.py gives it a file)
-        self._noted = 0                      # the last picture it has had
+        self._noted = 0                      # the last picture it has had ...
+        self._noted_still = 0.0              # ... and the last sharp still
         self.failed_at = 0.0
         self.neck_failed = False             # the last look round ended because his head didn't turn
         self.listening: Callable[[], bool] = lambda: False      # someone's speaking (main.py)
@@ -287,6 +288,8 @@ class Finder:
                     why = ("where he began" if self._for or not (self._bodies or first) else
                            "where a body was" if self._bodies else "where he last saw someone")
                     back = start if self._for else self._bodies[0] if self._bodies else first or start
+                    if back is first and first is not None:
+                        back = first[0], max(first[1], config.FIND_TILT)     # (he has looked lower down)
                     if moved:                # someone's there who didn't show their face, or was; or where he began
                         await self._turn(*(self._aimed(*back) if back is not start else start))
                     if self._for:            # back with whoever asked, then
@@ -414,6 +417,7 @@ class Finder:
         """A sharp still taken in this look round showed someone he knows, too small or dim for the ordinary pictures
         (closer.py): turn to them."""
         t, who = self.tracker, self._who()
+        self._note_still()
         got, t.recognized = t.recognized, None
         if got is None or got[0] < self._began or who not in (None, got[1].name) or self._not_there(got[1]):
             return None
@@ -505,9 +509,17 @@ class Finder:
                 if f.name:
                     self.memory.saw(f.name, f.pan, f.tilt, view.at)
 
+    def _note_still(self) -> None:
+        """The same for a sharp still: often the only picture a distant face is recognized in."""
+        got = self.tracker.recognized
+        if got is not None and got[0] != self._noted_still:
+            self._noted_still = got[0]
+            self.memory.saw(got[1].name, got[1].pan, got[1].tilt, got[0])
+
     async def notice(self) -> None:
         """Every second or so while he's awake (main.py): who is where, and whether his base still stands as it did."""
         t, now, m = self.tracker, self.clock(), self.memory
+        self._note_still()
         view, pan = t.view, t.motion["pan"].head
         if view.seq == self._noted or not view.still or t.asleep or view.gray is None \
                 or not all(x.rested(view.at - 0.4) for x in t.motion.values()):
@@ -566,7 +578,8 @@ class Finder:
             return known
         lo, hi = self.tracker.reach()
         step, start = 1.9 * sees, max(lo, min(hi, self._start))         # each just overlapping the last
-        tilt = first[1] if first is not None else config.FIND_TILT
+        # The height he saw them at counts in that place, and nearby if they got away just now. Else: where people are.
+        tilt = first[1] if first is not None and self._near else config.FIND_TILT
         sides = sorted((1, -1), key=lambda side: (hi - start) if side > 0 else (start - lo))
         for side in sides:
             spots, end = [start], hi if side > 0 else lo

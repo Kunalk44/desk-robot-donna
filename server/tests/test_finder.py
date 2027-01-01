@@ -16,7 +16,7 @@ import numpy as np
 from brain import config, main, neck
 from brain.finder import Finder
 from brain.thinking import TOOLS
-from brain.tracker import Motion, Move, Tracker
+from brain.tracker import Face, Motion, Move, Tracker
 
 W, H = 480, 640
 
@@ -159,6 +159,32 @@ class FindTests(unittest.TestCase):
         with mock.patch.object(sim.finder, "_go", mock.Mock(side_effect=AssertionError)):
             sim.finder.lost()
         self.assertFalse(sim.finder.active)
+
+    def test_one_low_sighting_does_not_lower_the_whole_search(self):
+        """2026-12-31: last seen once low down at the edge; then every search looked too low all round, and found nobody."""
+        for where, tilt in ((-30, 42), (20, 40), (80, 42)):
+            sim = Sim([Person("Alex", where, tilt)])
+            sim.finder.places["Alex"] = (-123, -6, sim.now - 3 * 3600)
+            sim.run(1)
+            found, took = sim.find()
+            self.assertEqual(found, "Alex", (where, tilt))
+            self.assertLess(took, 8)
+        sim = Sim()
+        sim.finder.places["Alex"] = (-123, -6, sim.now - 3 * 3600)
+        sim.run(1)
+        self.assertIsNone(sim.find()[0])
+        self.assertEqual(sim.tracker.tilt, config.FIND_TILT)      # he doesn't go on looking down there
+
+    def test_a_sharp_still_says_where_someone_is_too(self):
+        sim = Sim()
+        sim.run(1)
+        sim.tracker.view.gray = None
+        sim.tracker.recognized = sim.now, Face((0, 0, 36, 44), 40.0, 25.0, 0.0, 0.0, "Alex")
+        asyncio.run(sim.finder.notice())
+        self.assertEqual(sim.finder.places["Alex"], (40.0, 25.0, sim.now))
+        sim.finder.memory.forget()
+        asyncio.run(sim.finder.notice())             # (once)
+        self.assertEqual(sim.finder.places, {})
 
     def test_the_log_says_what_a_search_in_vain_showed(self):
         class Faceless(Sim):                 # (too dim, say, or turned away)
