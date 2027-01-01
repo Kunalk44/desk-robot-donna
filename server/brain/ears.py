@@ -40,6 +40,7 @@ CHUNK_SECONDS = VAD_CHUNK / SAMPLE_RATE  # 32 ms: the VAD's step
 NAME_WINDOW_S = 2.5      # each look hears this much
 NAME_EVERY_S = 0.6       # a look this often...
 NAME_BUSY = 0.25         # ...or less often, so looks never take more than this share of the time
+WEAK_NAME = 0.007        # softer than this, his name alone isn't enough to wake him (real calls were 0.012 and up)
 BUMP = 2.0               # a sound this many times louder than the room stands out (Segmenter.missed)
 NAME_AFTER_S = 1.5       # only in a turn already this long: a shorter one ends by itself and is heard whole
 CALL_MAX_S = 2.5         # a pause this early in a turn: "hey Rocky", and then the question? See Ears._called_already
@@ -64,6 +65,39 @@ class HighPass:
             out[i] = py
         self.prev_x, self.prev_y = px, py
         return out
+
+
+class Brighten:
+    """The treble up, for the speech detector only. Rocky's microphone sits inside his case: against a normal one, a voice
+    comes out with far too much at 600-800 Hz and too little above 1300 Hz. The speech model reads that well, but Silero
+    took it for noise: seven clear sentences from the sofa scored 0.08 to 0.36, and 0.91 to 1.00 with this (Jan 1 2027).
+    A high shelf: +12 dB above 1500 Hz (Audio EQ Cookbook, slope 1). Loudness, the speech model and the voices he knows
+    stay on the sound as it is."""
+
+    def __init__(self, hz: float = 1500.0, db: float = 12.0) -> None:
+        a, w = 10 ** (db / 40), 2 * np.pi * hz / SAMPLE_RATE
+        cos, root = np.cos(w), 2 * np.sqrt(a) * np.sin(w) / np.sqrt(2)
+        a0 = (a + 1) - (a - 1) * cos + root
+        self.b0 = float(a * ((a + 1) + (a - 1) * cos + root) / a0)
+        self.b1 = float(-2 * a * ((a - 1) + (a + 1) * cos) / a0)
+        self.b2 = float(a * ((a + 1) + (a - 1) * cos - root) / a0)
+        self.a1 = float(2 * ((a - 1) - (a + 1) * cos) / a0)
+        self.a2 = float(((a + 1) - (a - 1) * cos - root) / a0)
+        self.reset()
+
+    def reset(self) -> None:
+        self._z1 = self._z2 = 0.0
+
+    def process(self, sound: np.ndarray) -> np.ndarray:
+        b0, b1, b2, a1, a2, z1, z2 = self.b0, self.b1, self.b2, self.a1, self.a2, self._z1, self._z2
+        out = []
+        for x in sound.tolist():
+            y = b0 * x + z1
+            z1 = b1 * x - a1 * y + z2
+            z2 = b2 * x - a2 * y
+            out.append(y)
+        self._z1, self._z2 = z1, z2
+        return np.clip(np.array(out, dtype=np.float32), -1.0, 1.0)
 
 
 def loudness(levels: list[float]) -> float:
@@ -111,6 +145,8 @@ class Segmenter:
         floor: Callable[[], float] | None = None,
     ) -> None:
         self.vad = vad
+        self.dull = False                # the sound comes from the robot's own microphone: see Brighten
+        self._brighten = Brighten()
         self.judge = judge
         self.on_speech_start = on_speech_start
         self.floor = floor or (lambda: 0.0)   # quieter than this, right now, is faraway talk (config.NEARBY_LEVEL)
@@ -158,6 +194,7 @@ class Segmenter:
         self._pending = np.zeros(0, dtype=np.float32)
         self.pre_roll.clear()
         self.newest.clear()
+        self._brighten.reset()
         if hasattr(self.vad, "reset"):
             self.vad.reset()
 
@@ -227,6 +264,7 @@ class Segmenter:
             self._pending = np.zeros(0, dtype=np.float32)
             self.pre_roll.clear()
             self.newest.clear()
+            self._brighten.reset()
             self.ran_on = False
         self._last_push = now
         block = np.asarray(block, dtype=np.float32)
@@ -240,7 +278,7 @@ class Segmenter:
         return result
 
     def _step(self, chunk: np.ndarray) -> np.ndarray | None:
-        prob = self.vad(chunk)
+        prob = self.vad(self._brighten.process(chunk) if self.dull else chunk)
         self.speech_prob = prob
         # Match Silero's separate start/stop cutoffs: once a voice has started,
         # keep its softer syllables instead of treating them as a turn-ending
@@ -386,6 +424,7 @@ class Transcriber:
             )
         self._glance_prompt: tuple[list[int], list[int]] | None = None   # without and with the hint
         self._glance_whole = False
+        self.dull = False      # the sound comes from the robot's own microphone: see Brighten
         self.language = "en"   # what the last utterance was in: "en" or "hi" (Hindi, and Punjabi written like it)
 
     def transcribe(self, audio: np.ndarray) -> str:
@@ -402,11 +441,18 @@ class Transcriber:
 
     def _words(self, audio: np.ndarray, language: str) -> str:
         self.language = language
+        if self.dull:
+            # (the library leaves out what isn't speech by the same detector, so it needs the same help to hear it)
+            from faster_whisper.vad import VadOptions, get_speech_timestamps
+            spans = get_speech_timestamps(Brighten().process(audio), VadOptions(min_silence_duration_ms=2000))
+            if not spans:
+                return ""
+            audio = np.concatenate([audio[s["start"]:s["end"]] for s in spans])
         segments, _ = self.model.transcribe(
             audio,
             language=language,
             beam_size=1,
-            vad_filter=True,
+            vad_filter=not self.dull,
             # Tells the model the name to expect; without this "Rocky" comes
             # out as "right" / "righty" about half the time.
             initial_prompt=config.STT_PROMPT if language == "en" else config.STT_PROMPT_HI,
@@ -665,6 +711,9 @@ class Ears:
     on_speech_start() is called (same thread) once a new turn has lasted
     CANCEL_MIN_SPEECH and is at least as loud as floor() says."""
 
+    source = "mac"                  # whose audio is live
+    _faint: float | None = None     # the last turn (started_at) whose name is in doubt: see name_in_doubt
+
     def __init__(
         self,
         on_utterance: Callable[[str, float, float, float], None],
@@ -707,10 +756,12 @@ class Ears:
         self._highpass = HighPass()
         self._segmenter = Segmenter(SileroVAD(), SmartTurn(), on_speech_start, floor=floor)
         self.transcriber = Transcriber()
+        self.set_source(self.source)
 
     def set_source(self, source: str) -> None:
         """Switch between the Mac mic and the robot mic."""
         self.source = source
+        self._segmenter.dull = self.transcriber.dull = source == "robot"
 
     @property
     def speech_prob(self) -> float:
@@ -877,6 +928,26 @@ class Ears:
         """Seconds of speech in the turn that began at `started_at`, and its highest speech score."""
         return next((t[1:] for t in reversed(self._talk) if t[0] == started_at), (0.0, 0.0))
 
+    def name_in_doubt(self, started_at: float) -> bool:
+        """In the turn that began at `started_at` his name was faint, and a second look didn't find it."""
+        return started_at == self._faint
+
+    def _check_faint(self, text: str, sound: np.ndarray) -> None:
+        """His name in a faint sound may be the speech model's own hint coming back ("Rocky, Sam." out of noise, or a TV next
+        door): look again without the hint. Not for louder calls: that look misses half of the short ones."""
+        seg = self._segmenter
+        if self.source != "robot" or seg.level >= WEAK_NAME or seg.started_at == self._named_in:
+            return
+        if not (strip_wake_word(text)[0] or addressed(text)[0] or almost_his_name(text)):
+            return
+        try:
+            plain = self.transcriber.glance(sound[:int(6 * SAMPLE_RATE)], hint=False)
+        except Exception as e:      # (then it counts as his name)
+            print(f"(looking at a faint name again failed: {e})")
+            return
+        if not (his_name_in(plain) or almost_his_name(plain)):
+            self._faint = seg.started_at
+
     def _listen_for_name(self) -> None:
         """A TV or music with singing is speech that doesn't stop, so "hey Rocky" said over it sat inside a "turn"
         that was only looked at when it hit its 15 s limit. While such a turn is going on, look for his name in the
@@ -991,6 +1062,7 @@ class Ears:
         heard_in = " in Hindi/Punjabi" if self.transcriber.language != "en" else ""
         print(f"  (turn: {segmenter.last_decision}; transcribed{heard_in} in {time.time() - t0:.2f}s; "
               f"level {segmenter.level:.4f})")
+        self._check_faint(text, utterance)
         if strip_wake_word(text)[0]:
             segmenter.newest.clear()     # heard already: not again by _listen_for_name
         if text:
