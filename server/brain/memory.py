@@ -68,7 +68,8 @@ ENABLED = MODE != "off"
 SUMMARIES = MODE == "full"
 
 HOUSEHOLD = "household"
-KINDS = ("fact", "like", "follow_up")   # a note is a plain fact, something they like, or something to ask about later
+KINDS = ("fact", "like", "follow_up", "lesson")   # a plain fact, something they like, something to ask about
+                                                  # later, or a lesson from his own mistake (what to do differently)
 FOLLOW_UP_DAYS = 14                     # a follow-up is dropped from his prompt after this long
 MAX_NOTES = 500             # oldest go first past this
 MAX_SUMMARIES = 60
@@ -413,7 +414,13 @@ class Memory:
                     _label(p) + ("" if p.get("first_met") else ", not met yet") for p in rest) + ".")
         shown_in_profiles = {id(n) for n in notes if n.get("kind") in ("like", "follow_up")
                              and n["about"].lower() in {p["name"].lower() for p in profiles}}
-        notes = [n for n in notes if id(n) not in shown_in_profiles][:PROMPT_NOTES]
+        lessons = [n for n in notes if n.get("kind") == "lesson"][:12]
+        notes = [n for n in notes if id(n) not in shown_in_profiles and n.get("kind") != "lesson"][:PROMPT_NOTES]
+        if lessons:
+            lines.append("Lessons from your own mistakes (do it this way from now on):")
+            for n in lessons:
+                whose = "" if n["about"] == HOUSEHOLD else f" (with {n['about']})"
+                lines.append(f"- {n['text']}{whose}")
         groups: dict[str, list[str]] = {}
         for n in notes:
             label = "the household" if n["about"] == HOUSEHOLD else n["about"]
@@ -506,17 +513,21 @@ TOOL = {
             "I said about X\" (what: X), \"forget everything about me\" (everything: true). list: \"what do you know "
             "about me?\", \"what do you remember?\". meet: someone new told you their name and you asked whether you may "
             "remember them: name, how they know the household if they said (relation), and agreed: true only for a "
-            "clear yes (false: nothing is kept). Use it straight away, then say what happened in one short line. "
+            "clear yes (false: nothing is kept). stop_offering: they say to stop offering or suggesting something you "
+            "offered from a routine (what: which one, in their words). Use it straight away, then say what happened in one short line. "
             "Health, money and passwords are never kept."
         ),
         "parameters": {
             "type": "object",
             "properties": {
-                "action": {"type": "string", "enum": ["remember", "forget", "list", "meet"]},
+                "action": {"type": "string", "enum": ["remember", "forget", "list", "meet", "stop_offering"]},
                 "fact": {"type": "string", "description": "With remember: the thing to remember."},
                 "kind": {"type": "string", "enum": list(KINDS),
                          "description": "With remember: like = something they like; follow_up = something to ask "
-                                        "them about later (a trip, an exam); fact = anything else."},
+                                        "them about later (a trip, an exam); lesson = how to do something better after "
+                                        "they corrected you (\"when I say cozy mode I mean the living room lights\", "
+                                        "\"don't answer when the TV says Rocky\"), written as a rule for you; "
+                                        "fact = anything else."},
                 "name": {"type": "string", "description": "With meet: their name."},
                 "relation": {"type": "string", "description": f"With meet: e.g. \"{config.HUMAN_NAME}'s coworker\"."},
                 "agreed": {"type": "boolean", "description": "With meet: they clearly said yes."},
@@ -536,6 +547,8 @@ class Abilities:
     def __init__(self, store: Memory, ctx: Context) -> None:
         self.store, self.ctx = store, ctx
         self.last: dict | None = None    # the last note kept, for "forget that"
+        self.stop_offering = None        # habits.py's mute_like(what, who), plugged in by main.py
+        self.forgot_person = None        # habits.py's forget_person(name), plugged in by main.py
 
     def __call__(self, args: dict) -> tuple[str, None]:
         if not ENABLED:
@@ -563,12 +576,14 @@ class Abilities:
                 return ("Nothing forgotten: you aren't sure who is talking, so you can't tell whose things to forget. "
                         "They can say it again near you, or delete it on the dashboard."), None
             notes, summaries = self.store.forget_person(who)
+            habits = self.forgot_person(who) if self.forgot_person else 0
             self.last = None
-            if not notes and not summaries:
+            if not notes and not summaries and not habits:
                 return f"There was nothing kept about {who}. Say so.", None
             return (f"Deleted everything about {who}: {len(notes)} notes and {len(summaries)} summaries of "
-                    "conversations they were in or that named them, shared ones too. Tell them plainly, with the "
-                    "numbers."), None
+                    "conversations they were in or that named them, shared ones too"
+                    + (f", and {habits} entries of what they asked you to do and when" if habits else "")
+                    + ". Tell them plainly, with the numbers."), None
         if action == "forget":
             gone = self.store.forget(str(args.get("what") or ""), who, False, self.last)
             if not gone:
@@ -577,6 +592,13 @@ class Abilities:
             if any(n is self.last for n in gone):
                 self.last = None
             return "Forgotten: " + "; ".join(n["text"] for n in gone), None
+        if action == "stop_offering":
+            if self.stop_offering is None:
+                return "You aren't offering anything from routines.", None
+            gone = self.stop_offering(str(args.get("what") or ""), who)
+            if not gone:
+                return "No routine you'd offer right now matches that. Say you'll keep it in mind.", None
+            return "You won't bring these up again: " + "; ".join(gone) + ". Say so in one short line.", None
         if action == "meet":
             result, p = self.store.meet(str(args.get("name") or ""), str(args.get("relation") or ""),
                                         bool(args.get("agreed")))
@@ -613,11 +635,14 @@ the people at home. Reply with JSON only, in this shape:
 {{"summary": "2 or 3 plain sentences: what was talked about or done, worth remembering next time",
   "private": false,
   "notes": [{{"about": "<one of: {names}>", "text": "a lasting fact, in a few words, with names", "private": false,
-              "kind": "fact, like (something they like) or follow_up (something to ask them about later)"}}]}}
+              "kind": "fact, like (something they like), follow_up (something to ask them about later) or lesson"}}]}}
 Rules:
 - notes: only lasting things worth knowing on another day (likes, plans, routines, people, projects). At most 4. \
 Most conversations have none: then []. Don't repeat what is already kept (listed below).
 - about: a person's name only if that person said it about themselves; otherwise "household".
+- lesson: if someone corrected Rocky (he misheard, did the wrong thing, answered something not meant for him, talked \
+too much), a note of kind "lesson": a short rule for Rocky in the second person, e.g. "When they say cozy mode, they \
+mean the living room lights". Only when the correction is clear; never blame, never about health or money.
 - Nothing about visitors who aren't one of: {known}. Don't name them in the summary either.
 - private: true only if it was said as a secret or "just between us"; "private" on the summary likewise.
 - Never keep anything about health, money, passwords or codes, and nothing that sounds like it came from a TV, film \

@@ -189,8 +189,10 @@ class MeantTests(Listening):
             self.assertTrue(asks_quiet(text, True), text)
             self.hear("Hey Rocky, hello.", wait=90)
             before = len(self.answered)
-            with mock.patch.object(main, "say", mock.AsyncMock()) as say:
+            with mock.patch.object(main, "say", mock.AsyncMock()) as say, \
+                    mock.patch.object(main.online.controller, "hush") as no_more:
                 self.hear(text, wait=3, face=True, turned=True)
+            no_more.assert_called_once()                     # nor what he was looking up
             self.assertEqual((len(self.answered), main.awake_until, say.call_count), (before, 0.0, 0), text)
         for text in ("Never mind. What time is it?", "That's the TV. Can you turn it down?", "Nothing, just play some jazz.",
                      "Why are you so quiet?", "The baby should be quiet", "Turn off the TV", "Rocky", "Rocky, that's not Ann.",

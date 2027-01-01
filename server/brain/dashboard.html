@@ -671,6 +671,8 @@
           <h2 class="label"><span>Long memory</span><span class="sonar-state" id="memstate">—</span></h2>
           <h3 class="label">People</h3>
           <ul class="results" id="mempeople" aria-live="polite"></ul>
+          <h3 class="label">Routines he has noticed</h3>
+          <ul class="results" id="memroutines" aria-live="polite"></ul>
           <h3 class="label">Notes and talks</h3>
           <ul class="results" id="memlist" aria-live="polite"></ul>
           <p class="hint">Notes and conversation summaries, kept only on this computer. Private ones show only whose they
@@ -1700,11 +1702,32 @@ const FaceKit = (() => {
 
   // ── long memory ────────────────────────────────────────────────────────
   let memShown = ""; let memPeopleShown = "";
+  let memRoutinesShown = "";
+  function renderRoutines(h) {
+    const ul = $("memroutines");
+    if (!h || !h.on) { ul.replaceChildren(); memRoutinesShown = ""; return; }
+    const key = h.routines.map(r => r.key).join("|");
+    if (key === memRoutinesShown) return;
+    memRoutinesShown = key;
+    ul.replaceChildren(...h.routines.map(r => {
+      const li = document.createElement("li"), span = document.createElement("span"), b = document.createElement("button");
+      span.textContent = r.text; b.type = "button"; b.textContent = "Don't offer";
+      b.onclick = () => act("memory", { routine: r.key }, "He won't bring that up");
+      li.append(span, " ", b); return li;
+    }));
+    if (!h.routines.length) {
+      const li = document.createElement("li");
+      li.textContent = "Nothing yet: it takes the same thing at about the same time on 3 different days (" + h.logged + " things logged).";
+      ul.append(li);
+    }
+  }
+
   function renderMemory(m) {
     $("memcard").hidden = !m || !m.on;
     if (!m || !m.on) return;
     const items = [...m.notes.map(n => ({ id: n.id, at: n.confirmed || n.created,
-                     text: (n.about === "household" ? "Household" : n.about) + (n.private ? ": a private note" : ": " + n.text) })),
+                     text: (n.kind === "lesson" ? "Lesson, " : "") + (n.about === "household" ? "Household" : n.about)
+                           + (n.private ? ": a private note" : ": " + n.text) })),
                    ...m.summaries.map(x => ({ id: x.id, at: x.at,
                      text: new Date(x.at * 1000).toLocaleDateString() + " talk with " + ((x.people || []).join(", ") || "someone")
                            + (x.private ? ": private" : ": " + x.text) }))].sort((a, b) => b.at - a.at);
@@ -1860,7 +1883,7 @@ const FaceKit = (() => {
     const pc = s.computer?.last;
     if (pc && pcSeen !== undefined && pc[1] !== pcSeen) toast(`${NAME} on your computer: ${pc[0]}`);
     pcSeen = pc ? pc[1] : null;
-    renderFocus(s.focus); renderHello(s.first_hello); renderMemory(s.memory); renderOnline(s.online);
+    renderFocus(s.focus); renderHello(s.first_hello); renderMemory(s.memory); renderOnline(s.online); renderRoutines(s.habits);
     const linked = !!s.robot, fresh = s.frame_age_s != null && s.frame_age_s < 3;
     $("link").textContent = linked ? "on WiFi" : "not connected"; $("link").className = "v" + (linked ? " good" : " warn");
     $("fps").textContent = fresh ? s.fps + " fps" : "no signal"; $("fps").className = "v" + (fresh ? "" : " warn");
