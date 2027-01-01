@@ -31,10 +31,10 @@ from . import config
 from . import personality
 
 _PASS = re.compile(r"\s*(?:\[\w+\]\s*)?\[pass\]", re.I)     # "that wasn't for me": see reply(), may_pass
-PASS_NOTE = ("(The TV is on and nobody said your name, so this may be the TV, or people talking to each other. If it's a "
-             "question, a request or a remark that makes sense said to you, or an answer to what you just said, even one "
-             "word, reply as always. If it's a fragment that makes no sense said to you, don't ask what they meant and "
-             "do nothing: write only [pass].)")
+PASS_NOTE = ("(It isn't sure that this was said to you: it may be the TV, or people talking to each other. If it's a question, a "
+             "request or a remark that makes sense said to you, or an answer to what you just said, even one word, reply "
+             "as always, and briefly. If it's a fragment that makes no sense said to you, or plainly a line from a show "
+             "or a talk between others, don't ask what they meant and do nothing: write only [pass].)")
 _EMOTION_TAG = re.compile(r"^\s*\[(\w+)\]\s*", re.S)
 # A sentence ends at . ! ? or a Hindi/Punjabi danda (। ॥) followed by a space — but not at an ellipsis
 # ("just... clear answer." is one sentence, not two) or a title like "Mr."

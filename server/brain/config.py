@@ -294,7 +294,9 @@ OPENERS_ASLEEP = False   # also while he's asleep: his camera then comes on brie
 OPENERS_OFF_PHRASES = ["stop starting conversations", "don't start conversations", "do not start conversations",
                        "only talk when i talk to you", "only speak when i speak to you"]
 OPENERS_ON_PHRASES = ["start conversations again", "you can start conversations", "you may start conversations"]
-HUSH_PHRASES = ["be quiet", "stop talking", "quiet please", "leave me alone", "shut up", "not now"]   # for an hour
+HUSH_PHRASES = ["be quiet", "stop talking", "quiet please", "leave me alone", "shut up", "not now"]
+# ... asked for just that (ears.asks_quiet), he goes quiet at once, without a word, until someone says his name. He starts
+# no conversation for an hour after any sentence with one of them.
 SLEEP_PHRASES = [        # asking for any of these puts him to sleep until the next "hey <name>" (ears.asks_sleep)
     f"{_NAME} sleep",
     f"{_NAME} go to sleep",

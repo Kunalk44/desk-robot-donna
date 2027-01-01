@@ -59,7 +59,7 @@ from .body import Body
 from .dance import Dancer, length as dance_length
 from .turn import SileroVAD
 from .thinking import Interrupted, RobotBrain, from_us
-from .ears import Ears, addressed, almost_his_name, asks_sleep, clear_request, clock, crowd_gate, like_his_name
+from .ears import Ears, addressed, almost_his_name, asks_quiet, asks_sleep, clear_request, clock, crowd_gate, like_his_name
 from .ears import normalize, strip_wake_word
 from .eyes import Eyes, rotate_jpeg, upright
 from . import closer, places
@@ -726,6 +726,17 @@ def promised_search(question: str, reply: str) -> str | None:
             if re.search(config.SEARCH_YOU, said):
                 return ""
     return None
+
+
+def promised_sleep(question: str, reply: str) -> bool:
+    """Asked to sleep or be quiet in words asks_sleep doesn't know, he said he does, but nothing would happen."""
+    if re.match(r"(?:rocky )?(?:do|did|does|how|what|why|when|where|who|are|is|tell|which)\b", normalize(question)):
+        return False             # ("do you sleep?" "I sleep.")
+    return bool(re.search(r"\b(?:sleep|nap|quiet|silent|silence|shush|hush|shut|stop talking|bed)\b", normalize(question))
+                and any(re.search(r"^(?:\w+ ){0,2}?(?:(?:i|i ?'?ll|i will|i ?'?m|i am) (?:now )?(?:go |going )?(?:to )?(?:be )?"
+                                  r"(?:sleep|sleeping|quiet|silent)|quiet now|sleep now|going to sleep|good ?night)\b", normalize(s))
+                        and not s.rstrip().endswith("?") and not re.search(r"\b(?:not|never|when|if|before)\b|n't", s.lower())
+                        for s in re.findall(r"[^.!?]+[.!?]*", reply)))
 
 
 def cannot_find(name: str) -> str:
@@ -2848,6 +2859,12 @@ async def converse(question: str, ended_at: float | None = None, heard_at: float
             memory.store.talked(asked_by)                        # their profile: when he last talked with them
         if config.DEBUG_TTS_CHECK and reply.pcm:
             loop.run_in_executor(None, check_tts, reply.text, b"".join(reply.pcm))
+    if spoken_at is not None and times_put_to_sleep == sleeps and not game.playing \
+            and promised_sleep(question, reply.text):
+        print("  (he said he goes quiet, so he does)")
+        opener.hush(time.time(), math.inf)
+        await fall_asleep()
+        awake_until = 0.0
     if (keep_up or (_in_talk and lives_here(spoken_at))) and times_put_to_sleep == sleeps:
         awake_until = max(awake_until, time.time() + config.AWAKE_SECONDS)   # a drawing may keep him up longer
     if _search_next is not None and _search_who is None:
@@ -3664,11 +3681,20 @@ _unsure = False              # what he's answering may be the show, or people ta
 _doubts = 0                  # sentences in a row that counted over a show with neither his name nor a voice he knows
 
 
+def _surely_home(started_at: float) -> bool:
+    """Was that the voice of someone from the home, for sure?"""
+    turn = voices.recognizer.turn(started_at, wait=0)
+    return (turn is not None and turn.guess.name is not None and turn.guess.sure
+            and turn.guess.name.lower() in {n for n, p in people.roster().items() if p["home"]})
+
+
 def _meant_over_show(norm: str, started_at: float, ended_at: float, level: float) -> str:
     """The same while the Apple TV is on. A show talks all the time, and "replies" to him: it takes more than usual, and
     without his name or a voice he knows, only two sentences in a row, so a show can't keep a talk with him going."""
     if _SAYS_NAME.search(norm):
         return "his name, over the TV"
+    if asks_sleep(norm, False) or asks_quiet(norm, False):
+        return "go to sleep"          # (from anyone: if it was the show, he's only asleep)
     looks, faces, turned = _in_view(started_at - 0.5, ended_at + 0.5)
     recent, room = started_at < _reply_until, _background(started_at)
     heard_as = voices.recognizer.turn(started_at, wait=0)      # (known by now: it takes less time than the words)
@@ -3694,7 +3720,7 @@ def _meant(norm: str, started_at: float, ended_at: float, level: float = 0.0) ->
         return _meant_over_show(norm, started_at, ended_at, level)
     if started_at < _call_until or started_at - _stopped_him_at < CALLED_S:     # (or just stopped him)
         return "just called"
-    if _NAMED.fullmatch(norm) or asks_sleep(norm, False):
+    if _NAMED.fullmatch(norm) or asks_sleep(norm, False) or asks_quiet(norm, False):
         return "his name, or go to sleep"
     looks, _, turned = _in_view(started_at - 0.5, ended_at + 0.5)
     if not looks:
@@ -3881,8 +3907,11 @@ async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
         print(f"  (without his name: {why}; {_view_log(started_at, ended_at)})")
         _guessing = why.startswith("a reply")
         _doubts = _doubts + 1 if why.startswith(("a reply", "facing")) else 0
-        _unsure = why.endswith("over the TV") and why.startswith(("a reply", "facing", "maybe"))
+        # (the Apple TV isn't the only thing that talks: the same without it)
+        _unsure = why.startswith(("a reply", "facing", "maybe", "he can't see")) and not _surely_home(started_at)
         _in_talk = why not in ("anything counts", "he can't see")
+    elif called and not woke:       # after his name alone: the question, or whatever else was said then
+        _unsure = not _surely_home(started_at)
     searching = stop_search()
     await _question_first()
     print(f"{config.HUMAN_NAME}: {text}")
@@ -3918,8 +3947,15 @@ async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
             await set_openers(on)
             return
     if any(p in norm for p in config.HUSH_PHRASES):
-        opener.hush(time.time())   # (and he answers as usual)
+        opener.hush(time.time())
     lines = personality.LINES
+    if not watcher.active and not game.playing and asks_quiet(question or text, True):    # (it was for him: _meant)
+        # Or that it was the TV, or "never mind". Not one word more, not even "okay". His name brings him back.
+        awake_until = 0.0
+        print("  (told to be quiet: asleep without a word)")
+        await fall_asleep()
+        awake_until = 0.0
+        return
     if (watcher.active or watcher.reminding) and any(p in norm for p in config.WATCH_STOP_PHRASES) \
             and not any(p in norm for p in config.TRACK_ON_PHRASES):
         # "stop watching" is face tracking's too (TRACK_OFF_PHRASES): while he watches something, it means that.
@@ -4039,7 +4075,7 @@ async def _answer(question: str, ended_at: float, heard_at: float, started_at: f
             finished = await converse(question, keep_up=named, spoken_at=asked_at, interruptible=False)
             continue
         asked_at = started_at
-        if asks_sleep(text, again):
+        if asks_sleep(text, again) or asks_quiet(text, again):
             await _handle_heard(item)   # "no, go to sleep": that, not one long question with it at the end
             return
         if again:
