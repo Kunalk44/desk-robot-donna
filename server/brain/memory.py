@@ -40,6 +40,7 @@ off.
 
 from __future__ import annotations
 
+import datetime
 import json
 import os
 import re
@@ -68,7 +69,10 @@ ENABLED = MODE != "off"
 SUMMARIES = MODE == "full"
 
 HOUSEHOLD = "household"
-KINDS = ("fact", "like", "follow_up")   # a note is a plain fact, something they like, or something to ask about later
+# A note is a plain fact, something they like, something to ask about later, or a date that comes round every year
+# (a birthday, an anniversary, a festival), kept with its month and day so he can see it coming.
+KINDS = ("fact", "like", "follow_up", "date")
+DATE_AHEAD_DAYS = 21                    # a date shows in his prompt as "coming up" from this many days before
 FOLLOW_UP_DAYS = 14                     # a follow-up is dropped from his prompt after this long
 MAX_NOTES = 500             # oldest go first past this
 MAX_SUMMARIES = 60
@@ -93,6 +97,29 @@ _SENSITIVE = re.compile(
 
 def sensitive(text: str) -> bool:
     return bool(_SENSITIVE.search(text or ""))
+
+
+def _month_day(month, day) -> tuple[int, int] | None:
+    """A real month and day (February 29 counts), or None."""
+    try:
+        datetime.date(2028, int(month), int(day))   # (a leap year)
+        return int(month), int(day)
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def days_until(month, day, today: datetime.date) -> int | None:
+    """Days from today to the next time this month and day come round."""
+    if _month_day(month, day) is None:
+        return None
+    for year in range(today.year, today.year + 9):
+        try:
+            date = datetime.date(year, int(month), int(day))
+        except ValueError:
+            continue
+        if date >= today:
+            return (date - today).days
+    return None
 
 
 def _norm(text: str) -> str:
@@ -168,8 +195,10 @@ class Memory:
 
     # ── notes ──────────────────────────────────────────────────────────────
     def add(self, text: str, about: str | None, private: bool = False, source: str = "told",
-            said_by: str | None = None, now: float | None = None, kind: str = "fact") -> tuple[str, dict | None]:
-        """Keep one note. Returns ("kept" | "already" | "sensitive" | "empty" | "needs_who", the note)."""
+            said_by: str | None = None, now: float | None = None, kind: str = "fact",
+            month: int | None = None, day: int | None = None) -> tuple[str, dict | None]:
+        """Keep one note. Returns ("kept" | "already" | "sensitive" | "empty" | "needs_who", the note). A "date" note
+        has a real month and day, or it's kept as a plain fact."""
         text = " ".join((text or "").split())[:MAX_NOTE_CHARS].strip()
         if not text:
             return "empty", None
@@ -179,17 +208,24 @@ class Memory:
         if private and about == HOUSEHOLD:
             return "needs_who", None   # private to nobody in particular: not kept
         now = now or time.time()
+        when = _month_day(month, day) if kind == "date" else None
+        if kind == "date" and when is None:
+            kind = "fact"
         with self.lock:
             key = _norm(text)
             for n in self.notes:
                 if n["about"].lower() == about.lower() and (_norm(n["text"]) == key or key in _norm(n["text"])):
                     n["confirmed"] = now
+                    if when:
+                        n["kind"], n["month"], n["day"] = "date", when[0], when[1]
                     n["private"] = bool(n.get("private")) or private
                     self._save()
                     return "already", n
             note = {"id": uuid.uuid4().hex[:8], "text": text, "about": about, "private": bool(private),
                     "source": source, "said_by": said_by, "created": now, "confirmed": now,
                     "kind": kind if kind in KINDS else "fact"}
+            if when:
+                note["month"], note["day"] = when
             self.notes.append(note)
             if len(self.notes) > MAX_NOTES:
                 del self.notes[:len(self.notes) - MAX_NOTES]
@@ -422,6 +458,10 @@ class Memory:
             groups.setdefault(label, []).append(n["text"])
         for label, texts in groups.items():
             lines.append(f"- About {label}: " + " ".join(t if t.endswith((".", "!", "?")) else t + "." for t in texts))
+        soon = self.coming_up(ctx, now)
+        if soon:
+            lines.append("Dates coming up (mention one when it fits, to the person who would want a reminder; never "
+                         "spoil a surprise in front of the person it is for): " + " ".join(soon))
         if summaries:
             lines.append("Your latest conversations:")
             for s in summaries:
@@ -446,6 +486,19 @@ Your long memory:
 they clearly say yes, use `memory` with action meet. Until then keep nothing about them. Never ask a child, and never \
 a voice from a TV, film or video.
 {body or "- Nothing saved yet."}"""
+
+    def coming_up(self, ctx: Context, now: float | None = None) -> list[str]:
+        """The yearly dates he may speak of right now that fall within DATE_AHEAD_DAYS, soonest first."""
+        today = datetime.date.fromtimestamp(now or time.time())
+        with self.lock:
+            dated = [n for n in self.notes if n.get("kind") == "date" and self._visible(n, ctx)]
+        found = []
+        for n in dated:
+            days = days_until(n.get("month"), n.get("day"), today)
+            if days is not None and days <= DATE_AHEAD_DAYS:
+                found.append((days, n["text"]))
+        return [f"{text.rstrip('.')} ({'today' if d == 0 else 'tomorrow' if d == 1 else f'in {d} days'})."
+                for d, text in sorted(found)]
 
     def status(self) -> dict:
         """For the dashboard. A private note's or summary's words aren't in it, only whose it is and when: they can
@@ -507,6 +560,8 @@ TOOL = {
             "about me?\", \"what do you remember?\". meet: someone new told you their name and you asked whether you may "
             "remember them: name, how they know the household if they said (relation), and agreed: true only for a "
             "clear yes (false: nothing is kept). Use it straight away, then say what happened in one short line. "
+            "A date that comes round every year (a birthday, an anniversary, a festival they keep): kind date, with "
+            "its month and day, and whose it is in the fact (\"Sandra's birthday is March 3\"). "
             "Health, money and passwords are never kept."
         ),
         "parameters": {
@@ -516,7 +571,13 @@ TOOL = {
                 "fact": {"type": "string", "description": "With remember: the thing to remember."},
                 "kind": {"type": "string", "enum": list(KINDS),
                          "description": "With remember: like = something they like; follow_up = something to ask "
-                                        "them about later (a trip, an exam); fact = anything else."},
+                                        "them about later (a trip, an exam); date = a yearly date (give month and "
+                                        "day); fact = anything else."},
+                "month": {"type": "integer", "description": "With kind date: 1 to 12."},
+                "day": {"type": "integer", "description": "With kind date: 1 to 31."},
+                "shared": {"type": "boolean", "description": "With remember: true when it is about the household or the "
+                                                             "couple together (how they met, their anniversary, a "
+                                                             "tradition), not about the one talking."},
                 "name": {"type": "string", "description": "With meet: their name."},
                 "relation": {"type": "string", "description": f"With meet: e.g. \"{config.HUMAN_NAME}'s coworker\"."},
                 "agreed": {"type": "boolean", "description": "With meet: they clearly said yes."},
@@ -548,14 +609,17 @@ class Abilities:
             if private and not who:
                 return ("Not kept: you aren't sure who is talking, and a private thing has to be kept for someone. "
                         "Say so, kindly; they can teach you their voice."), None
-            result, note = self.store.add(fact, who if who else HOUSEHOLD, private, "told", who,
-                                          kind=str(args.get("kind") or "fact"))
+            shared = bool(args.get("shared")) and not private    # about the two of them: the household's
+            result, note = self.store.add(fact, who if who and not shared else HOUSEHOLD, private, "told", who,
+                                          kind=str(args.get("kind") or "fact"), month=args.get("month"),
+                                          day=args.get("day"))
             if result == "sensitive":
                 return "Not kept: you never keep health, money or passwords. Say so in one short line.", None
             if result == "empty":
                 return "Nothing to keep: ask what to remember.", None
             self.last = note
-            where = f"under {who}" + (" (private)" if note.get("private") else "") if who else \
+            where = "for the household, as something about them together" if who and shared else \
+                f"under {who}" + (" (private)" if note.get("private") else "") if who else \
                 "for the whole household (you aren't sure who is talking)"
             return (f"Kept {where}: {note['text']}" if result == "kept" else f"You knew that already: {note['text']}"), None
         if action == "forget" and args.get("everything"):

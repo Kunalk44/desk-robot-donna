@@ -52,7 +52,7 @@ import websockets
 from . import appletv, arrival, bodies, catchphrases, computer, config, days, decisions, drawing, faces, home, interrupt, mouth, music, \
     neck, people, personality, pictionary, settings, updates, weather
 from . import focus as focus_mode
-from . import memory, study
+from . import knowing, memory, study
 from . import voices, who
 from . import watch as watch_mode
 from .body import Body
@@ -1294,6 +1294,7 @@ ABILITIES = {
     "weather": lambda args: (weather.look_up(args), None),
     "count_days": lambda args: (days.count(args), None),
     "memory": memory.ability,   # remember / forget / what do you know about me (memory.py)
+    "get_to_know": knowing.ability,   # "get to know me / us": what to ask next (knowing.py)
     # the computer abilities (computer.py) are plain functions: no event loop, nothing sent to the robot
     **{name: (lambda fn: lambda args: (fn(args), None))(fn) for name, fn in computer.ACTIONS.items()},
     **{name: (lambda fn: lambda args: (fn(args), None))(fn) for name, fn in music.ABILITIES.items()},
@@ -2544,6 +2545,7 @@ def delete_person(name: str) -> dict:
     took of them and what he learned of their face go too, so nothing about them is left but photos someone put in server/people/ by hand. People in
     the settings keep their face and voice; they get an empty profile again at the next start."""
     p, notes, summaries = memory.store.delete_person(name)
+    knowing.ability.forget(name)   # (what he asked them about is open again)
     if p is None and not notes and not summaries:
         raise ValueError(f"no profile or memories for {name}")
     out = {"notes": len(notes), "summaries": len(summaries), "voice": False, "face_learned": False}
@@ -4115,6 +4117,8 @@ async def main() -> None:
         memory.store.load()
         memory.store.seed(people.roster(), first_meetings())   # you, the household and family; who he has met
         print(f"long memory ({memory.MODE}): {len(memory.store.notes)} notes, {len(memory.store.summaries)} summaries")
+    if memory.ENABLED:
+        knowing.ability.load()
     if study.ENABLED:
         study.study.load()
         print(f"nightly study: {len(study.study.lessons)} lessons, {len(study.study.heard_as)} misheard words")
@@ -4123,13 +4127,14 @@ async def main() -> None:
         extra_tools=lambda: [weather.tool(), days.TOOL] + music.tools() + appletv.tools() + home.tools() + music.beside(computer.tools(computer.controller)) + (
             [focus_mode.TOOL, watch_mode.TOOL] if decisions.available() else []) + (
             [people.TOOL] if people.recognizer.enabled else []) + (   # both need the Decisions API
-            [memory.TOOL] if memory.ENABLED else []),
+            [memory.TOOL, knowing.TOOL] if memory.ENABLED else []),
         # Pictionary: he never names the drawing up now, and says nothing before checking a guess (he'd guess the
         # result, or the answer)
         unsayable=lambda sentence: game.playing and pictionary.names(game.secret, sentence),
         wordless=lambda: {"pictionary"} if game.playing else (
             {"home"} if home.controller.wanted() and home.about_home(normalize(eyes.last_heard or "")) else set()),
-        extra_prompt=lambda: first_hello.persona() + memory.store.prompt(memory.context) + study.study.prompt())
+        extra_prompt=lambda: first_hello.persona() + memory.store.prompt(memory.context) + knowing.ability.hint()
+        + study.study.prompt())
     tracker = Tracker(eyes, lambda p, t, on: loop.call_soon_threadsafe(head_moves.put_nowait, (p, t, on)))
     tracker.tilt_locked = current_settings["rocky"]["tilt_locked"]
     tracker.on_tilt_lock = lambda: asyncio.run_coroutine_threadsafe(tilt_lock(True), loop)
