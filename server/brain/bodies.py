@@ -8,6 +8,8 @@ head: with the head cut off it found 1 of 9 people from the waist down and guess
 People are upright and in one piece, so the box's edges say the rest. Cut off by the top of the picture: the head is
 further up. Cut off by a side, with only a sliver showing (an arm, a shoulder): the rest of them is that way. All in
 view: the head is at the top of the box. A body never says who it is; the face does, once he's looking at it.
+
+The same model knows a TV and a laptop: people on one don't count (screens.py).
 """
 
 from __future__ import annotations
@@ -18,6 +20,7 @@ from pathlib import Path
 import numpy as np
 
 from . import neck
+from .screens import STICKS_OUT, inside
 
 MODEL = ("object_detection_yolox_2022nov.onnx",
          "https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/object_detection_yolox/"
@@ -29,6 +32,10 @@ EDGE = 0.03          # a box this close to the picture's edge (share of it) is c
 SLIVER = 0.40        # narrower than this share of the picture, and cut off at the side: only part of them
 MIN_HEIGHT = 0.15    # smaller people are across the room (or on TV)
 UP_DEG = 40.0        # head above the picture: this much further up (then he looks again)
+
+SCREENS = (62, 63)   # the model's classes: TV or monitor, laptop
+SCREEN_SURE = 0.35   # (at 0.45 it misses more of them in the dark, at 0.25 it gains nothing)
+FAINT = 0.30         # a body this sure is enough to say that someone's in front of the screen
 
 Box = tuple[int, int, int, int]
 
@@ -74,26 +81,44 @@ class Bodies:
         self._net = ort.InferenceSession(str(path), options, providers=["CPUExecutionProvider"])
 
     def people(self, img) -> list[Box]:
-        import cv2
+        """The people in the picture, without those on a screen in it, biggest first."""
         if self._net is None or img is None:
             return []
+        h = img.shape[0]
+        out, scale = self._run(img)
+        screens = self._boxes(out, SCREENS, SCREEN_SURE, scale)
+        found = [b for b in self._boxes(out, (0,), SURE, scale) if b[3] >= MIN_HEIGHT * h
+                 and not any(inside(b, s) >= 1 - STICKS_OUT for s in screens)]
+        return sorted(found, key=lambda b: -b[2] * b[3])
+
+    def look(self, img) -> tuple[list[Box], list[Box]]:
+        """(people, screens), for screens.py: all people, also small and faint ones, and those on a screen."""
+        if self._net is None or img is None:
+            return [], []
+        out, scale = self._run(img)
+        return self._boxes(out, (0,), FAINT, scale), self._boxes(out, SCREENS, SCREEN_SURE, scale)
+
+    def _run(self, img) -> tuple[np.ndarray, float]:
+        import cv2
         h, w = img.shape[:2]
         scale = SIZE / max(h, w)
         small = cv2.resize(img, (round(w * scale), round(h * scale)))
         square = np.full((SIZE, SIZE, 3), 114, np.uint8)
         square[:small.shape[0], :small.shape[1]] = small
         blob = square[:, :, ::-1].transpose(2, 0, 1)[None].astype(np.float32)
-        out = self._net.run(None, {self._net.get_inputs()[0].name: blob})[0][0]
-        score = out[:, 4] * out[:, 5]                  # class 0: a person
-        keep = score >= SURE
+        return self._net.run(None, {self._net.get_inputs()[0].name: blob})[0][0], scale
+
+    def _boxes(self, out: np.ndarray, kinds: tuple[int, ...], sure: float, scale: float) -> list[Box]:
+        import cv2
+        score = out[:, 4] * out[:, [5 + k for k in kinds]].max(1)
+        keep = score >= sure
         out, grid, score = out[keep], self._grid[keep], score[keep]
         if not len(out):
             return []
         mid, size = (out[:, :2] + grid[:, :2]) * grid[:, 2:], np.exp(out[:, 2:4]) * grid[:, 2:]
         boxes = np.concatenate((mid - size / 2, size), 1) / scale
-        best = np.array(cv2.dnn.NMSBoxes(boxes.tolist(), score.tolist(), SURE, 0.5)).flatten()
-        found = [tuple(int(round(float(v))) for v in boxes[i]) for i in best]
-        return sorted((b for b in found if b[3] >= MIN_HEIGHT * h), key=lambda b: -b[2] * b[3])
+        best = np.array(cv2.dnn.NMSBoxes(boxes.tolist(), score.tolist(), sure, 0.5)).flatten()
+        return [tuple(int(round(float(v))) for v in boxes[i]) for i in best]
 
 
 def head_from(box: Box, width: int, height: int) -> tuple[float, float]:

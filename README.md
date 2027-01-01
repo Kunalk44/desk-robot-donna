@@ -886,6 +886,12 @@ apply immediately and are saved in `server/settings.json`, which overrides
 With "the robot's mic" this computer's microphone is never opened, also not while
 the robot is offline: then nothing listens.
 
+### The TV isn't a person
+
+A face, a body or a wave on a TV or laptop screen doesn't count (`brain/screens.py`): the model that finds bodies knows
+a screen too, and he remembers where it stands. If he falls for it all the same, say "Rocky, that's the TV" while he
+looks at it.
+
 ### Only people nearby
 
 For about a minute after you say his name you needn't repeat it. So that he

@@ -164,6 +164,18 @@ class RememberTests(unittest.TestCase):
             self.assertFalse((Path(d) / "Felix").exists())
 
 
+class GalleryTests(unittest.TestCase):
+    def test_a_grainy_example_needs_more(self):
+        """Dim, grainy faces are all a little alike: an example from a sharp still must be more alike than a photo."""
+        me, rest = np.eye(128, dtype=np.float32)[:2]
+        face = 0.45 * me + np.sqrt(1 - 0.45 ** 2) * rest
+        for kind, name in (("given", "Alex"), ("still", None)):
+            g = people.Gallery(None)
+            g.add("Alex", me, kind)
+            self.assertEqual((g.match(face)[0], g.leaning(face)), (name, "Alex"))
+            self.assertEqual(g.match(me)[0], "Alex")
+
+
 class StillTests(unittest.TestCase):
     """Learning a face from sharp stills: only when it's clear whose it is."""
     ME, OTHER, NEW = np.eye(128, dtype=np.float32)[:3]

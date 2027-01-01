@@ -98,6 +98,7 @@ class Perception:
         self.talking: Callable[[], bool] = lambda: False   # main.py: he's talking, and may be stopped
         # main.py: when faces were last seen, and their boxes. From the tracker, whose detector finds them across the
         # room; the face model here loses them at half a meter or so.
+        self.on_screen: Callable[[object, float, float], bool] = lambda img, x, y: False    # main.py: that's on the TV
         self.heads: Callable[[], tuple[float, list]] = lambda: (0.0, [])
         self._held = 0                          # looks in a row with an open hand up while he talks
         self._frame_at = 0.0
@@ -198,6 +199,9 @@ class Perception:
                 self.boxes = hand_boxes
         if stop and self.on_gesture is not None:
             self.on_gesture("stop")
+        if waved and palm is not None and self.on_screen(img, palm * w, next(b[1] + b[3] / 2 for p, b, _ in hands if p)):
+            print("(saw a wave on a screen: not for him)")
+            waved = False
         if waved and self._event_at.get("wave", 0) < now - 3 and self.on_gesture is not None:
             self._event_at["wave"] = now
             self.on_gesture("wave")

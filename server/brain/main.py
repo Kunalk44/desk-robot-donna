@@ -2325,6 +2325,9 @@ def on_gaze(seen: tuple | None, now: float) -> None:
         opener.look(False, now)
         return
     spot, width = seen
+    if tracker is not None and now - tracker.on_tv[0] < 1.5 and name_at(spot, [(b, "TV") for b in tracker.on_tv[1]]):
+        opener.look(False, now)        # (a newsreader looks straight at him)
+        return
     known = people.recognizer
     opener.look(True, now, name_at(spot, known.labels) if now - known._last_look < 1.5 else "", width)
 
@@ -3979,6 +3982,17 @@ async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
         await send_to_robot({"type": "emotion", "name": "curious"})
         start_search(follow)
         return
+    if tracker is not None and re.fullmatch(config.THAT_IS_TV, normalize(question)):
+        if woke:
+            await wake_up()
+        faces_now = tracker.view.faces
+        shown = max(faces_now, key=lambda f: f.box[2] * f.box[3]) if faces_now else None
+        pan, tilt = (shown.pan, shown.tilt) if shown else (tracker.motion["pan"].head, tracker.motion["tilt"].head)
+        tracker.screens.told(pan, tilt, time.time())
+        tracker.last_spot = None
+        print(f"(told that there's a TV at pan {pan:.0f}, tilt {tilt:.0f}: nobody on it counts)")
+        start_search()
+        return
     if re.fullmatch(config.FIND_OTHER, normalize(question)) or (
             finder is not None and time.time() - finder.ended_at < OTHER_S
             and re.fullmatch(config.FIND_OTHER_AFTER, normalize(question))):
@@ -4137,6 +4151,7 @@ async def main() -> None:
     tracker.free = lambda: robot_socket is not None and not finder.active    # (he follows them while he talks, too)
     tracker.quiet = lambda: ears is not None and ears.hearing                 # (the servos hum)
     tracker.bodies = bodies.bodies.people
+    tracker.screens.find = bodies.bodies.look
     finder = Finder(tracker, send_to_robot)
     finder.memory = Places(places.FILE)
     finder.hold = lambda: body.hold(looked=False)   # (once he's found them, his head moves with what he says)
@@ -4163,6 +4178,8 @@ async def main() -> None:
     perception = Perception(eyes, lambda name: asyncio.run_coroutine_threadsafe(gesture_seen(name), loop))
     perception.awake = lambda: time.time() < awake_until
     perception.heads = lambda: tracker.seen_faces
+    perception.on_screen = lambda img, x, y: tracker.screens.point(
+        img, x, y, (tracker.motion["pan"].head, tracker.motion["tilt"].head))
     perception.talking = lambda: talking_reply is not None and talking_reply.interruptible
     perception.paused = lambda: ((ears is not None and ears.transcribing)
                                  or (body.moving() and not perception.talking())   # (moving: blur, fake waves)
