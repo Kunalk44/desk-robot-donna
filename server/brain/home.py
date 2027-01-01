@@ -19,8 +19,8 @@ Optional there: COZY_MUSIC (a Sonos favorite's name; default "jazz"), COZY_VOLUM
     python -m brain.home          what he can see and would use; changes nothing
     python -m brain.home cozy     do it now (also: lights, climate, music, off)
 
-Who may: someone who lives here, by voice; or, when they call him by name, with their face in view or seen just before
-(main.py decides).
+Who may: turning things on (cozy, a light, normal heat) anyone who says his name; turning things off takes someone who lives here:
+by voice, by their face in view or seen just before, or saying who they are in a voice like theirs (main.py decides).
 """
 
 from __future__ import annotations
@@ -263,6 +263,7 @@ class Home:
         self.turn = 0            # counts the questions
         self.on_scene = lambda which: None       # told which scene went out (devices.py)
         self.may = False         # whether whoever is asking now may (main.py, with each question)
+        self.everyday = False    # or may at least have what's harmless: cozy, lights on, normal heat, for anyone who calls him
         self.guest = False       # he knows who it is, and they don't live here
         self.only_on = False     # they asked to turn something on, now or just before: nothing goes off (new_turn)
         self._on_until = 0.0
@@ -276,8 +277,9 @@ class Home:
     def has_lights(self) -> bool:
         return self.govee.ready() or lan_lights.enabled()
 
-    def new_turn(self, may: bool, guest: bool = False, said: str = "") -> None:
+    def new_turn(self, may: bool, guest: bool = False, said: str = "", everyday: bool = False) -> None:
         with self.lock:
+            self.everyday = everyday
             now, said = time.monotonic(), said.lower()
             on, off = _TURN_ON.search(said) is not None, _TURN_OFF.search(said) is not None
             if on and not off:
@@ -495,11 +497,11 @@ class Home:
         """What the model calls (on a worker thread). Returns what happened, for the model, and what he says about it,
         word for word ("": the model finds the words)."""
         with self.lock:
-            if not self.may:
-                return ("Nothing done: you only do this for the crew who live here, and you can't tell that this is one "
-                        "of them."), LINES["guest" if self.guest else "who"]
             if self.only_on and args.get("action") == "off":
                 return NOT_OFF, LINES["on"]
+            if not self.may and not (self.everyday and args.get("action") == "cozy"):
+                return ("Nothing done: you only do this for the crew who live here, and you can't tell that this is one "
+                        "of them."), LINES["guest" if self.guest else "who"]
             if self._used:
                 return "You did that already for this question. Just say your line.", ""
             self._used = True
@@ -571,7 +573,9 @@ def good_night(norm: str) -> bool:
 
 LINES = {
     "none": "Problem. Nothing turn off. Do it by hand, then sleep.",
-    "who": "I not sure it is you. Look at me, say my name, ask again.",
+    "who": "Question: who is asking? Tell me your name.",        # (main.who_answered: then he does it)
+    "who no": "I still not sure it is you. Look at me, say my name, ask again.",
+    "look first": "One moment. I look who it is.",
     "on": "I not hear that good. You want cozy mode, question?",
     "guest": "Sorry. House I change only for my crew.",
     "who night": "I sleep. House stays on, I not sure it is you. Look at me, say it again.",

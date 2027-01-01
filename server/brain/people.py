@@ -65,6 +65,7 @@ STILL = "rocky-still-"           # a face cut from a sharp still, when they aske
 CACHE = ".faces.npz"   # in PEOPLE_DIR: each photo's face numbers, so photos aren't re-read every start
 
 MATCH = 0.40         # cosine similarity that counts as "same person" (SFace's own suggestion is 0.363; a bit stricter)
+UNLIKE_LOOKS = 3     # ... in this many looks (two a second)
 MAYBE_THEM = 0.30    # less alike than this to the person seen just before: somebody else (a guess, not measured)
 NOBODY = 0.15        # a clear face less alike than this to everyone he knows is somebody else ...
 CLEAR_PX = 90        # ... if it's this big (small or dim faces of people he knows score low too)
@@ -583,14 +584,17 @@ class Recognizer:
         if last is None:
             return None, 0.0, "none of the crew's faces lately"
         ours = [f[0] for f in looks[last].faces if f[0] and f[0].lower() in crew]
+        unlike = 0
         for k in looks[last:]:
             if any(f[0] and f[0].lower() not in crew for f in k.faces):
                 return None, 0.0, "a guest's face since"
             if k.total > 1 and (k.total > len(k.faces) or any(not f[0] for f in k.faces)):
                 return None, 0.0, "a face he doesn't know, next to another"
-            # (one face alone, turned away or badly lit, is often still them: only one unlike them is someone else)
-            if any(not f[0] and max(self.gallery.like(n, f[4], "given", "auto", "learned") for n in ours) < MAYBE_THEM
-                   for f in k.faces):
+            # (one face alone, turned away or badly lit, is often still them: only one unlike them is someone else, and that
+            # in more than a look or two: a blurred one of the same person on the sofa once took their word away)
+            unlike += any(not f[0] and max(self.gallery.like(n, f[4], "given", "auto", "learned") for n in ours) < MAYBE_THEM
+                          for f in k.faces)
+            if unlike >= UNLIKE_LOOKS:
                 return None, 0.0, "a face he doesn't know since"
         return ours[0], looks[last].at, ""
 
