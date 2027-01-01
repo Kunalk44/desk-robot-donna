@@ -683,6 +683,7 @@
           <h2 class="label"><span>Looked up online</span><span class="sonar-state" id="onlinestate">—</span></h2>
           <p id="onlinetask" class="hint"></p>
           <p id="onlinesay" aria-live="polite"></p>
+          <p id="onlinemore" class="hint" style="white-space:pre-line"></p>
           <ul class="results" id="onlinelinks"></ul>
           <p class="hint">Ask "<span data-robot-name>{name}</span>, look up …". His browser has no accounts: he can't log in, order, book or send anything.</p>
         </div>
@@ -1871,6 +1872,7 @@ const FaceKit = (() => {
     onlineSeen = key;
     $("onlinetask").textContent = a ? `${new Date(a.at * 1000).toLocaleString()}: ${a.task} (about $${a.usd.toFixed(2)})` : "Nothing yet.";
     $("onlinesay").textContent = a ? a.say : "";
+    $("onlinemore").textContent = a ? a.details : "";
     $("onlinelinks").replaceChildren(...(a ? a.links : []).filter(u => /^https?:\/\//.test(u)).map(u => {
       const li = document.createElement("li"), l = document.createElement("a");
       l.href = u; l.textContent = u.replace(/^https?:\/\/(www\.)?/, "").slice(0, 70); l.target = "_blank"; l.rel = "noopener noreferrer";
