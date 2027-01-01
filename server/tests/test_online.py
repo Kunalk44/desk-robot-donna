@@ -42,8 +42,7 @@ class SearchTests(unittest.TestCase):
         self.assertTrue(found.say.startswith("First the pick.") and found.say.endswith("today."))
         self.assertTrue(found.details.startswith("It hums") and found.details.endswith("C: 58 dollars"))
         self.assertNotIn("example", found.details)
-        self.assertIn("dashboard", online.note("x", found))
-        self.assertNotIn("dashboard", online.note("x", online.Found("Nine.")))
+        self.assertNotIn("dashboard", online.note("x", found))     # he never announces that there is more
 
     def test_a_paused_search_goes_on(self):
         a = api(answer(SEARCHED, stop="pause_turn"), answer(text("Nine o'clock.")))

@@ -868,9 +868,11 @@ limit, because the face, the voice, and the cost all depend on them. Add
 real exchanges that came out well to the examples at the bottom; they do
 more than the rules do.
 
-`REPLY_MAX_SENTENCES` in `config.py` caps how much he says per turn. The
-server cuts anything past it before it is spoken, except that an answer in
-short fragments (under `REPLY_FULL_WORDS`) may run to twice as many.
+`REPLY_SECONDS` in `config.py` is how long an ordinary answer may take to
+say. The prompt asks for two short sentences that fit, and the server leaves
+out a sentence that would go more than a quarter past it, before it is
+spoken. The time is estimated from the text with numbers written out
+(`spoken.py`). Stories and answers "in detail" have their own, longer limits.
 
 ### Change the voice
 
