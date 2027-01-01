@@ -1,4 +1,4 @@
-"""One thing at home by itself: "make the lamp blue", "TV lights to 20 percent", "heat to 21", "a bit warmer".
+"""One thing at home by itself: "make the lamp blue", "TV lights to 20 percent", "heat to 70", "a bit warmer".
 
 home.py does whole moods (cozy, good night, everything off); this changes single lights and air conditioners, by name,
 with the same keys, and only for the same people. Every device is one entry with a name and what it can do, whatever
@@ -83,9 +83,19 @@ def color(said: object) -> tuple[str, int | None, int | None]:
     raise Ask(f"no color called {name!r}: call again with its hex code, like #ff8800", "That color I not know.")
 
 
+def fahrenheit(unit: object = "") -> bool:
+    """Whether degrees are Fahrenheit: what they said, else the units set for the weather."""
+    return _plain(unit).startswith("f") if _plain(unit) else home.weather._home.get("units") != "c"
+
+
+def shown(c: int) -> str:
+    """Degrees C as they say them at home."""
+    return f"{round(c * 9 / 5 + 32) if fahrenheit() else c} degrees"
+
+
 def celsius(n: float, unit: object = "") -> tuple[int, str]:
-    """The degrees to send, and how to say them. Nobody heats a room to 45 C, so a big number is Fahrenheit."""
-    f = _plain(unit).startswith("f") or (not _plain(unit) and n >= 45)
+    """The degrees to send, and how to say them. Nobody heats a room to 45 C, so a big number is always Fahrenheit."""
+    f = fahrenheit(unit) or (not _plain(unit) and n >= 45)
     c = round((n - 32) * 5 / 9) if f else round(n)
     if not LOW_C <= c <= HIGH_C:
         low, high = (61, 86) if f else (LOW_C, HIGH_C)
@@ -448,13 +458,13 @@ class Devices:
         else:
             to = known["c"] if known else USUAL[mode]
             if by:
-                step = by * 5 / 9 if _plain(c.get("unit")).startswith("f") else by
+                step = by * 5 / 9 if fahrenheit(c.get("unit")) else by
                 step = round(step) or (1 if by > 0 else -1)
                 if not known or not known["on"]:
                     raise Ask("you don't know what it's set to now: ask for a number, then call again with temperature",
                               "How many degrees now, I not know. Tell me number.")
                 to = max(LOW_C, min(HIGH_C, to + step))
-            said = f"{round(to * 9 / 5 + 32)} degrees" if home.weather._home.get("units") == "f" else f"{to} degrees"
+            said = shown(to)
         fan = fan or (last["fan"] if last else "auto")
         what = {"heat": f"heat {said}", "cool": f"cool air {said}", "auto": f"auto {said}", "dry": "dry mode",
                 "fan": "only fan"}[mode] + (f", fan {fan}" if c.get("fan") else "")
@@ -514,7 +524,7 @@ class Devices:
         for ac in acs:
             last = self.last(ac)
             says.append(f"{ac['name']}: " + ("you never sent it anything" if not last else
-                        f"last sent {'off' if not last['on'] else last['mode'] + ' ' + str(last['c']) + ' C'} "
+                        f"last sent {'off' if not last['on'] else last['mode'] + ' ' + shown(last['c'])} "
                         f"{round((time.time() - last['at']) / 3600, 1)} hours ago (a wall remote may have changed it since)"))
         return "; ".join(says) or "nothing is set up"
 
@@ -596,9 +606,10 @@ class Devices:
                                  f"or dimmer with no number: {STEP} or -{STEP}"},
                     "follow_tv": {"type": "boolean", "description": "the TV lights: match the picture on the TV again"},
                     "temperature": {"type": "number", "description": "air conditioners: the degrees, as they said it"},
-                    "unit": {"type": "string", "enum": ["C", "F"], "description": "only if they said it"},
+                    "unit": {"type": "string", "enum": ["C", "F"], "description": "leave it out unless they "
+                             "said Celsius or Fahrenheit; they use " + ("Fahrenheit" if fahrenheit() else "Celsius")},
                     "warmer": {"type": "number", "description": "air conditioners: degrees more, or less with a minus. "
-                               "Warmer or cooler with no number: 1 or -1"},
+                               "Warmer or cooler with no number: " + ("2 or -2" if fahrenheit() else "1 or -1")},
                     "mode": {"type": "string", "enum": list(MODES), "description": "only if they said it"},
                     "fan": {"type": "string", "enum": list(FANS)}},
                 "required": ["device"]}}}}}}
