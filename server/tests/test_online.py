@@ -35,6 +35,16 @@ class SearchTests(unittest.TestCase):
         self.assertEqual(found.links, ["https://a.example/y", "https://b.example/x"])
         self.assertAlmostEqual(found.usd, 0.031)
 
+    def test_a_long_answer_goes_under_the_line(self):
+        long = "First the pick. " + "It hums at 23 decibels and costs 119.99 dollars today. " * 12
+        found = online.split(long + "\n---\n| B | $99 |\n- C: 58 dollars\nShop: https://a.example/y")
+        self.assertLessEqual(len(found.say), online.SAY_MAX)
+        self.assertTrue(found.say.startswith("First the pick.") and found.say.endswith("today."))
+        self.assertTrue(found.details.startswith("It hums") and found.details.endswith("C: 58 dollars"))
+        self.assertNotIn("example", found.details)
+        self.assertIn("dashboard", online.note("x", found))
+        self.assertNotIn("dashboard", online.note("x", online.Found("Nine.")))
+
     def test_a_paused_search_goes_on(self):
         a = api(answer(SEARCHED, stop="pause_turn"), answer(text("Nine o'clock.")))
         self.assertEqual(online.search("when", threading.Event(), a).say, "Nine o'clock.")
@@ -61,7 +71,7 @@ class OnlineTests(unittest.TestCase):
             raise online.NotFound("the search took too long")
         if task == "bug":
             raise KeyError("x")
-        return online.Found(f"answer to {task}", ["https://a.example"], 0.02)
+        return online.Found(f"answer to {task}", "Runner-up: B", ["https://a.example"], 0.02)
 
     def finish(self):
         self.go.set()

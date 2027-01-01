@@ -68,8 +68,10 @@ _ABOUT = """e => {
 TASK = """You work a web browser to find something out for a small talking robot. It is a clean browser with no accounts.
 
 Be quick: read pages with read_page, find or get_page_text, and take a screenshot only when that isn't enough. Use \
-web_search to find the right page to start from. Decline cookies, or close what's in the way. If a site blocks you or \
-wants a login, use another one. Some presses and fields are refused on purpose (buying, booking, logging in, sending, \
+web_search to find the right page to start from. Decline cookies, or close what's in the way. Some stores don't open \
+for you: don't try the same one twice, read its page with web_fetch or see what web_search says about it, or go to \
+another store. When they wanted several stores or brands compared, don't settle for one; if that's all you could reach, \
+say so. Some presses and fields are refused on purpose (buying, booking, logging in, sending, \
 personal details): don't look for a way around it; say what you found and what is left for the person to do. Stop as \
 soon as you can answer well.
 
@@ -230,7 +232,9 @@ class Browser(BetaAbstractBrowserToolset20260801):
         try:
             return super().execute(context, name, input)
         except PageError as e:
-            raise ToolError(f"That didn't work: {str(e).splitlines()[0][:200]}")
+            why = str(e).splitlines()[0][:200]
+            print(f"  browser: {name} failed: {why}")
+            raise ToolError(f"That didn't work: {why}")
 
     def navigate(self, context, input):
         page = self._page(input.tab_id, check=False)
@@ -457,7 +461,9 @@ def run(task: str, stop: threading.Event, api=None, open_browser=opened) -> onli
             model=config.ONLINE_MODEL, max_tokens=8000, max_iterations=config.ONLINE_BROWSER_STEPS,
             system=TASK + online.SYSTEM, output_config={"effort": "low"}, cache_control={"type": "ephemeral"},
             tools=[browser, {"type": "web_search_20260318", "name": "web_search", "max_uses": 5,
-                             "allowed_callers": ["direct"], **({"user_location": place} if place else {})}],
+                             "allowed_callers": ["direct"], **({"user_location": place} if place else {})},
+                   {"type": "web_fetch_20260318", "name": "web_fetch", "max_uses": 5, "allowed_callers": ["direct"],
+                    "max_content_tokens": 8000}],
             messages=[{"role": "user", "content": f"Now: {time.strftime('%A %Y-%m-%d %H:%M')}.\n\n{task}"}])
         try:
             for message in runner:
