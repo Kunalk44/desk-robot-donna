@@ -320,6 +320,7 @@ class Tracker:
         self._glued = 0          # turns in a row that left a face at the same spot in the picture
         self._spot: tuple[float, float, float] | None = None    # ... so it's no face: where, and ignored until when
         self.same = neck.same
+        self.elsewhere = neck.elsewhere
         self.clearly = neck.moved_clearly    # (before, after, boxes of people to leave out): what a failure needs
         self._img = None         # the newest picture, in color
         self._taken = 0.0        # ... and about when it was taken
@@ -893,7 +894,8 @@ class Tracker:
         real = (self._clear(before, gray) or (None,))[0]
         if real is not None:
             return real * -math.copysign(1, start) >= 0.5 * abs(start)
-        return True if alike is False and abs(start) > 35 else None     # (nothing in common: that's a big turn)
+        # Nothing in common: that's a big turn, if it isn't the light that changed.
+        return True if alike is False and abs(start) > 35 and self.elsewhere(before, gray) else None
 
     def put(self, pan: float) -> None:
         """The head is really there, whatever it was told."""

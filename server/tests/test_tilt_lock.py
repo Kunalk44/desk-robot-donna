@@ -111,10 +111,10 @@ class TiltLockTests(unittest.TestCase):
         async def sleep(seconds):
             now[0] += seconds
             look()
-            t.asleep = not wakes
+            main._wakes += wakes
         look()
         if not fresh:
-            t.view.at -= 5
+            t.view.at -= 15
 
         async def go():
             with mock.patch.object(main, "tracker", t), mock.patch.object(main.asyncio, "sleep", sleep), \
@@ -146,11 +146,27 @@ class TiltLockTests(unittest.TestCase):
         said = self.asleep_from(age=4.5)
         self.assertIn("no picture shows whether", said)
         self.assertIn("came too late", said)
-        self.assertEqual(self.socket.moves().count(("pan", 0)), 1)
+        self.assertEqual(self.socket.moves().count(("pan", 0)), 2)           # (once more, to be sure)
+
+    def test_his_head_comes_back_before_he_sleeps(self):
+        """2027-01-01: sent to the middle and put to sleep at once, he stayed turned to the sofa."""
+        def order():
+            return [(m["type"], m.get("deg", m.get("on"))) for m in self.socket.got if m["type"] in ("pan", "asleep")]
+        self.asleep_from()
+        self.assertEqual(order(), [("pan", 0), ("asleep", True)])
+        self.asleep_from(lost=1)
+        self.assertEqual(order(), [("pan", 0), ("pan", 0), ("asleep", True)])
+        for case in ({"lost": 9}, {"fresh": False}):             # still away, or unknown: he sleeps, then tries again
+            self.asleep_from(**case)
+            self.assertEqual(order()[-2:], [("asleep", True), ("pan", 0)], case)
+        self.asleep_from(wakes=True)                             # called meanwhile: he stays awake
+        self.assertEqual(order(), [("pan", 0)])
+        self.asleep_from(start=5.0)
+        self.assertEqual(order(), [("pan", 0), ("asleep", True)])
 
     def test_back_to_the_middle_to_sleep_is_checked(self):
         """2026-12-30: his neck missed that turn, no one noticed, and he woke up believing he looked straight ahead."""
-        for start, lost, sends, wakes_at in ((-60.0, 0, 1, 0.0), (-60.0, 1, 2, 0.0), (-60.0, 9, 2, -60.0), (10.0, 9, 1, 0.0)):
+        for start, lost, sends, wakes_at in ((-60.0, 0, 1, 0.0), (-60.0, 1, 2, 0.0), (-60.0, 9, 3, -60.0), (10.0, 9, 1, 0.0)):
             self.socket.got.clear()
             now = [1000.0]
             t = Tracker(None, lambda *a: None)
