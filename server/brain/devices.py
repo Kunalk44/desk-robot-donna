@@ -659,6 +659,9 @@ _LAMP = r"(?:lamps?|lambs?|lamb ?s|lam|lamp ?s)"
 _LIKE_LAMP = r"(?:live|lab|lap|lan|land|lump|limp|clamp|lent|glam|lame|ramp|damp|lamp and)"     # only for "on": that harms nothing
 _SWITCH = re.compile(rf"(?:please )?(?:(?:the|a|my) )?(?:(?P<sure>{_LAMP})|(?P<like>{_LIKE_LAMP})) (?P<way>on|off)(?: please| now)*")
 _LAMB = re.compile(rf"\b(?:lambs?|lam)\b(?! (?:chops?|curry|stew|shank|kebabs?|biryani|sauce))", re.IGNORECASE)
+# A color, last in a request about a light: "can you make the lamp boil?" (2027-01-01).
+_TINTED = re.compile(r"(\b(?:lamps?|lights?)\b(?: to| go| in)? )(?:(?P<blue>boil|boils|boiled|blew|bloo)|(?P<red>read))"
+                     r"(?=(?:\W+(?:please|now|rocky))*\W*$)", re.IGNORECASE)
 _TELLS = re.compile(r"(?:please |can you |could you )*(?:turn|switch|set|put|make|dim|brighten|change)\b")
 _SHORT = re.compile(r"(?:please )?(?:the |a |my )?(?P<what>\w+(?: \w+)?) (?P<way>on|off)(?: please| now)*")
 # Said for something else, or clear enough for the model.
@@ -667,6 +670,9 @@ _NOT_SHORT = re.compile(
     r"what|whats|who|why|how|i|im|you|we|they|he|she|it|its|that|thats|this|and|drop|take|took|show|back|day|days|"
     r"work|based|depends|focus|tv|t|television|music|sonos|song|heat|heating|heater|ac|air|fan|lights?|everything|all|"
     r"thermostat|cozy|watch|put|piss|fuck|see|call|called|catch|log|sign|logged|signed)\b")
+
+
+_SAID_TINT = re.compile(rf"\b(?:lamp|lights)\b ({'|'.join(sorted([*COLORS, *WHITES], key=len, reverse=True))})\b")
 
 
 def _bare(text: str) -> str:
@@ -682,7 +688,15 @@ def heard(question: str, d: Devices | None = None) -> str:
     m = _SWITCH.fullmatch(norm)
     if m and (m["sure"] or m["way"] == "on"):
         return f"Lamp {m['way']}."
-    return _LAMB.sub("lamp", question) if _TELLS.match(norm) else question
+    if not _TELLS.match(norm):
+        return question
+    return _TINTED.sub(lambda m: m[1] + ("blue" if m["blue"] else "red"), _LAMB.sub("lamp", question))
+
+
+def guessed(question: str, reply: str) -> bool:
+    """He gave a light a color whose name isn't in what was written down: maybe a word he mishears (study.py)."""
+    asked = set(_bare(question).split())
+    return any(not asked & set(name.split()) for name in _SAID_TINT.findall(reply.casefold()))
 
 
 def unclear(question: str, d: Devices | None = None) -> str:
