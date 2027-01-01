@@ -667,6 +667,16 @@
           </div>
           <p class="hint" id="hellonote"></p>
         </div>
+        <div class="card" id="studycard" hidden>
+          <h2 class="label"><span>What he learned</span><span class="sonar-state" id="studystate">—</span></h2>
+          <ul class="results" id="studyreports" aria-live="polite"></ul>
+          <h3 class="label">Lessons for himself</h3>
+          <ul class="results" id="studylist" aria-live="polite"></ul>
+          <p class="hint">Each night he looks back at his day: how often he woke by mistake, was corrected, or was asked
+            the same thing twice. From the exchanges that went wrong he writes lessons for himself, and they go into how
+            he answers. Those exchanges are deleted once studied. He never changes a setting himself: suggestions are
+            only listed here. Delete any lesson you disagree with.</p>
+        </div>
         <div class="card" id="memcard" hidden>
           <h2 class="label"><span>Long memory</span><span class="sonar-state" id="memstate">—</span></h2>
           <h3 class="label">People</h3>
@@ -1777,6 +1787,33 @@ const FaceKit = (() => {
     if (!items.length) { const li = document.createElement("li"); li.textContent = "Nothing remembered yet."; ul.append(li); }
   }
 
+  // ── nightly study ──────────────────────────────────────────────────────
+  let studyShown = "";
+  function renderStudy(st) {
+    $("studycard").hidden = !st || !st.on;
+    if (!st || !st.on) return;
+    const items = [...st.lessons.map(x => ({ id: x.id, text: x.text })),
+                   ...st.heard_as.map(x => ({ id: x.id, text: "Hears \u201c" + x.heard + "\u201d, means \u201c" + x.meant + "\u201d" }))];
+    const reports = [...(st.reports || [])].reverse();
+    $("studystate").textContent = reports.length ? "last studied " + reports[0].date : "no day studied yet";
+    const key = items.map(i => i.id).join() + "|" + reports.map(r => r.date + r.at).join();
+    if (key === studyShown) return;
+    studyShown = key;
+    $("studyreports").replaceChildren(...reports.map(r => {
+      const li = document.createElement("li");
+      li.textContent = r.date + ": " + r.score + ((r.suggestions || []).length ? " Suggestions: " + r.suggestions.join(" ") : "");
+      return li;
+    }));
+    const ul = $("studylist");
+    ul.replaceChildren(...items.map(i => {
+      const li = document.createElement("li"), span = document.createElement("span"), b = document.createElement("button");
+      span.textContent = i.text; b.type = "button"; b.textContent = "Delete";
+      b.onclick = () => act("study", { delete: i.id }, "Deleted");
+      li.append(span, " ", b); return li;
+    }));
+    if (!items.length) { const li = document.createElement("li"); li.textContent = "No lessons yet."; ul.append(li); }
+  }
+
   // ── focus mode ─────────────────────────────────────────────────────────
   const mmss = s => Math.floor(s / 60) + ":" + String(Math.floor(s % 60)).padStart(2, "0");
   const focusHint = $("focusnote").innerHTML;
@@ -1885,7 +1922,7 @@ const FaceKit = (() => {
     const pc = s.computer?.last;
     if (pc && pcSeen !== undefined && pc[1] !== pcSeen) toast(`${NAME} on your computer: ${pc[0]}`);
     pcSeen = pc ? pc[1] : null;
-    renderFocus(s.focus); renderHello(s.first_hello); renderMemory(s.memory); renderOnline(s.online); renderRoutines(s.habits);
+    renderFocus(s.focus); renderHello(s.first_hello); renderMemory(s.memory); renderOnline(s.online); renderRoutines(s.habits); renderStudy(s.study);
     const linked = !!s.robot, fresh = s.frame_age_s != null && s.frame_age_s < 3;
     $("link").textContent = linked ? "on WiFi" : "not connected"; $("link").className = "v" + (linked ? " good" : " warn");
     $("fps").textContent = fresh ? s.fps + " fps" : "no signal"; $("fps").className = "v" + (fresh ? "" : " warn");

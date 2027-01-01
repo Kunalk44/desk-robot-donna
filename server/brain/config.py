@@ -111,6 +111,10 @@ ONLINE_BROWSER_STEPS = 40                 # which also ends after this many turn
 ONLINE_BROWSER_USD = 0.50                 # or once it has cost this much
 ONLINE_AN_HOUR = {"search": 30, "browser": 6}
 
+# The nightly study session (study.py): the model that looks back at his day and writes his lessons. One call a night,
+# so a stronger, slower model than MODEL costs little here. "" = MODEL. STUDY=off in server/.env turns the study off.
+STUDY_MODEL = os.environ.get("STUDY_MODEL") or ""
+
 # WebSocket port the robot connects to.
 PORT = 8765
 
