@@ -264,6 +264,8 @@ class Home:
         self.on_scene = lambda which: None       # told which scene went out (devices.py)
         self.may = False         # whether whoever is asking now may (main.py, with each question)
         self.guest = False       # he knows who it is, and they don't live here
+        self.only_on = False     # they asked to turn something on, now or just before: nothing goes off (new_turn)
+        self._on_until = 0.0
         self._used = True        # once per question: a model that repeats itself doesn't
         self._asks = dict.fromkeys(PARTS, 0)     # which request is the newest for each part: an older one that is
                                                  # still going (or its second infrared command) stops there
@@ -274,8 +276,15 @@ class Home:
     def has_lights(self) -> bool:
         return self.govee.ready() or lan_lights.enabled()
 
-    def new_turn(self, may: bool, guest: bool = False) -> None:
+    def new_turn(self, may: bool, guest: bool = False, said: str = "") -> None:
         with self.lock:
+            now, said = time.monotonic(), said.lower()
+            on, off = _TURN_ON.search(said) is not None, _TURN_OFF.search(said) is not None
+            if on and not off:
+                self._on_until = now + ON_S
+            elif _DONE.search(said):
+                self._on_until = 0.0
+            self.only_on = now < self._on_until
             self.may, self.guest, self._used = may, guest, False
             self.turn += 1
 
@@ -489,6 +498,8 @@ class Home:
             if not self.may:
                 return ("Nothing done: you only do this for the crew who live here, and you can't tell that this is one "
                         "of them."), LINES["guest" if self.guest else "who"]
+            if self.only_on and args.get("action") == "off":
+                return NOT_OFF, LINES["on"]
             if self._used:
                 return "You did that already for this question. Just say your line.", ""
             self._used = True
@@ -509,6 +520,16 @@ class Home:
             out += f"STILL GOING, so you don't know yet, and you must say so: {', '.join(going)}. "
         line = short_line(result, action == "off")
         return out + (f"Tell them just this: \"{line}\" Heating commands go one way: sent, never sure to be running."), line
+
+
+# "Turn on ..." never ends in something going off, however the rest of it was written down ("turn on closing mode" once
+# switched the whole house off), and neither does a "yes" soon after it: only words for off do.
+ON_S = 120.0
+_TURN_ON = re.compile(r"\b(?:turn|turns|turned|switch|put|start|activate)\b(?: \w+){0,4}? on\b|\b(?:start|activate)\b")
+_TURN_OFF = re.compile(r"\b(?:off|shut|stop|kill)\b")
+_DONE = re.compile(r"\b(?:off|out|shut|stop|kill|leaving|leave|bed|sleep|night|bye|goodbye|undo|cancel)\b|[\u0900-\u097f\u0a00-\u0a7f]")
+NOT_OFF = ("Nothing done, and nothing may go off: they asked to turn something ON, and you likely misheard what. Don't offer to "
+           "turn anything off. If they say it was cozy mode, call home with action cozy.")
 
 
 # ── What you say, without the model ─────────────────────────────────────────
@@ -551,6 +572,7 @@ def good_night(norm: str) -> bool:
 LINES = {
     "none": "Problem. Nothing turn off. Do it by hand, then sleep.",
     "who": "I not sure it is you. Look at me, say my name, ask again.",
+    "on": "I not hear that good. You want cozy mode, question?",
     "guest": "Sorry. House I change only for my crew.",
     "who night": "I sleep. House stays on, I not sure it is you. Look at me, say it again.",
     "guest night": "I sleep. House I turn off only for my crew.",
@@ -597,7 +619,8 @@ TOOL = {"type": "function", "function": {
                    "action cozy when someone tells you they just came home and wants it nice, or asks in any words to "
                    "make the place cozy, warm or comfortable, or to put the cozy lights or the heat on. It picks heat or "
                    "cooling by the weather itself. Call it with off when they ask to turn things off, are leaving, or go "
-                   "to bed. Only for a request they are making right now, to you: not for talk about homes, stories, a "
+                   "to bed; never for a \"turn on\": \"closing mode\" is cozy mode, misheard. Only for a request "
+                   "they are making right now, to you: not for talk about homes, stories, a "
                    "TV, or a question, and not for one light, a color, a brightness or a number of degrees: that's home_device. \"I'm home\" alone: greet them and ask if they want it cozy. You can do this "
                    "yourself: it needs no computer and no switch. It takes a few seconds, so say nothing before you "
                    "call it.",

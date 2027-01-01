@@ -542,6 +542,8 @@ class Devices:
         if not changes:
             return f"How it is now: {self.status()}. Nothing was changed.", ""
         with h.lock:
+            if h.only_on and any(isinstance(c, dict) and c.get("power") == "off" for c in changes):
+                return home.NOT_OFF, home.LINES["on"]
             if self._turn == turn:
                 return "You did that already for this question. Just say your line.", ""
             self._turn = turn
