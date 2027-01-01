@@ -190,6 +190,7 @@ class View:
     faces: list[Face] = field(default_factory=list)
     gray: object = None      # the picture itself, for neck.py ...
     img: object = None       # ... and in color, for bodies.py
+    taken: float = 0.0       # about when it was taken (0: long before it arrived)
 
 
 @dataclass
@@ -322,6 +323,7 @@ class Tracker:
         self.clearly = neck.moved_clearly    # (before, after, boxes of people to leave out): what a failure needs
         self._img = None         # the newest picture, in color
         self._taken = 0.0        # ... and about when it was taken
+        self._stale = False      # ... which was long ago
         self._check: Move | None = None      # a turn whose pictures are still being compared, while he goes on
         self._steered: tuple[float, float] | None = None    # when and where he last turned after them
         self.seen_faces: tuple[float, list] = (0.0, [])    # when he last saw any faces, and their boxes in the picture
@@ -919,6 +921,7 @@ class Tracker:
                 self._aim_ahead(time.time())
                 continue
             jpeg, seen_at, taken_at = self.eyes.jpeg, self.eyes.frame_at, getattr(self.eyes, "taken_at", None)
+            self._stale = getattr(self.eyes, "stale", False)
             if not jpeg:
                 continue
             img = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
@@ -1045,7 +1048,8 @@ class Tracker:
             self._crowd_at = now
         if rested and not self.walking:
             self._spots.extend((seen_at - late, f.pan) for f in faces)
-        self.view = View(self.view.seq + 1, seen_at, still, looked, faces, gray, img)
+        self.view = View(self.view.seq + 1, seen_at, still, looked, faces, gray, img,
+                         0.0 if self._stale else seen_at - late)
         if not (self.enabled or self.attending):
             self.face, self._chase = None, None
             return None

@@ -895,10 +895,16 @@ def _turned_away() -> tuple | None:
     picture to compare with later."""
     if tracker is None or robot_socket is None or tracker.asleep:
         return None
-    pan = tracker.motion["pan"].head
-    if abs(pan) < HOME_FROM or not tracker.view.still or time.time() - tracker.view.at > 2.0 or tracker.view.gray is None:
+    pan, view = tracker.motion["pan"].head, tracker.view
+    if abs(pan) < HOME_FROM:
+        print(f"asleep: not checking that his head comes back: it should be near the middle already ({pan:.0f})")
         return None
-    return tracker.view.gray, pan
+    why = "no picture from before" if view.gray is None else "his last picture is too old" \
+        if time.time() - view.at > 2.0 else "his head was still moving" if not view.still else ""
+    if why:
+        print(f"asleep: can't check that his head comes back from about {pan:.0f}: {why}")
+        return None
+    return view.gray, pan
 
 
 async def _settle_asleep(high: tuple | None, turned: tuple | None) -> None:
@@ -917,25 +923,30 @@ async def _home_asleep(before, start: float) -> None:
     """The neck sometimes misses a turn. If the pictures show him where he was, he's sent to the middle once more, when the
     servo has let go. If they can't tell, the first picture after he wakes may (tracker.home_from)."""
     for last in (False, True):
-        there = time.time() + tracker.arrival_in()
-        seen, seq, no = 0, tracker.view.seq, 0
+        # (the second time he's told where he's thought to be already, so the turn back has to be reckoned here)
+        there = time.time() + (abs(start) / 100 if last else tracker.arrival_in())
+        seen, seq, no, old = 0, tracker.view.seq, 0, 0
         while time.time() < there + 3.0 and seen < 2 and no < 4:
             await asyncio.sleep(0.05)
             if not tracker.asleep or tracker.home_from is None:
-                return                           # (awake again, or sent somewhere else)
+                print("asleep: awake again before it was clear whether his head came back to the middle")
+                return                           # (or sent somewhere else)
             view = tracker.view
-            if view.seq == seq or view.at < there + 0.7:
+            if view.seq == seq:
                 continue
             seq = view.seq
+            if view.taken < there + 0.3:         # (by when it was taken: a late one still shows the old view)
+                old += view.at >= there + 0.7
+                continue
             home = tracker.came_home(before, start, view.gray)
             seen, no = (seen + 1, 0) if home else (0, no + (home is False))
         if seen >= 2:
             tracker.home_from = None
-            if last:
-                print("asleep: his head came back to the middle the second time")
+            print(f"asleep: his head came back to the middle from about {start:.0f}" + (", the second time" if last else ""))
             return
         if no < 4:
-            print("asleep: no picture shows whether his head came back to the middle")
+            print("asleep: no picture shows whether his head came back to the middle" +
+                  (f" ({old} came too late)" if old else ""))
             return
         print(f"asleep: his head is still at about {start:.0f}, not in the middle" + (": giving up" if last else
                                                                                    ": once more"))
@@ -943,6 +954,7 @@ async def _home_asleep(before, start: float) -> None:
             return
         await asyncio.sleep(max(0.0, there + config.TILT_AGAIN_S - time.time()))
         if not tracker.asleep:
+            print("asleep: awake again before his head was sent to the middle once more")
             return
         await send_to_robot({"type": "pan", "deg": 0})
 
