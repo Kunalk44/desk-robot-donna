@@ -59,7 +59,7 @@ from .body import Body
 from .dance import Dancer, length as dance_length
 from .turn import SileroVAD
 from .thinking import Interrupted, RobotBrain, from_us
-from .ears import Ears, addressed, almost_his_name, asks_sleep, clear_request, crowd_gate, like_his_name
+from .ears import Ears, addressed, almost_his_name, asks_sleep, clear_request, clock, crowd_gate, like_his_name
 from .ears import normalize, strip_wake_word
 from .eyes import Eyes, rotate_jpeg, upright
 from . import closer, places
@@ -3385,7 +3385,6 @@ async def doze_loop() -> None:
 CALLED_S = config.CALLED_S   # s after "hey Rocky" that what you say next still goes with it
 _called_at = 0.0     # when you last said just that
 _call_until = 0.0    # until then, whoever last said his name is heard from where they are...
-_question_until = 0.0     # he was still looking for you when that time ran out: until then it goes on
 _call_floor = 0.0    # ...down to this level
 _crowd_floor = 0.0   # talk without his name has to be this loud: he was last called over a TV or music this loud
 _named_turn = -1.0   # when the turn began in which the ears caught his name over other sound
@@ -3400,7 +3399,7 @@ MUSIC_DOWN_S = 8.0   # after his answer, so you can follow up without his name
 def nearby_floor(at: float | None = None) -> float:
     """How loud talk that began at `at` (now) has to be to count as nearby (0 = any)."""
     at = at or time.time()
-    if ears is None or ears.source != "robot" or at - _called_at < CALLED_S or at < _question_until:
+    if ears is None or ears.source != "robot" or at - _called_at < CALLED_S:
         return 0.0       # (his name was all they said so far: what comes next counts, however softly it's said)
     if at < _call_until:
         return max(min(config.NEARBY_LEVEL, _call_floor), _crowd_floor)
@@ -3446,15 +3445,36 @@ _name_log: asyncio.Task | None = None
 MOTOR_OFF_S = 1.5    # the firmware holds the head this long after a turn before it lets go of the motor
 
 
-def _keep_waiting() -> None:
-    """The look round after a bare "hey Rocky" is over and nothing was asked yet. His motors may have drowned it out, so
-    the time for the question goes on until his head has been still for a while."""
-    global _question_until, _call_until
-    if not isinstance(ears, Ears):
-        return
-    until = finder.hush_until
-    _question_until, _call_until = max(_question_until, until), max(_call_until, until)
-    ears.expect_question(until - time.time())
+class HeadLog:
+    """When his head turned, from the angles it's sent to (all its turns: looking round, following, gestures). For the
+    log: is it his motors that hide a soft voice? Only reads the tracker, whose own thread moves the angles on."""
+
+    def __init__(self) -> None:
+        self.axes = dict(tracker.motion) if tracker is not None else {}
+        self.aims = {axis: m.target for axis, m in self.axes.items()}
+        self.times: list[float] = []         # each look ...
+        self.did: list[str] = []             # ... and what his head was doing
+        self.turns: list[list] = []          # when, until, axis, from, to (following someone is one long one)
+        self._until = -1e9
+
+    def look(self, now: float) -> None:
+        for axis, m in self.axes.items():
+            if (aim := m.target) != (was := self.aims[axis]):
+                until = now + abs(aim - m.pos) / m.speed + m.speed / m.accel     # (about: speeding up, and slowing down)
+                last = next((t for t in reversed(self.turns) if t[2] == axis), None)
+                if last is not None and now <= last[1]:
+                    last[1], last[4] = until, aim
+                else:
+                    self.turns.append([now, until, axis, was, aim])
+                self._until, self.aims[axis] = max(self._until, until), aim
+        self.times.append(now)
+        self.did.append("turning" if now < self._until else "just stopped" if now - self._until < MOTOR_OFF_S else "still")
+
+    def at(self, when: float) -> str:
+        return self.did[max(0, bisect.bisect(self.times, when) - 1)] if self.did else "still"
+
+    def said(self) -> str:
+        return ", ".join(f"{clock(a)}-{clock(b)[-4:]} {axis} {was:.0f} to {aim:.0f}" for a, b, axis, was, aim in self.turns) or "none"
 
 
 def _expect_question() -> None:
@@ -3463,22 +3483,15 @@ def _expect_question() -> None:
     if not isinstance(ears, Ears):
         return
     ears.expect_question()
-    began = time.time()
-    moves: list[tuple[float, str]] = []
+    head = HeadLog()
 
     async def report() -> None:
-        turning = -1e9       # until then
-        axes = list(tracker.motion.values()) if tracker is not None else []
-        aims = [m.target for m in axes]
-        while (now := time.time()) < max(began + CALLED_S, _question_until):
-            for i, m in enumerate(axes):     # (only read here: the camera's thread moves them on)
-                if (aim := m.target) != aims[i]:
-                    turning = max(turning, now + abs(aim - m.pos) / m.speed + m.speed / m.accel)
-                    aims[i] = aim
-            moves.append((now, "turning" if now < turning else "just stopped" if now - turning < MOTOR_OFF_S else "still"))
+        until = time.time() + CALLED_S
+        while (now := time.time()) < until:
+            head.look(now)
             await asyncio.sleep(0.05)
-        head = lambda at: moves[max(0, bisect.bisect(moves, (at, "~")) - 1)][1]
-        print(f"  (the {time.time() - began:.0f} s after his name: {ears.since_name(head)})")
+        print(f"  (the {CALLED_S:.0f} s after his name: {ears.since_name(head.at)})")
+        print(f"  (his head's turns in that time: {head.said()})")
     if _name_log is not None:
         _name_log.cancel()
     _name_log = asyncio.ensure_future(report())
@@ -3720,8 +3733,6 @@ async def _next_heard() -> tuple[str, float, float, float, float] | None:
 def look_for_talker(called: bool, question: str = "") -> bool:
     """Someone is talking to him: turn to them (finder.py), unless they're asking about what he sees now, or he was
     told where to look. True if his head is on its way, or on someone already."""
-    if finder is not None:
-        finder.awaits(called and not question)
     if finder is None or not config.FACE_TALKER or head_held or (question and wants_camera(question)):
         return False
     if finder.facing():
@@ -3781,7 +3792,6 @@ async def voice_loop() -> None:
 
 
 async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
-    global _question_until
     global awake_until, _called_at, _music_down_until, _guessing, _in_talk, _checking_until, _checks, _doubts, _unsure, _weak_at
     _guessing = _in_talk = _unsure = False
     text, started_at, ended_at, heard_at, level = item
@@ -3839,10 +3849,10 @@ async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
         await _maybe_a_call(text, started_at, level)
         return
     # "Hey Rocky." and then the rest often arrive as two sentences: just called counts as called.
-    called = woke or started_at - _called_at < CALLED_S or started_at < _question_until
+    called = woke or started_at - _called_at < CALLED_S
     if woke:
         _weak_at = ended_at if how == "begins" and weak and not question and started_at >= awake_until else -1e9
-    elif started_at < (max(_weak_at + CALLED_S, _question_until) if _weak_at > 0 else 0) and not clear_request(text):
+    elif started_at - _weak_at < CALLED_S and not clear_request(text):
         print("(his name was faint, and this doesn't ask for anything: still listening)")
         return
     show = await look_at_tv(0.5 if woke else 2.5)
@@ -3996,7 +4006,7 @@ async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
     if (searching or (_stopped_him_at and started_at < _stopped_him_at + 3)) and _JUST_STOP.fullmatch(normalize(question)):
         await send_to_robot({"type": "emotion", "name": "neutral"})
         return           # they only wanted him quiet: he is
-    _called_at = _question_until = 0.0     # that was the question: the next thing said without his name is a follow-up
+    _called_at = 0.0     # that was the question: the next thing said without his name is a follow-up
     try:
         # (over a show he stays with them too: _doubts ends that if it was the show)
         stay = why.endswith("over the TV") and not _guessing
@@ -4089,6 +4099,7 @@ async def main() -> None:
     body = Body(send_to_robot, tracker)
     tracker.needed = lambda: watcher.active
     tracker.free = lambda: robot_socket is not None and not finder.active    # (he follows them while he talks, too)
+    tracker.quiet = lambda: ears is not None and ears.hearing                 # (the servos hum)
     tracker.bodies = bodies.bodies.people
     finder = Finder(tracker, send_to_robot)
     finder.memory = Places(places.FILE)
@@ -4098,8 +4109,6 @@ async def main() -> None:
     finder.knows = lambda: people.recognizer.ready and bool(people.recognizer.gallery.names)
     finder.hot = lambda: camera_pace.hot
     finder.listening = lambda: ears is not None and ears.hearing
-    finder.still = _keep_waiting
-    tracker.quiet = finder.quiet     # (the servos hum)
     finder.started = lambda: send_camera_rate(only_if_changed=True)
     dancer = Dancer(send_to_robot, tracker)
     dancer.ready = lambda: not thinking and not speaking_now()
@@ -4113,7 +4122,7 @@ async def main() -> None:
                         if current_emotion == "sleepy" else "dancing" if dancer.dancing else "watching something"
                         if watcher.active else "the head is switched off" if head_off() else "")
     body.hot = lambda: camera_pace.hot
-    body.listening = finder.quiet
+    body.listening = lambda: ears is not None and ears.hearing
     eyes.has_annotator = True
     perception = Perception(eyes, lambda name: asyncio.run_coroutine_threadsafe(gesture_seen(name), loop))
     perception.awake = lambda: time.time() < awake_until

@@ -233,6 +233,9 @@ class TrackerTests(unittest.TestCase):
         big_w, big_h = w / k, h / k
         box = tuple(int(v * k) for v in (0.7 * big_w, 0.45 * big_h, 90, 110))
         f = t._face(box, w, h, 0.0, 0.0)
+        when, known = t.recognized
+        self.assertEqual((when, known.name), (now, "Alex"))
+        self.assertAlmostEqual(known.pan, spot.pan, delta=0.5)
         self.assertAlmostEqual(f.pan, spot.pan, delta=0.5)
         self.assertAlmostEqual(f.tilt, spot.tilt, delta=0.5)
 
@@ -244,7 +247,7 @@ class TrackerTests(unittest.TestCase):
         ok, jpeg = cv2.imencode(".jpg", np.zeros((1200, 1600, 3), np.uint8))
         t.closer.arrived(jpeg.tobytes(), now)
         t._sharp_still(now)
-        self.assertEqual((len(t.people.stills), t.closer.spots), (1, []))
+        self.assertEqual((len(t.people.stills), t.closer.spots, t.recognized), (1, [], None))
 
 
 class StillSim(Sim):
@@ -271,7 +274,18 @@ class StillSim(Sim):
                 faces = [Face((0, 0, 90, 110), p.pan + m, p.tilt, p.pan - pan, p.tilt - tilt) for p in seen]
                 t.closer.told([(f, 1, True) for f in faces], self.now)
                 t.closer.judged(faces, [(p.name, False) for p in seen], self.now)
+                known = [f for f, p in zip(faces, seen) if p.name]
+                if known:
+                    known[0].name = next(p.name for p in seen if p.name)
+                    t.recognized = self.now, known[0]
         super().step(dt)
+
+
+class FadingSim(StillSim):
+    """... and once a still is asked for, the small pictures don't show the face any more: too small, too dim."""
+    def picture(self):
+        boxes, pose, bodies = super().picture()
+        return ([] if self.stills else boxes), pose, bodies
 
 
 class FindTests(unittest.TestCase):
@@ -284,6 +298,26 @@ class FindTests(unittest.TestCase):
                 self.assertEqual(found, "Alex", (where, play))
                 self.assertLess(took, 9, (where, play))
                 self.assertEqual(sim.tracker.who, "Alex")
+
+    def test_the_still_counts_when_the_small_pictures_lose_the_face(self):
+        """2026-12-31: a still had shown them, facing him, and the look round ended with "did not find anyone"."""
+        for where in (0, 25, -70, 90):
+            for bodies in (False, True):
+                sim = FadingSim([Person("Alex", where, clear=0.0, size=36)], see_bodies=bodies)
+                sim.run(0.2)
+                found, took = sim.find()
+                self.assertEqual(found, "Alex", (where, bodies))
+                self.assertLess(took, 9)
+                self.assertLess(abs(sim.head() - where), 17)
+
+    def test_a_still_of_someone_else_or_from_before_does_not_end_it(self):
+        for name, ago in (("Sam", 0.0), ("Alex", 5.0)):
+            sim = Sim([Person("Alex", 80)])
+            sim.finder.speaker = lambda: "Alex"
+            sim.run(1)
+            sim.tracker.recognized = sim.now - ago, Face((0, 0, 36, 44), -60.0, 15.0, 0.0, 0.0, name)
+            self.assertEqual(sim.find()[0], "Alex")
+            self.assertLess(abs(sim.head() - 80), 17)
 
     def test_two_on_the_sofa(self):
         for wanted, other in (("Alex", "Sam"), ("Sam", "Alex")):

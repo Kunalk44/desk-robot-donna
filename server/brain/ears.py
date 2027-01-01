@@ -83,6 +83,11 @@ def crowd_gate(call: float, background: float) -> float:
     return min((call * background) ** 0.5, 0.6 * call)
 
 
+def clock(at: float) -> str:
+    """16:38:04.6, for the log."""
+    return time.strftime("%H:%M:%S", time.localtime(at)) + f".{int(at * 10) % 10}"
+
+
 class Segmenter:
     """Feed float32 audio in (any block size); get whole turns (numpy arrays) out.
 
@@ -156,11 +161,8 @@ class Segmenter:
         if hasattr(self.vad, "reset"):
             self.vad.reset()
 
-    def expect_question(self, more: float = 0.0) -> None:
-        """Someone said his name and nothing else yet. more: still nothing, so go on for that long."""
-        if more:
-            self._eager_until = max(self._eager_until, time.time() + more)
-            return
+    def expect_question(self) -> None:
+        """Someone said his name and nothing else yet."""
         self._since_name = []
         self._eager_until = time.time() + config.CALLED_S
 
@@ -175,7 +177,7 @@ class Segmenter:
         for at, prob, _ in got:
             second = int(at - got[0][0])
             by_second[second] = max(by_second.get(second, 0.0), prob)
-        return (f"{len(got) * CHUNK_SECONDS:.1f} s of sound, speech score at most {best[1]:.2f} (at level {best[2]:.4f}; "
+        return (f"from {clock(got[0][0])}, {len(got) * CHUNK_SECONDS:.1f} s of sound, speech score at most {best[1]:.2f} (at level {best[2]:.4f}; "
                 f"{config.CALLED_VAD} starts a turn), loudest {max(g[2] for g in got):.4f}, score by second "
                 + " ".join(f"{p:.2f}" for p in by_second.values()) + self._by_head(got, head))
 
@@ -186,9 +188,14 @@ class Segmenter:
         parts: dict[str, list[tuple[float, float]]] = {}
         for at, prob, level in got:
             parts.setdefault(head(at), []).append((prob, level))
-        return "".join(f"; head {how} {len(p) * CHUNK_SECONDS:.1f} s: usually {float(np.median([x[1] for x in p])):.4f} loud, "
-                       f"at most {max(x[1] for x in p):.4f}, score at most {max(x[0] for x in p):.2f}"
-                       for how, p in parts.items())
+        usual = lambda levels: float(np.median(levels))
+        out = ""
+        for how, p in parts.items():
+            said = [level for prob, level in p if prob >= config.CALLED_VAD]
+            out += (f"; head {how} {len(p) * CHUNK_SECONDS:.1f} s: usually {usual([x[1] for x in p]):.4f} loud, at most "
+                    f"{max(x[1] for x in p):.4f}, score at most {max(x[0] for x in p):.2f}, "
+                    + (f"{len(said) * CHUNK_SECONDS:.1f} s of speech at {usual(said):.4f}" if said else "no speech"))
+        return out
 
     def apply_config(self) -> None:
         """Re-read the timing knobs from config (they can change at runtime)."""
@@ -690,8 +697,8 @@ class Ears:
         """Speech is going on right now (a turn is open)."""
         return self._segmenter.speaking
 
-    def expect_question(self, more: float = 0.0) -> None:
-        self._segmenter.expect_question(more)
+    def expect_question(self) -> None:
+        self._segmenter.expect_question()
 
     def since_name(self, head: Callable[[float], str] | None = None) -> str:
         return self._segmenter.since_name(head)

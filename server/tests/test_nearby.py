@@ -152,17 +152,8 @@ class SegmenterTests(unittest.TestCase):
                 seg.push(np.full(VAD_CHUNK, level, dtype=np.float32))
         turned = seg._since_name[19][0]
         said = seg.since_name(lambda at: "turning" if at <= turned else "still")
-        self.assertIn("head turning 0.6 s: usually 0.0600 loud, at most 0.0600, score at most 0.00", said)
-        self.assertIn("head still 0.6 s: usually 0.0020 loud", said)
-
-    def test_more_time_for_the_question_never_shortens_it(self):
-        seg = Segmenter(lambda c: 0.0, None)
-        seg.expect_question()
-        until = seg._eager_until
-        seg.expect_question(3)
-        self.assertEqual(seg._eager_until, until)
-        seg.expect_question(20)
-        self.assertGreater(seg._eager_until, until + 7)
+        self.assertIn("head turning 0.6 s: usually 0.0600 loud, at most 0.0600, score at most 0.00, no speech", said)
+        self.assertIn("head still 0.6 s: usually 0.0020 loud, at most 0.0020, score at most 0.30, 0.6 s of speech at 0.0020", said)
 
     def turn(self, level, floor):
         starts = []

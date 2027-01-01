@@ -280,6 +280,7 @@ class Tracker:
         #                          how far he was turned, until it's clear that he got there
         self._size = (0, 0)
         self.people = None   # main.py: people.recognizer, which says who each face is
+        self.recognized: tuple[float, Face] | None = None   # whom the last sharp still that told showed, and when
         self.closer = Closer()   # sharp stills for faces he can't place, and who sits where
         self._lost_reported = True
         self._where: tuple[float, float] | None = None   # where the face it follows was last
@@ -981,6 +982,14 @@ class Tracker:
             if rested:
                 self.closer.judged(faces, [(n, k > 0 and nobody(score, px, to)) for (n, score, _, _, k), px, to
                                            in zip(who, sizes, facing)], now)
+                known = [f for f, (n, *_) in zip(faces, who) if n]
+                for f, (n, *_) in zip(faces, who):
+                    f.name = n
+                if known:
+                    small = 1.0 if self.view.gray is None else self.view.gray.shape[1] / w      # (as in a small picture)
+                    best = max(known, key=lambda f: f.box[2] * f.box[3])
+                    best.box = tuple(int(v * small) for v in best.box)
+                    self.recognized = now, best
             say(f"closer look ({w}x{h}, light {img.mean():.0f}): " + (", ".join(
                 f"{n or 'can not tell'} ({score:.2f}, {px} px, {'facing' if to else 'turned away'}, {k} together)"
                 for (n, score, _, _, k), px, to in zip(who, sizes, facing)) or "no face"))
