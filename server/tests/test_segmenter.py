@@ -69,6 +69,14 @@ class SegmenterSensitivityTests(unittest.TestCase):
         self.feed(0.3, 20)
         self.assertFalse(self.segmenter.speaking)
 
+    def test_a_breath_after_his_name(self):
+        sure = type("Judge", (), {"last_ms": 0.0, "complete_probability": lambda self, sound: 0.9})()
+        for why, name, pause, turns in (("his name, a breath, the request", True, 18, 1), ("his name, and nothing for long", True, 40, 2),
+                                        ("something else", False, 18, 2)):
+            self.segmenter.judge, self.segmenter.only_name = sure, lambda sound: name
+            got = self.feed(0.9, 15) + self.feed(0.0, pause) + self.feed(0.9, 50) + self.feed(0.0, 60)
+            self.assertEqual(len(got), turns, why)
+
     def test_live_threshold_changes_affect_an_open_turn(self):
         self.feed(0.45)
         config.VAD_THRESHOLD = 0.6
