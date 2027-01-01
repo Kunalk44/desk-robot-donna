@@ -882,29 +882,55 @@ async def fall_asleep() -> None:
         await set_tracking(False)
     await set_head_held(False)
     high = tracker.high_picture() if tracker is not None else None
-    turned = _turned_away()
     global _dozing, _camera_on_until
-    if turned is not None:                               # the camera stays on until it's clear that he came back
-        _camera_on_until = time.time() + HOME_CHECK_S
-    await send_to_robot({"type": "pan", "deg": 0})
+    if tracker is not None and robot_socket is not None and not tracker.asleep and \
+            abs(tracker.motion["pan"].head) >= HOME_FROM:
+        _camera_on_until = time.time() + HOME_CHECK_S    # until it's clear that he came back
+        wakes = _wakes
+        await _fresh_picture()
+        if _wakes != wakes:
+            _camera_on_until = 0.0
+            return                                       # (called again meanwhile)
+    turned = _turned_away()
+    away = turned is not None
+    sent = await send_to_robot({"type": "pan", "deg": 0})
     await send_to_robot({"type": "tilt", "deg": 0})
     if tracker is not None:
-        tracker.note_pose(pan=0, tilt=0, sure=True)      # (the robot centers it by itself)
-        tracker.home_from = turned
+        # (the robot centers it by itself. Turned away, the check below says whether he came back, not the tracker)
+        tracker.note_pose(pan=0, tilt=0, sure=True, judge=not away)
+        tracker.home_from = None
+    if away:
+        tracker.unsure = turned[1]
+        print(f"asleep: first his head back to the middle from about {turned[1]:.0f}" + ("" if sent else
+              " (not sent: his neck is being left alone, or he isn't connected)"))
+        _dozing = asyncio.create_task(_settle_asleep(high, turned, _wakes))
+        return
     await send_to_robot({"type": "asleep", "on": True})
-    if high is not None or turned is not None:
-        _dozing = asyncio.create_task(_settle_asleep(high, turned))
+    if high is not None:
+        _dozing = asyncio.create_task(_level_asleep(*high))
 
 
 _dozing: asyncio.Task | None = None      # (kept, so it isn't thrown away half-way)
-_camera_on_until = 0.0                   # asleep, but his camera is needed until then
+_wakes = 0                               # how often he was woken: going to sleep ends there
+_camera_on_until = 0.0                   # dozing off, but his camera is needed until then
 HOME_CHECK_S = 12.0      # at most this long, to see whether his head came back to the middle
 HOME_FROM = 20.0         # ... if it was turned at least this far (deg)
+FRESH_PICTURE_S = 1.0    # he waits this long for one
+HOME_PICTURE_S = 10.0    # ... and the picture to compare with is at most this old, if he hasn't moved since
+
+
+async def _fresh_picture() -> None:
+    """A picture to compare with, if the last one is old (a sharp still stops the stream for a while)."""
+    until = time.time() + FRESH_PICTURE_S
+    if time.time() - tracker.view.at > 1.0:
+        await send_camera_rate()
+        while time.time() < until and time.time() - tracker.view.at > 1.0:
+            await asyncio.sleep(0.05)
 
 
 def _turned_away() -> tuple | None:
-    """If his head is turned well away from the middle: a picture from there, and how far. None if it isn't, or there's no
-    picture to compare with later."""
+    """If his head is turned well away from the middle: a picture from there (None: there's none to compare with later),
+    and how far. None if it isn't turned."""
     if tracker is None or robot_socket is None or tracker.asleep:
         return None
     pan, view = tracker.motion["pan"].head, tracker.view
@@ -912,39 +938,56 @@ def _turned_away() -> tuple | None:
         print(f"asleep: not checking that his head comes back: it should be near the middle already ({pan:.0f})")
         return None
     why = "no picture from before" if view.gray is None else "his last picture is too old" \
-        if time.time() - view.at > 2.0 else "his head was still moving" if not view.still else ""
+        if time.time() - view.at > HOME_PICTURE_S else "his head was still moving" if not view.still or \
+        tracker.turn_failed() is None else ""
     if why:
         print(f"asleep: can't check that his head comes back from about {pan:.0f}: {why}")
-        return None
-    return view.gray, pan
+    return None if why else view.gray, pan
 
 
-async def _settle_asleep(high: tuple | None, turned: tuple | None) -> None:
-    """He went to sleep: did his head come back to the middle, and down?"""
+async def _settle_asleep(high: tuple | None, turned: tuple, wakes: int) -> None:
+    """He's going to sleep with his head turned away: first back to the middle, with his eyes still open, and only then
+    asleep (that slows down his chip and his WiFi: 2027-01-01 he stayed turned away, whatever the reason)."""
     global _camera_on_until
+    home = None
     try:
-        if turned is not None:
-            await _home_asleep(*turned)
+        async with (body.hold(looked=False) if body is not None else _no_hold()):
+            home = await _home_first(*turned, wakes)
+    except Exception as e:                       # (whatever goes wrong there, he does go to sleep)
+        print(f"asleep: checking his head: {e}")
     finally:
         _camera_on_until = 0.0
+    if _wakes != wakes:
+        return
+    await send_to_robot({"type": "asleep", "on": True})
+    if not home and turned[0] is not None:
+        tracker.home_from = turned               # (the first picture after he wakes may tell)
+    if not home:                                 # not known to be back: once more when the servo has let go
+        await asyncio.sleep(config.TILT_AGAIN_S)
+        if tracker.asleep and _wakes == wakes and abs(tracker.pan) <= 1:
+            print("asleep: his head sent to the middle again, to be sure")
+            await send_to_robot({"type": "pan", "deg": 0})
     if high is not None:
         await _level_asleep(*high)
 
 
-async def _home_asleep(before, start: float) -> None:
-    """The neck sometimes misses a turn. If the pictures show him where he was, he's sent to the middle once more, when the
-    servo has let go. If they can't tell, the first picture after he wakes may (tracker.home_from)."""
+async def _home_first(before, start: float, wakes: int) -> bool | None:
+    """Is his head back in the middle? The neck sometimes misses a turn. If the pictures show him where he was, he's sent
+    there once more, when the servo has let go. None: they can't tell."""
     for last in (False, True):
         # (the second time he's told where he's thought to be already, so the turn back has to be reckoned here)
         there = time.time() + (abs(start) / 100 if last else tracker.arrival_in())
         seen, seq, no, old = 0, tracker.view.seq, 0, 0
-        while time.time() < there + 3.0 and seen < 2 and no < 4:
+        while time.time() < there + (0.5 if before is None else 3.0) and seen < 2 and no < 4:
             await asyncio.sleep(0.05)
-            if not tracker.asleep or tracker.home_from is None:
+            if _wakes != wakes:
                 print("asleep: awake again before it was clear whether his head came back to the middle")
-                return                           # (or sent somewhere else)
+                return None
+            if abs(tracker.pan) > 1:
+                print("asleep: his head was sent somewhere else before it was clear whether it came back to the middle")
+                return None
             view = tracker.view
-            if view.seq == seq:
+            if before is None or view.seq == seq:
                 continue
             seq = view.seq
             if view.taken < there + 0.3:         # (by when it was taken: a late one still shows the old view)
@@ -952,23 +995,26 @@ async def _home_asleep(before, start: float) -> None:
                 continue
             home = tracker.came_home(before, start, view.gray)
             seen, no = (seen + 1, 0) if home else (0, no + (home is False))
+        if before is None:
+            return None                          # (said already)
         if seen >= 2:
-            tracker.home_from = None
+            tracker.unsure = None
             print(f"asleep: his head came back to the middle from about {start:.0f}" + (", the second time" if last else ""))
-            return
+            return True
         if no < 4:
             print("asleep: no picture shows whether his head came back to the middle" +
                   (f" ({old} came too late)" if old else ""))
-            return
+            return None
         print(f"asleep: his head is still at about {start:.0f}, not in the middle" + (": giving up" if last else
                                                                                    ": once more"))
         if last:
-            return
+            return False
         await asyncio.sleep(max(0.0, there + config.TILT_AGAIN_S - time.time()))
-        if not tracker.asleep:
+        if _wakes != wakes:
             print("asleep: awake again before his head was sent to the middle once more")
-            return
+            return None
         await send_to_robot({"type": "pan", "deg": 0})
+    return None
 
 
 async def _level_asleep(before, start: float) -> None:
@@ -991,6 +1037,8 @@ async def _level_asleep(before, start: float) -> None:
 
 async def wake_up() -> None:
     """Eyes open (the face replaces the clock screen)."""
+    global _wakes
+    _wakes += 1
     study.day.woke()
     if finder is not None:
         finder.memory.recheck()      # (someone may have picked him up meanwhile)

@@ -79,6 +79,28 @@ class PlacesTests(unittest.TestCase):
                        for i, pan in enumerate((0, 0, -30, -60)))
             self.assertEqual((gone, p.last == {}), (bool(turned), bool(turned)), (turned, light, person))
 
+    def test_a_head_that_may_not_have_come_back_isnt_a_turned_base(self):
+        """2027-01-01: he woke looking at the sofa, thought he looked ahead, and forgot where he sees people."""
+        for real in (-92, 0):
+            sim = Sim([])
+            t, f, m = sim.tracker, sim.finder, sim.finder.memory
+            sim.run(2)
+            for pan in (-90, -60, -30, 0, 30, 60, 90):
+                m.look(pan, marks(pan), sim.now)
+            m.saw("Alex", -90, 15, sim.now)
+            before = set(m.marks)
+            m.recheck()
+            t.unsure = -95.0
+            for i in range(3):
+                t.view.gray, t.view.seq, t.view.still = view(real, 140, seed=20 + i)[0], t.view.seq + 1, True
+                t.view.at = sim.now
+                if i == 0:                   # (until it's clear, whom he sees isn't kept)
+                    f.note_places()
+                asyncio.run(f.notice())
+            self.assertEqual((m.last["Alex"][0], set(m.marks)), (-90, before), real)
+            self.assertIsNone(t.unsure, real)
+            self.assertLess(abs(t.pan - real), 6, real)
+
     def test_a_plain_wall_or_another_room_takes_nothing_away(self):
         p = Places()
         p.look(0, marks(0), self.now)
