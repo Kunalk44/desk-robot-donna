@@ -915,11 +915,11 @@ After "Hey Rocky" alone, one request counts if it's at least 40% as loud as the 
 - it comes right after his answer, about as loud as the call, with someone in view.
 
 The last two are guesses: after two in a row (one of the last kind) he wants his name or a voice he knows again, so a
-show can't keep a talk with him going. 
-
-With or without a TV, unless he's sure whose voice it is, the language model may find that the words
-make no sense as something said to him: then he says nothing. Talk doesn't stop him while he answers, only a raised hand does. He asks the
+show can't keep a talk with him going. Talk doesn't stop him while he answers, only a raised hand does. He asks the
 Apple TV whether it's on, not whether something plays: a paused show counts too.
+
+With or without a TV, unless he's sure whose voice it is, the language model may find that the words make no sense as
+something said to him: then he says nothing.
 
 What he still gets wrong:
 
