@@ -29,7 +29,7 @@ from difflib import SequenceMatcher
 
 import numpy as np
 
-from . import config
+from . import config, phrases
 from .turn import VAD_CHUNK, SileroVAD, SmartTurn
 
 SAMPLE_RATE = 16_000
@@ -1063,6 +1063,9 @@ class Ears:
         print(f"  (turn: {segmenter.last_decision}; transcribed{heard_in} in {time.time() - t0:.2f}s; "
               f"level {segmenter.level:.4f})")
         self._check_faint(text, utterance)
+        if (said := phrases.fix(text)) != text:
+            print(f"  (written down as \"{text}\": that's \"{said}\")")
+            text = said
         if strip_wake_word(text)[0]:
             segmenter.newest.clear()     # heard already: not again by _listen_for_name
         if text:
