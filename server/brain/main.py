@@ -49,7 +49,7 @@ import time
 import numpy as np
 import websockets
 
-from . import appletv, arrival, bodies, catchphrases, computer, config, days, decisions, drawing, faces, home, interrupt, mouth, music, \
+from . import appletv, arrival, bodies, catchphrases, computer, config, days, decisions, devices, drawing, faces, home, interrupt, mouth, music, \
     neck, people, personality, pictionary, settings, updates, weather
 from . import focus as focus_mode
 from . import memory
@@ -1299,6 +1299,8 @@ ABILITIES = {
     "apple_tv": lambda args: (lambda told, line: (told, None, False, line) if line else (told, None))(
         *appletv.controller.ability(args)),
     "home": lambda args: (lambda told, line: (told, None, False, line))(*home.controller.ability(args)),
+    "home_device": lambda args: (lambda told, line: (told, None, False, line) if line else (told, None))(
+        *devices.controller.ability(args)),
 }
 
 
@@ -4083,7 +4085,7 @@ async def main() -> None:
         print(f"long memory ({memory.MODE}): {len(memory.store.notes)} notes, {len(memory.store.summaries)} summaries")
     brain = RobotBrain(
         ABILITIES, quick=computer.QUICK | music.QUICK | appletv.QUICK,
-        extra_tools=lambda: [weather.tool(), days.TOOL] + music.tools() + appletv.tools() + home.tools() + music.beside(computer.tools(computer.controller)) + (
+        extra_tools=lambda: [weather.tool(), days.TOOL] + music.tools() + appletv.tools() + home.tools() + devices.tools() + music.beside(computer.tools(computer.controller)) + (
             [focus_mode.TOOL, watch_mode.TOOL] if decisions.available() else []) + (
             [people.TOOL] if people.recognizer.enabled else []) + (   # both need the Decisions API
             [memory.TOOL] if memory.ENABLED else []),
@@ -4091,7 +4093,8 @@ async def main() -> None:
         # result, or the answer)
         unsayable=lambda sentence: game.playing and pictionary.names(game.secret, sentence),
         wordless=lambda: {"pictionary"} if game.playing else (
-            {"home"} if home.controller.wanted() and home.about_home(normalize(eyes.last_heard or "")) else set()),
+            {"home", "home_device"} if devices.controller.wanted() and (
+                home.about_home(n := normalize(eyes.last_heard or "")) or devices.about_one(n)) else set()),
         extra_prompt=lambda: first_hello.persona() + memory.store.prompt(memory.context))
     tracker = Tracker(eyes, lambda p, t, on: loop.call_soon_threadsafe(head_moves.put_nowait, (p, t, on)))
     tracker.tilt_locked = current_settings["rocky"]["tilt_locked"]
@@ -4148,6 +4151,7 @@ async def main() -> None:
     music.controller.start()
     appletv.controller.start()
     home.controller.resume()
+    devices.controller.warm()
     arrival.start()
     focus.frame = eyes.latest
     focus.busy = focus_busy

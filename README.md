@@ -574,6 +574,27 @@ if nobody else showed up since and the voice doesn't sound like someone else.
 Saying who you are doesn't count. Heating commands go out over infrared, so he
 knows they were sent, not that the unit heard.
 
+### One light, or the heat to a number
+
+"Make the lamp blue", "TV lights to 20 percent", "dim the lights", "heat to 21",
+"a bit warmer", "AC off", "TV lights, follow the TV": one thing at a time, or
+several in one sentence. He says what was done, and "sent" when nothing can
+confirm it. Ask "how is the lamp set?" and he looks. For the same people as
+cozy, and with the same keys:
+- **Lights** with LAN Control on go over your WiFi, and the light confirms it.
+  Others, like a sync box, need a Govee key in `GOVEE_LIGHT_KEY`. That one is
+  used only here, so cozy keeps its shortcuts.
+- **Heating and cooling** go through the air conditioner remotes in the SwitchBot
+  app, 16 to 30 C (61 to 86 F; a number of 45 or more counts as Fahrenheit).
+  Infrared goes one way, so "a bit warmer" starts from what he last sent, not
+  from a change on the wall remote. `AC_ROOMS` in `server/.env` tells him which
+  rooms a remote reaches. Two units on one remote, or
+  two remotes with the same name, can't be set apart: give each its own name. He
+  assumes your scenes set 23 (Heat Boost), 22 (Heat) and 24 (Cool): if yours
+  differ, change `SCENE_SETS` in `brain/home.py`.
+
+`python -m brain.devices` lists what he can control, without changing anything.
+
 ### Your Apple TV
 
 "Turn on the TV", "open YouTube on the TV", "pause the TV", "TV a lot louder":
