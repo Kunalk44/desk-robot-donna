@@ -475,6 +475,12 @@ class Recognizer:
     def wants_look(self, now: float) -> bool:
         return self.enabled and self.ready and now - self._last_look >= LOOK_EVERY
 
+    def knows(self, img, row) -> bool:
+        """Is this the face of someone he knows? (For one that seems to be on TV: screens.py.)"""
+        if not (self.enabled and self.ready) or min(row[2], row[3]) < MIN_FACE_PX:
+            return False
+        return self.gallery.match(self.faces.feature(img, row))[0] is not None
+
     def see(self, img, rows, now: float | None = None) -> None:
         """One frame and its YuNet face rows (from the tracker's detector): note who's there."""
         now = now or time.time()

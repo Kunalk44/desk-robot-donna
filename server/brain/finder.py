@@ -535,6 +535,7 @@ class Finder:
             marks = await run(None, neck.landmarks, view.gray, people)
             if m.look(pan, marks, now):
                 t.last_spot = None
+                t.screens.forget()
                 say("(his base was turned: he forgets where he saw people)")
         await run(None, m.save, now)
 

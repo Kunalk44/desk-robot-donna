@@ -447,6 +447,10 @@ FIND_OTHER = (_NO + r"(?:turn (?:all the way )?around|(?:(?:look|turn|go|check|t
               r"wrong (?:side|way|direction))(?: (?:rocky|please|now|again))*")
 # ... and these, only right after a search (main.OTHER_S): "that's not me".
 FIND_OTHER_AFTER = _NO + r"(?:not me|not there|wrong|(?:that is|that.?s|it.?s|i am|i.?m) not (?:me|there|here))(?: rocky)*"
+# "That's the TV": whoever he's looking at is on a screen (screens.py).
+THAT_IS_TV = (_NO + r"(?:(?:that is|that.?s|it.?s|this is|you.?re looking at|you are looking at|stop (?:looking|staring) at|"
+              r"(?:do not|don.?t) look at|ignore) (?:only |just )?(?:the |a |my |our )?(?:tv|t v|television|telly|screen)"
+              r"(?: screen)?)(?: (?:not (?:me|us|a person)|rocky|please|now|again))*")
 SEARCH_PROMISE = r"\b(?:search\w*|look|looking|find|finding|scan\w*|hunt\w*|seek\w*|check|checking)\b"
 SEARCH_YOU = r"\b(?:search\w*|look|looking|scan\w*|hunt\w*) (?:around )?for you\b|\bfind you(?: now| again)?$"
 SEARCH_DENIED = r"\b(?:not|no|never|cannot|can.?t|won.?t|don.?t|didn.?t|if|you find|you look|when)\b"
