@@ -97,6 +97,20 @@ MODEL = os.environ.get("LLM_MODEL") or "anthropic/claude-haiku-5.5"
 # option; without it a question with a picture can come back empty); other providers get nothing.
 LLM_REASONING = False
 
+# Looking things up online (brain/online.py), with Anthropic's web search, and his own browser for longer tasks
+# (brain/browser.py). ONLINE=off in server/.env turns both off, ONLINE_BROWSER=off the browser. A search costs about 2
+# to 5 cents, a browser task about 10 to 50.
+ONLINE = os.environ.get("ONLINE", "on").strip().lower() not in ("off", "0", "false", "no")
+ONLINE_BROWSER = os.environ.get("ONLINE_BROWSER", "on").strip().lower() not in ("off", "0", "false", "no")
+ONLINE_BROWSER_SHOW = os.environ.get("ONLINE_BROWSER_SHOW", "off").strip().lower() in ("on", "1", "true", "yes")
+ONLINE_MODEL = os.environ.get("ONLINE_MODEL") or "claude-sonnet-5-6"
+ONLINE_PRICES = (2.0, 10.0, 2.5, 0.1)     # $ per million tokens of that model: read, written, cached, read from the cache
+ONLINE_SEARCH_S = 40.0                    # s for a search ...
+ONLINE_BROWSER_S = 300.0                  # ... and for a browser task,
+ONLINE_BROWSER_STEPS = 40                 # which also ends after this many turns of the model
+ONLINE_BROWSER_USD = 0.50                 # or once it has cost this much
+ONLINE_AN_HOUR = {"search": 30, "browser": 6}
+
 # The nightly study session (study.py): the model that looks back at his day and writes his lessons. One call a night,
 # so a stronger, slower model than MODEL costs little here. "" = MODEL. STUDY=off in server/.env turns the study off.
 STUDY_MODEL = os.environ.get("STUDY_MODEL") or ""
@@ -298,7 +312,9 @@ OPENERS_ASLEEP = False   # also while he's asleep: his camera then comes on brie
 OPENERS_OFF_PHRASES = ["stop starting conversations", "don't start conversations", "do not start conversations",
                        "only talk when i talk to you", "only speak when i speak to you"]
 OPENERS_ON_PHRASES = ["start conversations again", "you can start conversations", "you may start conversations"]
-HUSH_PHRASES = ["be quiet", "stop talking", "quiet please", "leave me alone", "shut up", "not now"]   # for an hour
+HUSH_PHRASES = ["be quiet", "stop talking", "quiet please", "leave me alone", "shut up", "not now"]
+# ... asked for just that (ears.asks_quiet), he goes quiet at once, without a word, until someone says his name. He starts
+# no conversation for an hour after any sentence with one of them.
 SLEEP_PHRASES = [        # asking for any of these puts him to sleep until the next "hey <name>" (ears.asks_sleep)
     f"{_NAME} sleep",
     f"{_NAME} go to sleep",
@@ -451,6 +467,10 @@ FIND_OTHER = (_NO + r"(?:turn (?:all the way )?around|(?:(?:look|turn|go|check|t
               r"wrong (?:side|way|direction))(?: (?:rocky|please|now|again))*")
 # ... and these, only right after a search (main.OTHER_S): "that's not me".
 FIND_OTHER_AFTER = _NO + r"(?:not me|not there|wrong|(?:that is|that.?s|it.?s|i am|i.?m) not (?:me|there|here))(?: rocky)*"
+# "That's the TV": whoever he's looking at is on a screen (screens.py).
+THAT_IS_TV = (_NO + r"(?:(?:that is|that.?s|it.?s|this is|you.?re looking at|you are looking at|stop (?:looking|staring) at|"
+              r"(?:do not|don.?t) look at|ignore) (?:only |just )?(?:the |a |my |our )?(?:tv|t v|television|telly|screen)"
+              r"(?: screen)?)(?: (?:not (?:me|us|a person)|rocky|please|now|again))*")
 SEARCH_PROMISE = r"\b(?:search\w*|look|looking|find|finding|scan\w*|hunt\w*|seek\w*|check|checking)\b"
 SEARCH_YOU = r"\b(?:search\w*|look|looking|scan\w*|hunt\w*) (?:around )?for you\b|\bfind you(?: now| again)?$"
 SEARCH_DENIED = r"\b(?:not|no|never|cannot|can.?t|won.?t|don.?t|didn.?t|if|you find|you look|when)\b"

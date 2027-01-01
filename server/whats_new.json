@@ -10,5 +10,7 @@
   {"id": 9, "says": "Say hey Rocky, then take a breath. No need to rush. I hear what you ask next, soft or loud."},
   {"id": 11, "says": "When the TV is on, you can talk to me without my name now. Look at me when you talk. The show, I ignore."},
   {"id": 12, "says": "Just say Rocky, and then what you want. No hey needed now. Anybody can call me, I wake up."},
-  {"id": 13, "says": "You say you go to sleep, I stay awake now. Only when you tell me, I sleep. And TV talk that makes no sense, I let go."}
+  {"id": 13, "says": "You say you go to sleep, I stay awake now. Only when you tell me, I sleep. And TV talk that makes no sense, I let go."},
+  {"id": 14, "says": "Say be quiet, or never mind, or that is the TV. I stop, not one word more. Say my name, I am back."},
+  {"id": 15, "says": "I go online now. Ask me to look up anything. I search, you wait little bit, I tell you."}
 ]

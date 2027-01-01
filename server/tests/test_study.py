@@ -197,5 +197,30 @@ class WhatHeUses(Base):
         self.assertEqual(self.study.lessons[-1]["text"], f"Lesson number {study.MAX_LESSONS + 3}")
 
 
+class TogetherTests(unittest.TestCase):
+    """With the habits (habits.py) and the lessons kept by day (memory.py)."""
+
+    def test_the_night_knows_the_lessons_of_the_day(self):
+        notes = [{"text": "Cozy means the lamps.", "kind": "lesson"}, {"text": "Secret rule.", "kind": "lesson", "private": True},
+                 {"text": "Alex likes tea.", "kind": "like"}]
+        asked = []
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(memory.store, "notes", notes):
+            s = study.Study(Path(d))
+            (Path(d) / study.FOLDER).mkdir()
+            (Path(d) / study.FOLDER / "day-2027-01-02.json").write_text('{"counts": {"requests": 3}}')
+            s.run(lambda prompt: asked.append(prompt) or "{}", "2027-01-02")
+        self.assertIn("Cozy means the lamps.", asked[0])
+        self.assertNotIn("Secret rule", asked[0])
+        self.assertNotIn("likes tea", asked[0])
+
+    def test_forget_everything_about_me_reaches_both(self):
+        from brain import main
+        with mock.patch.object(main.knowing.ability, "forget") as known, \
+                mock.patch.object(main.habits.store, "forget_person", return_value=4) as asked:
+            self.assertEqual(main.forgot_person("Alex"), 4)
+        known.assert_called_once_with("Alex")
+        asked.assert_called_once_with("Alex")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -2,7 +2,11 @@
 
 Kept only when all of this holds:
 - the sentence was said to him and he answered it (never talk he let pass, never the TV),
-- he was sure who said it, and that person lives here (the owner or the household in the settings): never a guest,
+- he knows who said it, and that person lives here (the owner or the household in the settings): never a guest.
+  "Knows" is one of: sure by voice and face as for everything personal; the only face in view during the sentence,
+  recognized, with nobody unknown beside it; they said who they are; or (`settle`) a sentence he answered without
+  knowing whose it was turns out, within HOLD_S, to be in the same voice as one he is sure of (SAME_VOICE). Without
+  one of these it is dropped. The index says which it was (`by`), so training can weigh the sure ones more.
 - it isn't about health, money or codes (`memory.sensitive`), and it's no longer than MAX_SECONDS.
 Every sentence he hears waits in memory (RAM) for at most HOLD_S; if nothing has said "keep" by then, it's gone.
 Nothing is written before that.
@@ -38,6 +42,7 @@ HOLD_S = 90.0             # a sentence waits this long in RAM for the word to ke
 HOLD_MOST = 12            # and no more than this many wait at once
 MAX_SECONDS = 15.0
 MIN_SECONDS = 0.4
+SAME_VOICE = 0.50         # a voice print as alike as this to a sure sentence's: the same person (as who.SAME_VOICE)
 MAX_MB = float(os.environ.get("CLIPS_MAX_MB") or 300)
 KEEP_DAYS = float(os.environ.get("CLIPS_DAYS") or 30)
 
@@ -85,8 +90,37 @@ class Clips:
             self.waiting.pop(key)
 
     # ── from the brain: this one was for him, and he knows whose it is ─────
+    def hold(self, started_at: float | None, print_, text: str = "") -> bool:
+        """He answered it but doesn't know whose it was. With a voice print it may wait (its HOLD_S from when it was
+        heard) for a sure sentence in the same voice; without one it is dropped now."""
+        if started_at is None:
+            return False
+        with self.lock:
+            held = self.waiting.get(started_at)
+            if held is None:
+                return False
+            if print_ is None or not ENABLED:
+                self.waiting.pop(started_at)
+                return False
+            held[1]["_print"], held[1]["_text"] = np.asarray(print_, dtype=np.float32), text
+        return True
+
+    def settle(self, who: str, print_, lives_here: bool, now: float | None = None) -> int:
+        """He is sure `who` just spoke, in this voice: answered sentences still waiting that sound the same are
+        theirs. Returns how many were kept."""
+        if print_ is None or not who:
+            return 0
+        now = now or time.time()
+        mine = np.asarray(print_, dtype=np.float32)
+        with self.lock:
+            self._drop_old(now)
+            same = [k for k, (_, info, _) in self.waiting.items()
+                    if info.get("_print") is not None and info["_print"].shape == mine.shape
+                    and float(info["_print"] @ mine) >= SAME_VOICE]
+        return sum(self.keep(k, who, lives_here, "", now, by="the same voice as a sure sentence") for k in same)
+
     def keep(self, started_at: float | None, who: str | None, lives_here: bool, text: str = "",
-             now: float | None = None) -> bool:
+             now: float | None = None, by: str = "sure") -> bool:
         """He answered the sentence that began at `started_at`, and is sure `who` said it. Queued for writing if
         they live here and it isn't sensitive; in every other case the sound is dropped now."""
         if started_at is None:
@@ -96,12 +130,13 @@ class Clips:
         if held is None or not ENABLED or not who or not lives_here or not _safe(who):
             return False
         sound, info, _ = held
-        words = " ".join(str(info.get(k) or "") for k in ("written", "text")) + " " + (text or "")
+        text = text or info.get("_text") or ""
+        words = " ".join(str(info.get(k) or "") for k in ("written", "text")) + " " + text
         if memory.sensitive(words):
             return False
         meta = {"who": who, "at": started_at, "seconds": round(len(sound) / RATE, 2),
                 "level": info.get("level"), "score": info.get("score"), "written": info.get("written") or "",
-                "text": info.get("text") or text or "", "how": info.get("how") or "", "meant": ""}
+                "text": info.get("text") or text or "", "how": info.get("how") or "", "meant": "", "by": by}
         self.jobs.put((sound, meta, now or time.time()))
         if self.threaded:
             self._start()

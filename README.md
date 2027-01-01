@@ -574,6 +574,28 @@ if nobody else showed up since and the voice doesn't sound like someone else.
 Saying who you are doesn't count. Heating commands go out over infrared, so he
 knows they were sent, not that the unit heard.
 
+### One light, or the heat to a number
+
+"Make the lamp blue", "TV lights to 20 percent", "dim the lights", "heat to 70",
+"a bit warmer", "AC off", "TV lights, follow the TV": one thing at a time, or
+several in one sentence. He says what was done, and "sent" when nothing can
+confirm it. Ask "how is the lamp set?" and he looks. For the same people as
+cozy, and with the same keys:
+- **Lights** with LAN Control on go over your WiFi, and the light confirms it.
+  Others, like a sync box, need a Govee key in `GOVEE_LIGHT_KEY`. That one is
+  used only here, so cozy keeps its shortcuts.
+- **Heating and cooling** go through the air conditioner remotes in the SwitchBot
+  app, 61 to 86 F (16 to 30 C), in the units set for the weather. The remotes
+  only know whole degrees C, so Fahrenheit goes to the nearest of those.
+  Infrared goes one way, so "a bit warmer" starts from what he last sent, not
+  from a change on the wall remote. `AC_ROOMS` in `server/.env` tells him which
+  rooms a remote reaches. Two units on one remote, or
+  two remotes with the same name, can't be set apart: give each its own name. He
+  assumes your scenes set 23 (Heat Boost), 22 (Heat) and 24 (Cool): if yours
+  differ, change `SCENE_SETS` in `brain/home.py`.
+
+`python -m brain.devices` lists what he can control, without changing anything.
+
 ### Your Apple TV
 
 "Turn on the TV", "open YouTube on the TV", "pause the TV", "TV a lot louder":
@@ -646,6 +668,33 @@ accounts):
    Computer says "Key found".
 
 Without a key he opens Spotify's search for you to pick from.
+
+### Let him look things up online
+
+"Rocky, look up when the pharmacy closes", "who won last night?", "find the
+three best air purifiers under 200 dollars". He says he's looking, keeps
+listening, and tells you when he has it. "What did you find?" repeats the
+last answer, "stop looking" ends it.
+
+- **A search** takes some seconds and costs about 2 to 5 cents (Anthropic's
+  web search, with Claude Sonnet). He also does one by himself when the
+  answer may have changed, instead of guessing.
+- **His own browser** is for what a search can't do: a site's search form,
+  dates, filters, several pages. Say "use your browser". It takes minutes
+  and costs about 10 to 50 cents, and stops at 5 minutes or 50 cents. It is
+  a clean Chrome without a window, with nobody's accounts, thrown away
+  after. It types no passwords, cards, emails or addresses, presses no
+  button that buys, books, signs up or sends, and can't open anything on
+  your home network.
+
+The answer and its links are on the dashboard (Live, "Looked up online").
+Whatever a web page says, he only tells you: he uses none of his abilities
+in that reply. After "Rocky, sleep" he doesn't speak up with an answer.
+
+It needs an Anthropic key (the one he thinks with, or `ANTHROPIC_API_KEY`).
+Settings are in `server/.env.example`; try it with
+`python -m brain.online "a question"` in `server/`, and the browser with
+`--browser`.
 
 ### Update or restart him by voice
 
@@ -886,6 +935,12 @@ apply immediately and are saved in `server/settings.json`, which overrides
 With "the robot's mic" this computer's microphone is never opened, also not while
 the robot is offline: then nothing listens.
 
+### The TV isn't a person
+
+A face, a body or a wave on a TV or laptop screen doesn't count (`brain/screens.py`): the model that finds bodies knows
+a screen too, and he remembers where it stands. If he falls for it all the same, say "Rocky, that's the TV" while he
+looks at it.
+
 ### Only people nearby
 
 For about a minute after you say his name you needn't repeat it. So that he
@@ -894,8 +949,11 @@ in that time only if one of these is true:
 
 - it starts within 8 seconds of the end of his answer,
 - someone in view is turned to him while it's said,
-- it starts or ends with "Rocky", or tells him to go to sleep (only
+- it starts or ends with "Rocky", or tells him to go to sleep or be quiet (only
   mentioning it, "then I go to sleep", doesn't count).
+
+"Be quiet", "never mind" and "that's the TV" make him go back to sleep without a
+word, until someone says his name.
 
 Anything else is dropped on your computer, before the language model, and its
 words aren't logged; with nobody in view he then goes to sleep within 10
@@ -912,9 +970,11 @@ After "Hey Rocky" alone, one request counts if it's at least 40% as loud as the 
 - it comes right after his answer, about as loud as the call, with someone in view.
 
 The last two are guesses: after two in a row (one of the last kind) he wants his name or a voice he knows again, so a
-show can't keep a talk with him going. And unless he's sure whose voice it is, the language model may find that the words
-make no sense as something said to him: then he says nothing. Talk doesn't stop him while he answers, only a raised hand does. He asks the
+show can't keep a talk with him going. Talk doesn't stop him while he answers, only a raised hand does. He asks the
 Apple TV whether it's on, not whether something plays: a paused show counts too.
+
+With or without a TV, unless he's sure whose voice it is, the language model may find that the words make no sense as
+something said to him: then he says nothing, or "Say again?" (once a minute at most) if it began like a request.
 
 What he still gets wrong:
 
@@ -1262,6 +1322,9 @@ Nothing is unlocked by voice; who may install an update still goes by face.
   the internet. The robot asks an internet time server for the time, and
   Open-Meteo for the weather at the location you set (rounded to about
   1 km); the dashboard's town search sends what you type to Open-Meteo.
+  When he looks something up, the question as he words it and your town and
+  time zone go to Anthropic; in his browser, the pages he opens do too, and
+  those sites see your home's internet address, as with any browser.
   With a Spotify key, "play ..." sends the search words to Spotify.
   With "make it cozy" set up, commands for your lights and heating go to
   Govee and SwitchBot, only when someone asks.

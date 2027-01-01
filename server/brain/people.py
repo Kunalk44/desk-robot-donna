@@ -65,7 +65,13 @@ STILL = "rocky-still-"           # a face cut from a sharp still, when they aske
 CACHE = ".faces.npz"   # in PEOPLE_DIR: each photo's face numbers, so photos aren't re-read every start
 
 MATCH = 0.40         # cosine similarity that counts as "same person" (SFace's own suggestion is 0.363; a bit stricter)
+LEANS = 0.28         # a face this alike to someone, and LEANS_BY more than to the next, leans to them: never a name by itself, but
+LEANS_BY = 0.08      # with a likely voice it is (who.py). Small, dim faces (2027-01-01, public photos, one still each): 45% of
+LEANS_S = 30.0       # 43-pixel faces do and 78% of 63-pixel ones (only 10% and 38% reach MATCH), and 2% of strangers
+FROM_STILL = 0.10    # a dim, grainy example is a little like any dim, grainy face: that much is taken off (measured the same
+#                      way, 63 pixels: otherwise 4% of strangers match someone who gave three, with it 0.2%)
 MAYBE_THEM = 0.30    # less alike than this to the person seen just before: somebody else (a guess, not measured)
+UNLIKE_LOOKS = 3     # ... in this many looks (two a second)
 NOBODY = 0.15        # a clear face less alike than this to everyone he knows is somebody else ...
 CLEAR_PX = 90        # ... if it's this big (small or dim faces of people he knows score low too)
 FACE_CONTRAST = 45.0 # what a face in a sharp still is brought up to (well-lit photos have about that)
@@ -304,7 +310,7 @@ class Gallery:
     def __init__(self, faces: Faces) -> None:
         self.faces = faces
         self.names: list[str] = []            # one per row of self.features
-        self.kinds: list[str] = []            # and what it came from: "given" (a photo), "auto", "learned"
+        self.kinds: list[str] = []            # and what it came from: "given" (a photo), "still" (rocky-still-*), "auto", "learned"
         self.features = np.zeros((0, 128), np.float32)
         self.skipped: list[Path] = []         # photos with no usable face
         self.lock = threading.Lock()
@@ -333,7 +339,7 @@ class Gallery:
                 if f.size:
                     names.append(d.name)
                     feats.append(f)
-                    kinds.append("auto" if photo.name.startswith("auto-") else "given")
+                    kinds.append("auto" if photo.name.startswith("auto-") else "still" if photo.name.startswith(STILL) else "given")
                 else:
                     skipped.append(photo)
             if d.name in names:      # (without any photo there is nothing to measure examples by)
@@ -371,9 +377,7 @@ class Gallery:
     def like(self, name: str, feature: np.ndarray, *kinds: str) -> float:
         """How alike this face is to the closest of `name`'s of these kinds (-1: there are none)."""
         with self.lock:
-            sims = self.features @ feature
-            return max((float(s) for n, k, s in zip(self.names, self.kinds, sims) if n == name and k in kinds),
-                       default=-1.0)
+            return max((s for n, k, s in self._sims(feature) if n == name and k in kinds), default=-1.0)
 
     def learn(self, name: str, feature: np.ndarray) -> None:
         """Keep a face as one more example of `name`; the oldest goes when there are too many."""
@@ -397,11 +401,21 @@ class Gallery:
             self.names, self.kinds = [self.names[i] for i in stay], [self.kinds[i] for i in stay]
             self.features = self.features[stay]
 
+    def _sims(self, feature: np.ndarray) -> list[tuple[str, str, float]]:
+        """(name, kind, how alike) for each of them. Call with the lock."""
+        return [(n, k, float(s) - (FROM_STILL if k == "still" else 0.0))
+                for n, k, s in zip(self.names, self.kinds, self.features @ feature)]
+
     def second_best(self, feature: np.ndarray, name: str) -> float:
         """How alike this face is to the closest person who isn't `name` (-1 if there's no one else)."""
         with self.lock:
-            sims = [float(s) for n, s in zip(self.names, self.features @ feature) if n != name]
-        return max(sims, default=-1.0)
+            return max((s for n, _, s in self._sims(feature) if n != name), default=-1.0)
+
+    def leaning(self, feature: np.ndarray) -> str | None:
+        """Whom it's rather like, if not enough to say so."""
+        with self.lock:
+            name, _, score = max(self._sims(feature), key=lambda x: x[2], default=("", "", -1.0))
+        return name if score >= LEANS and score - self.second_best(feature, name) >= LEANS_BY else None
 
     def counts(self) -> dict[str, int]:
         out: dict[str, int] = {}
@@ -415,10 +429,9 @@ class Gallery:
         with self.lock:
             if not len(self.names):
                 return None, 0.0
-            sims = self.features @ feature
             best = {}
-            for n, s in zip(self.names, sims):
-                best[n] = max(best.get(n, -1.0), float(s))
+            for n, _, s in self._sims(feature):
+                best[n] = max(best.get(n, -1.0), s)
         name, score = max(best.items(), key=lambda kv: kv[1])
         return (name if score >= MATCH else None), score
 
@@ -448,6 +461,7 @@ class Recognizer:
         self.hides: Callable[[str], bool] = lambda name: False   # who note() keeps quiet about (first_hello.py)
         self.placed: Callable[[], list[str]] = lambda: []     # who's still where a sharp still showed them (closer.py)
         self._last_look = 0.0
+        self._leans: deque[tuple[float, str | None]] = deque(maxlen=50)     # faces he couldn't name: whom they're like
         self.looks: deque[Look] = deque(maxlen=900)  # a minute, also while he looks at every picture (finder.py)
         self._examples_at: dict[str, float] = {}
         self._away_since: dict[str, float] = {}
@@ -474,6 +488,12 @@ class Recognizer:
 
     def wants_look(self, now: float) -> bool:
         return self.enabled and self.ready and now - self._last_look >= LOOK_EVERY
+
+    def knows(self, img, row) -> bool:
+        """Is this the face of someone he knows? (For one that seems to be on TV: screens.py.)"""
+        if not (self.enabled and self.ready) or min(row[2], row[3]) < MIN_FACE_PX:
+            return False
+        return self.gallery.match(self.faces.feature(img, row))[0] is not None
 
     def see(self, img, rows, now: float | None = None) -> None:
         """One frame and its YuNet face rows (from the tracker's detector): note who's there."""
@@ -525,6 +545,18 @@ class Recognizer:
         A face he can't name counts as someone he doesn't know only if it's surely nobody he knows: in dim light, or
         turned away, people he knows score low too. (No photo is learned from a still.)"""
         self._note([tuple(f[:5]) for f in faces if f[0] or nobody(f[1], f[3], f[5])], total, now)
+        if total == 1 and len(faces) == 1 and not faces[0][0] and faces[0][5]:
+            self._leans.append((now, self.gallery.leaning(faces[0][4]) if self.gallery else None))
+
+    def leaning(self, start: float, end: float) -> str | None:
+        """Whom the face in view looked most like in the sharp stills taken then or just before, if it was alone, and he
+        recognized no one else meanwhile. Only a hint."""
+        leans = [n for t, n in list(self._leans) if start - LEANS_S <= t <= end + 1.0]
+        if not leans or leans[-1] is None or any(n not in (None, leans[-1]) for n in leans):
+            return None
+        others = any(f[0] not in (None, leans[-1]) for k in list(self.looks) if start - LEANS_S <= k.at <= end + 1.0
+                     for f in k.faces)
+        return None if others else leans[-1]
 
     def _learn(self, img, row, name: str, score: float, feature: np.ndarray, now: float) -> bool:
         """Save this frame as a new photo of `name` if he's sure it's them and it would teach him something."""
@@ -572,6 +604,8 @@ class Recognizer:
         """Whom he recognized while someone was talking, and whether a face he doesn't know was next to a known one."""
         looks = [k for k in list(self.looks) if start - 1.0 <= k.at <= end + 0.5]
         names = {f[0] for k in looks for f in k.faces if f[0]}
+        if time.time() - end < 15.0:             # too small to tell in these pictures, but still where a sharp still showed them
+            names |= set(self.placed())
         return sorted(names), any(k.total > 1 and any(not f[0] for f in k.faces) for k in looks)
 
     def lately(self, crew: set[str], start: float, end: float) -> tuple[str | None, float, str]:
@@ -583,14 +617,17 @@ class Recognizer:
         if last is None:
             return None, 0.0, "none of the crew's faces lately"
         ours = [f[0] for f in looks[last].faces if f[0] and f[0].lower() in crew]
+        unlike = 0
         for k in looks[last:]:
             if any(f[0] and f[0].lower() not in crew for f in k.faces):
                 return None, 0.0, "a guest's face since"
             if k.total > 1 and (k.total > len(k.faces) or any(not f[0] for f in k.faces)):
                 return None, 0.0, "a face he doesn't know, next to another"
-            # (one face alone, turned away or badly lit, is often still them: only one unlike them is someone else)
-            if any(not f[0] and max(self.gallery.like(n, f[4], "given", "auto", "learned") for n in ours) < MAYBE_THEM
-                   for f in k.faces):
+            # (one face alone, turned away or badly lit, is often still them: only one unlike them is someone else, and that
+            # in more than a look or two: a blurred one of the same person on the sofa once took their word away)
+            unlike += any(not f[0] and max(self.gallery.like(n, f[4], "given", "still", "auto", "learned") for n in ours) < MAYBE_THEM
+                          for f in k.faces)
+            if unlike >= UNLIKE_LOOKS:
                 return None, 0.0, "a face he doesn't know since"
         return ours[0], looks[last].at, ""
 
@@ -601,7 +638,7 @@ class Recognizer:
         if any(k.total != 1 or (k.faces and k.faces[0][0] not in (name, None)) for k in looks):
             return None
         sure = [k.faces[0] for k in looks if k.faces and k.faces[0][0] == name and k.faces[0][1] - k.faces[0][2]
-                >= LEARN_MARGIN and self.gallery.like(name, k.faces[0][4], "given") >= MATCH]
+                >= LEARN_MARGIN and self.gallery.like(name, k.faces[0][4], "given", "still") >= MATCH]
         if len(sure) < 2:
             return None
         return min((f for f in sure if f[3] >= LEARN_MIN_PX), key=lambda f: f[1], default=sure[0])[4]
@@ -609,7 +646,7 @@ class Recognizer:
     def learn_face(self, name: str, feature: np.ndarray, now: float) -> bool:
         """One more example of their face, from a moment when their voice said it was them (who.py)."""
         if not memory.store.may_keep(name) or now - self._examples_at.get(name, 0.0) < EXAMPLES_EVERY or \
-                self.gallery.like(name, feature, "given", "auto", "learned") >= LEARN_SAME:
+                self.gallery.like(name, feature, "given", "still", "auto", "learned") >= LEARN_SAME:
             return False
         self._examples_at[name] = now
         try:
@@ -658,7 +695,7 @@ class Recognizer:
                 other, alike = self._other(folder.name, f)
                 if alike >= MATCH:                      # someone else he knows, next to them
                     why = other if why == "none" else why
-                elif alike >= MAYBE_THEM and alike > self.gallery.like(folder.name, f, "given", "auto", "learned"):
+                elif alike >= MAYBE_THEM and alike > self.gallery.like(folder.name, f, "given", "still", "auto", "learned"):
                     why, maybe = other, maybe + [None]  # (it could be someone else, badly lit)
                 else:
                     maybe.append((row, f))
@@ -677,14 +714,14 @@ class Recognizer:
             ok, jpeg = cv2.imencode(".jpg", part, [cv2.IMWRITE_JPEG_QUALITY, 95])
             if ok:
                 (folder / f"{STILL}{stamp}-{i}.jpg").write_bytes(jpeg.tobytes())
-                self.gallery.add(folder.name, f)
+                self.gallery.add(folder.name, f, "still")
         self.seen[folder.name] = time.time()
         return len(good), ""
 
     def _other(self, name: str, f: np.ndarray) -> tuple[str, float]:
         """Who else that he knows the face is most like, and how much."""
         with self.gallery.lock:
-            sims = [(float(s), n) for n, s in zip(self.gallery.names, self.gallery.features @ f) if n != name]
+            sims = [(s, n) for n, _, s in self.gallery._sims(f) if n != name]
         alike, other = max(sims, default=(-1.0, ""))
         return other, alike
 

@@ -311,7 +311,10 @@ class Study:
         data: dict = {}
         if int(counts.get("requests", 0)) or trouble:   # an empty day isn't worth a call
             with self.lock:
-                have = "\n".join(f"- {x['text']}" for x in self.lessons) or "- none yet"
+                texts = [x["text"] for x in self.lessons]
+            # (and those he kept by day, as notes: memory.py. A private one stays out)
+            texts += [n["text"] for n in list(memory.store.notes) if n.get("kind") == "lesson" and not n.get("private")]
+            have = "\n".join(f"- {t}" for t in texts) or "- none yet"
             hours = ", ".join(f"{h}h: {n}" for h, n in sorted((day.get("by_hour") or {}).items(), key=lambda x: int(x[0])))
             talk = "\n".join(f"- {t.get('at', '')} ({t.get('why', '')}) they said: \"{t.get('said', '')}\" / "
                              f"Rocky said: \"{t.get('reply', '')}\"" for t in trouble) or "- none"

@@ -15,7 +15,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from brain import home, main, music, people, voices, weather, who
+from brain import devices, home, main, music, people, voices, weather, who
 from brain.ears import normalize
 
 KEYS = {"SWITCHBOT_TOKEN": "tok-secret-1", "SWITCHBOT_SECRET": "sec-secret-2", "GOVEE_API_KEY": "gov-secret-3",
@@ -388,6 +388,111 @@ class WhoTests(Base):
             self.is_(name, how)
             self.assertEqual(self.may(), want, (name, how))
 
+    def waits(self, asked, answer, before, after=voices.NO_GUESS, wait=5.0):
+        """He didn't know who asked; then they say it. What he does then."""
+        async def turn(at):
+            return None if after is voices.NO_GUESS else SimpleNamespace(guess=after)
+        now = time.time()
+        for name, value in (("_who_waits", None), ("_who_said", None), ("_call_until", 0.0), ("voice_turn", turn),
+                            ("awake_until", now + 60), ("_meant", lambda *a: "")):
+            p = mock.patch.object(main, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+        self.model.reset_mock()
+        self.said.clear()
+        self.speaker = who.Speaker(None, 0.0, None, "a voice he can't place", now, now + 1, before)
+        main.home_waits(asked, False, now)
+        asyncio.run(main._handle_heard((answer, now + wait, now + wait + 0.5, now + wait + 1, 0.02)))
+        return [c.args[0] for c in self.model.await_args_list]
+
+    def test_who_is_asking_and_then_it_is_done(self):
+        """2027-01-01: "who's asking?", and the answer did nothing, again and again."""
+        alex = voices.Guess("Alex", 0.45, False)
+        for answer in ("Alex.", "It's Alex.", "I'm Alex", "It's me, Alex"):
+            self.assertEqual(self.waits("Turn off the lights.", answer, alex), ["Turn off the lights."], answer)
+        now = main._who_said[2]
+        self.is_(None, at=now)
+        self.assertTrue(self.may(at=now))                                   # that turn
+        later = lambda score, name="Alex": who.Speaker(None, 0.0, None, "a voice he can't place", now + 60, now + 61,
+                                                       voices.Guess(name, score, False))
+        for s, want in ((later(0.42), True), (later(0.1), False), (later(0.42, "Walter"), False)):
+            self.speaker = s
+            self.assertEqual(self.may(at=now + 60), want)                   # the next ones: he doesn't ask again
+        self.speaker = later(0.42)._replace(started_at=now + 700)
+        self.assertFalse(self.may(at=now + 700))
+
+    def test_he_looks_before_he_says_no(self):
+        """2027-01-01: asked from asleep he said no, and recognized them two seconds later."""
+        async def turn(at):
+            return None
+        for found in (True, False):
+            at, finder = time.time(), SimpleNamespace(active=True)
+            self.sounds, self.said[:], self.view[:] = None, [], []
+            with mock.patch.multiple(main, finder=finder, _call_until=at + 12, _who_said=None, voice_turn=turn), \
+                    mock.patch.object(home.controller, "wanted", lambda: True):
+                async def go():
+                    look = asyncio.ensure_future(main.home_look_first("Turn off the lights.", at))
+                    await asyncio.sleep(0.15)
+                    self.assertFalse(look.done())
+                    self.assertFalse(self.may(at=at))
+                    if found:
+                        self.view.append("Alex")
+                    finder.active = False
+                    await look
+                asyncio.run(go())
+                self.assertEqual(self.said, [home.LINES["look first"]])
+                self.assertEqual(self.may(at=at), found)
+        with mock.patch.multiple(main, finder=SimpleNamespace(active=True), voice_turn=turn), mock.patch.object(home.controller, "wanted", lambda: True):
+            self.said.clear()
+            asyncio.run(main.home_look_first("What time is it?", at))      # not about the house: no waiting
+            self.sounds = "Alex"
+            asyncio.run(main.home_look_first("Turn off the lights.", at))    # he knows the voice
+            self.assertEqual(self.said, [])
+
+    def test_everyday_things_need_no_name(self):
+        """He asks who it is only for what matters: turning things off."""
+        now = time.time()
+        self.speaker = who.Speaker(None, 0.0, None, "a voice he can't place", now, now + 1, voices.Guess("Alex", 0.12, False))
+        for until, show, score, want in ((now + 12, False, 0.12, True), (now - 1, False, 0.12, False), (now + 12, True, 0.12, False),
+                                         (now + 12, True, 0.42, True)):
+            self.speaker = self.speaker._replace(guess=voices.Guess("Alex", score, False))
+            with mock.patch.multiple(main, _call_until=until, _over_show=show):
+                self.assertEqual(main.home_everyday(now), want, (until - now, show, score))
+        with mock.patch.multiple(main, _call_until=now + 12, _who_waits=None):
+            main.home_waits("Turn on cozy mode.", False, now)
+            self.assertIsNone(main._who_waits)
+            main.home_waits("Turn off the lights.", False, now)
+            self.assertIsNotNone(main._who_waits)
+        h = home.Home(mock.Mock(), mock.Mock(), sonos=mock.Mock(), nearby=mock.Mock(), tv=mock.Mock())
+        h.cozy = h.off = mock.Mock(return_value=home.Result({"lights": "the lights are cozy"}, [], []))
+        h.new_turn(False, said="make it cozy", everyday=True)
+        self.assertEqual(h.ability({"action": "off"})[1], home.LINES["who"])
+        h.cozy.assert_not_called()
+        self.assertNotIn(h.ability({"action": "cozy"})[1], home.LINES.values())
+        h.cozy.assert_called_once()
+
+    def test_what_takes_someone_who_lives_here(self):
+        for change, want in (({"device": "lamp", "power": "on"}, False), ({"device": "lamp", "color": "red"}, False),
+                             ({"device": "lamp", "power": "off"}, True), ({"device": "lamp", "brightness": 0}, True),
+                             ({"device": "ac", "temperature": 21, "unit": "C"}, False), ({"device": "ac", "temperature": 30, "unit": "C"}, True),
+                             ({"device": "ac", "temperature": 70, "unit": "F"}, False), ("lamp", True)):
+            self.assertEqual(devices.serious(change), want, change)
+
+    def test_his_face_will_do_too(self):
+        with mock.patch.object(people.recognizer, "lately", lambda crew, a, b: ("Alex", b, "")):
+            self.assertEqual(self.waits("Turn off the lights.", "Alex.", voices.Guess("Alex", 0.1, False)), ["Turn off the lights."])
+
+    def test_saying_a_name_is_not_enough(self):
+        for before, after in ((voices.Guess("Alex", 0.12, False), voices.NO_GUESS), (voices.Guess("Walter", 0.4, False), voices.NO_GUESS),
+                              (voices.NO_GUESS, voices.NO_GUESS), (voices.Guess("Alex", 0.45, False), voices.Guess("Walter", 0.7, True))):
+            self.assertEqual(self.waits("Turn off the lights.", "Alex.", before, after), [])
+            self.assertEqual(self.said, [home.LINES["who no"]])
+        self.assertEqual(self.waits("Turn off the lights.", "Walter.", voices.Guess("Walter", 0.5, False)), [])   # a guest
+        alex = voices.Guess("Alex", 0.45, False)
+        self.assertEqual(self.waits("Turn off the lights.", "Alex.", alex, wait=main.WHO_S + 1), [])              # too late
+        self.assertEqual(self.waits("What time is it?", "Alex.", alex), [])                                     # nothing for the house
+        self.assertEqual(self.waits("Turn off the lights.", "Alex is in the kitchen.", alex), [])
+
     def test_an_unplaced_voice_needs_his_name_and_a_face(self):
         self.is_(None)
         self.view = ["Alex"]
@@ -430,7 +535,8 @@ class WhoTests(Base):
         for why, seen, want in (
                 ("too long ago", [(69.0, "Alex")], False), ("nobody", [(99.0, None, 0)], False),
                 ("a guest since", [(90.0, "Alex"), (95.0, "Walter")], False),
-                ("a stranger since", [(90.0, "Alex"), (95.0, 0.1)], False),
+                ("a stranger since", [(90.0, "Alex"), (95.0, 0.1), (95.5, 0.1), (96.0, 0.1)], False),
+                ("one bad look since", [(90.0, "Alex"), (95.0, 0.1), (95.5, None, 0)], True),
                 ("someone next to them", [(95.0, "Alex", 2)], False),
                 ("turned away since", [(90.0, "Alex"), (95.0, 0.35)], True),
                 ("a guest before", [(80.0, "Walter"), (95.0, "Alex")], True)):

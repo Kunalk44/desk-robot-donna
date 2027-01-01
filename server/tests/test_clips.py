@@ -90,6 +90,45 @@ class Keeping(Base):
         self.assertEqual(self.c.waiting, {})
 
 
+class WhoseItWas(Base):
+    ALEX = np.array([1, 0, 0], dtype=np.float32)
+    SANDRA = np.array([0, 1, 0], dtype=np.float32)
+
+    def test_an_unsure_sentence_is_kept_once_the_same_voice_is_sure(self):
+        self.c.heard(sound(), info(T0), now=T0 + 2)
+        self.assertTrue(self.c.hold(T0, self.ALEX, "turn on cozy mode"))
+        self.c.heard(sound(), info(T0 + 10), now=T0 + 12)
+        self.assertTrue(self.c.hold(T0 + 10, self.SANDRA, "play jazz"))
+        self.assertFalse((self.folder / "clips").exists())
+        self.assertEqual(self.c.settle("Alex", np.array([0.9, 0.1, 0.42], dtype=np.float32), True, now=T0 + 30), 1)
+        e = self.c.index()
+        self.assertEqual([(x["who"], x["by"], round(x["at"] - T0)) for x in e],
+                         [("Alex", "the same voice as a sure sentence", 0)])
+        self.assertIn(T0 + 10, self.c.waiting)                      # hers still waits, and then goes
+        self.assertEqual(self.c.settle("Alex", self.ALEX, True, now=T0 + 200), 0)
+        self.assertEqual(self.c.waiting, {})
+
+    def test_no_voice_print_nothing_to_wait_for(self):
+        self.c.heard(sound(), info(T0), now=T0 + 2)
+        self.assertFalse(self.c.hold(T0, None))
+        self.assertEqual(self.c.waiting, {})
+        self.assertFalse(self.c.hold(T0 + 5, self.ALEX))            # (never heard)
+
+    def test_the_same_voice_as_a_guest_is_not_kept_and_sensitive_words_neither(self):
+        self.c.heard(sound(), info(T0), now=T0 + 2)
+        self.c.hold(T0, self.ALEX)
+        self.assertEqual(self.c.settle("Priya", self.ALEX, False, now=T0 + 5), 0)
+        self.c.heard(sound(), info(T0 + 10, text="x", written="x"), now=T0 + 12)
+        self.c.hold(T0 + 10, self.ALEX, "what is my bank password")
+        self.assertEqual(self.c.settle("Alex", self.ALEX, True, now=T0 + 15), 0)
+        self.assertFalse((self.folder / "clips").exists())
+
+    def test_how_he_knew_is_in_the_index(self):
+        self.c.heard(sound(), info(T0), now=T0 + 2)
+        self.c.keep(T0, "Alex", True, by="the only face in view")
+        self.assertEqual(self.c.index()[0]["by"], "the only face in view")
+
+
 class LabelsLimitsDelete(Base):
     def kept(self, at, who="Alex"):
         self.c.heard(sound(), info(at), now=at + 2)

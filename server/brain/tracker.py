@@ -42,6 +42,7 @@ from . import bodies, config, neck
 from .closer import Closer
 from .eyes import Eyes, upright
 from .people import FACING, nobody, nose_off
+from .screens import Screens
 from .walk import GONE_S, START_DEG, START_SPEED, STEP_S, STOP_SPEED, Walk
 
 MODEL = Path(__file__).resolve().parent.parent / "models" / "face_detection_yunet_2023mar.onnx"
@@ -190,6 +191,7 @@ class View:
     faces: list[Face] = field(default_factory=list)
     gray: object = None      # the picture itself, for neck.py ...
     img: object = None       # ... and in color, for bodies.py
+    taken: float = 0.0       # about when it was taken (0: long before it arrived)
 
 
 @dataclass
@@ -281,6 +283,9 @@ class Tracker:
         self._size = (0, 0)
         self.people = None   # main.py: people.recognizer, which says who each face is
         self.recognized: tuple[float, Face] | None = None   # whom the last sharp still that told showed, and when
+        self.screens = Screens()     # the TV: faces on it aren't people in the room
+        self.on_tv: tuple[float, list] = (0.0, [])   # when he last left faces out for that, and their boxes
+        self._tv_said = -1e9
         self.closer = Closer()   # sharp stills for faces he can't place, and who sits where
         self._lost_reported = True
         self._where: tuple[float, float] | None = None   # where the face it follows was last
@@ -322,6 +327,7 @@ class Tracker:
         self.clearly = neck.moved_clearly    # (before, after, boxes of people to leave out): what a failure needs
         self._img = None         # the newest picture, in color
         self._taken = 0.0        # ... and about when it was taken
+        self._stale = False      # ... which was long ago
         self._check: Move | None = None      # a turn whose pictures are still being compared, while he goes on
         self._steered: tuple[float, float] | None = None    # when and where he last turned after them
         self.seen_faces: tuple[float, list] = (0.0, [])    # when he last saw any faces, and their boxes in the picture
@@ -919,6 +925,7 @@ class Tracker:
                 self._aim_ahead(time.time())
                 continue
             jpeg, seen_at, taken_at = self.eyes.jpeg, self.eyes.frame_at, getattr(self.eyes, "taken_at", None)
+            self._stale = getattr(self.eyes, "stale", False)
             if not jpeg:
                 continue
             img = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
@@ -934,10 +941,11 @@ class Tracker:
             rows = None
             if following or look or self.eager:
                 _, rows = self._detector(w, h).detect(img)
-                rows = rows if rows is not None else []
+                rows = self._in_the_room(img, rows if rows is not None else [], seen_at or now, taken_at, now)
                 self.turned.append((now, len(rows) > 0, any(turned_here(r) for r in rows), [nose_off(r) for r in rows]))
             if rows is not None and not len(rows) and (self.eager or (following and now - self.last_seen < FAR_S)):
-                rows = self._far_faces(img, w, h)        # (only for turning to them: `turned` stays as it is)
+                # (only for turning to them: `turned` stays as it is)
+                rows = self._in_the_room(img, self._far_faces(img, w, h), seen_at or now, taken_at, now)
             looked = False
             if look:
                 try:
@@ -955,6 +963,33 @@ class Tracker:
                 face = None
             self.eyes.publish(self._annotate(img, face, w, h))
 
+    def _in_the_room(self, img, rows, seen_at: float, taken_at: float | None, now: float) -> list:
+        """The faces (the detector's rows) that aren't on a screen. Someone whose face he knows always counts: people do
+        walk past the TV, and nobody on it looks that much like them."""
+        if not len(rows) or self.walking:
+            return list(rows)
+        late = config.TRACK_LATENCY_S if taken_at is None else max(0.25, seen_at - taken_at + WIFI_S)
+        for m in self.motion.values():
+            m.advance(now)
+        rested = all(m.rested(seen_at - late - 0.1) for m in self.motion.values())
+        pan, tilt = (m.head if rested else m.head_at(seen_at - late) for m in (self.motion["pan"], self.motion["tilt"]))
+        return self._off_screen(img, rows, (pan, tilt), rested, now)
+
+    def _off_screen(self, img, rows, head: tuple[float, float], rested: bool, now: float) -> list:
+        try:
+            on = self.screens.judge(img, [tuple(float(v) for v in r[:4]) for r in rows], head, rested, now)
+            on = [x and not (self.people is not None and self.people.knows(img, r)) for x, r in zip(on, rows)]
+        except Exception as e:       # (then they all count, as before)
+            say(f"screens: {e}")
+            return list(rows)
+        if any(on):
+            self.on_tv = now, [tuple(float(v) for v in r[:4]) for r, x in zip(rows, on) if x]
+            if now - self._tv_said > 60:
+                self._tv_said = now
+                say(f"(a face on a screen at pan {self._face(rows[on.index(True)][:4], img.shape[1], img.shape[0], *head).pan:.0f}:"
+                    " not someone in the room)")
+        return [r for r, x in zip(rows, on) if not x]
+
     def _sharp_still(self, now: float) -> None:
         """A still has come from the robot: who's in it, and where they are."""
         got = self.closer.take()
@@ -965,8 +1000,11 @@ class Tracker:
             if img is None:
                 return
             h, w = img.shape[:2]
-            found = self.people.sharp(img)
             pan, tilt = self.motion["pan"], self.motion["tilt"]
+            found = self.people.sharp(img)
+            there = [id(r) for r in self._off_screen(img, [r for r, _ in found], (pan.head, tilt.head), not self.walking
+                     and pan.rested(got[1] - STILL_S) and tilt.rested(got[1] - STILL_S), now)] if not self.walking else None
+            found = [(r, c) for r, c in found if there is None or id(r) in there]
             boxes = [tuple(int(v) for v in row[:4]) for row, _ in found]
             faces = [self._face(b, w, h, pan.head, tilt.head) for b in boxes]
             facing = [turned_here(row) for row, _ in found]
@@ -1045,7 +1083,8 @@ class Tracker:
             self._crowd_at = now
         if rested and not self.walking:
             self._spots.extend((seen_at - late, f.pan) for f in faces)
-        self.view = View(self.view.seq + 1, seen_at, still, looked, faces, gray, img)
+        self.view = View(self.view.seq + 1, seen_at, still, looked, faces, gray, img,
+                         0.0 if self._stale else seen_at - late)
         if not (self.enabled or self.attending):
             self.face, self._chase = None, None
             return None

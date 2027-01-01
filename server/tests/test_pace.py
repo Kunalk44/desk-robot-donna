@@ -31,6 +31,7 @@ class PaceTests(unittest.TestCase):
         for age in (None, 65.535):        # older firmware, or a time that can't be right
             eyes.push_frame(b"jpeg", age)
             self.assertIsNone(eyes.taken_at)
+            self.assertEqual(eyes.stale, age is not None)
 
 
 if __name__ == "__main__":
