@@ -57,7 +57,30 @@ _NOT_UNDERSTOOD = re.compile(
     r"\b(?:not understand|no understand|don'?t understand|didn'?t (?:catch|hear|get) that|say (?:that )?again|"
     r"can you repeat|not sure what you (?:mean|said)|makes? no sense)\b", re.IGNORECASE)
 COUNTS = ("wakes", "empty_wakes", "requests", "passed", "cut_off", "sure_who", "unsure_who",
-          "corrections", "repeats", "not_understood")
+          "corrections", "repeats", "not_understood", "repaired")
+# What an ability is given in someone's own words, not a word to look for in what was heard
+_FREE_TEXT = {"fact", "text", "query", "question", "what", "message", "note", "prompt", "name", "relation", "subject",
+              "search", "url", "title", "say", "reason"}
+
+
+def repaired(question: str, calls: list) -> str:
+    """He did something with a word nobody was heard to say: "make the lamp boil", and the lamp was given "blue". The
+    speech model wrote a wrong word down and his own understanding put it right. Returns what he did, as
+    "home(color=blue)", or "" when every such word was heard. Only short values count (a color, a mode, a room),
+    never free text, numbers or yes/no."""
+    heard = memory._words(question) | set(memory._norm(question).split())
+    found = []
+    for name, args in calls or []:
+        for key, value in (args or {}).items() if isinstance(args, dict) else []:
+            if key in _FREE_TEXT or not isinstance(value, str) or not 0 < len(value.split()) <= 2:
+                continue
+            words = [w for w in memory._norm(value.replace("_", " ")).split() if len(w) > 2 and not w.isdigit()]
+            # (heard "lights", given "light": the same word)
+            missing = [w for w in words if not any(h.startswith(w[:4]) or w.startswith(h[:4]) for h in heard if len(h) > 2)]
+            if words and len(missing) == len(words):
+                found.append(f"{name}({key}={value})")
+    return ", ".join(found[:3])
+
 
 
 def _date(now: float | None = None) -> str:
@@ -160,7 +183,7 @@ class Day:
                 self._save()
 
     def turn(self, speaker: str | None, question: str, reply: str, passed: bool = False, cut_off: bool = False,
-             now: float | None = None, numbers: dict | None = None) -> str | None:
+             now: float | None = None, numbers: dict | None = None, calls: list | None = None) -> str | None:
         """One thing said to him and what came of it. Returns the kind of trouble it was, if any."""
         if not ENABLED or not (question or "").strip() or question.lstrip().startswith("("):
             return None   # (a note from the brain itself: not something said to him)
@@ -183,13 +206,17 @@ class Day:
                 self.data["turns"].append({"h": int(hour), "sure": bool(speaker), **{
                     k: v for k, v in numbers.items() if isinstance(v, (int, float, str)) and not isinstance(v, bool)}})
             kind = trouble_kind(question, reply, self.previous, now)
+            did = "" if kind else repaired(question, calls or [])
+            if did:
+                kind = "repaired"       # it went right, but only because he guessed past a wrong word
             self.previous = (now, question)
             if kind:
                 self._add({"correction": "corrections", "repeat": "repeats"}.get(kind, kind), now)
                 if self.keep_words and len(self.data["trouble"]) < MAX_TROUBLE \
                         and not memory.sensitive(question) and not memory.sensitive(reply):
                     self.data["trouble"].append({"at": time.strftime("%H:%M", time.localtime(now)), "why": kind,
-                                                 "said": question[:MAX_CHARS], "reply": reply[:MAX_CHARS]})
+                                                 "said": question[:MAX_CHARS], "reply": reply[:MAX_CHARS],
+                                                 **({"did": did[:MAX_CHARS]} if did else {})})
             self._save()
             return kind
 
@@ -203,7 +230,7 @@ his day and the exchanges that went wrong. Work out what he should do differentl
 Rules:
 - lessons: only what the exchanges below clearly show, at most 3. None if nothing is clear: []. Never repeat or \
 contradict a lesson he already has; improve on it only if the day shows it was wrong.
-- heard_as: only when a correction or a repeat shows the same words were misheard. At most 3.
+- heard_as: only when a correction, a repeat or a "repaired" exchange shows the same words were misheard. "repaired" means he did the right thing although the recognizer wrote a word nobody said: what he did is given after "he did", and the wrong word is the one in what they said that sounds like it. Always keep a word of context on both sides ("lamp boil" = "lamp blue", never "boil" = "blue"), so the same word elsewhere stays as it is. At most 3.
 - suggestions: at most 2. He never changes anything himself; a person reads these.
 - Nothing about health, money, passwords or codes, and no guesses about people's private lives.
 - A day with few requests proves little: say so in the score rather than drawing conclusions.
@@ -230,7 +257,8 @@ def _day_lines(counts: dict) -> str:
         f"- {asked} requests answered; {c['passed']} more let pass as not meant for him or senseless",
         f"- sure who was speaking for {c['sure_who']} of {asked}",
         f"- corrected {c['corrections']} times, asked the same again {c['repeats']} times, "
-        f"said he did not understand {c['not_understood']} times, cut off mid-answer {c['cut_off']} times"])
+        f"said he did not understand {c['not_understood']} times, cut off mid-answer {c['cut_off']} times",
+        f"- got it right past a word the recognizer wrote down wrong {c['repaired']} times"])
 
 
 def answers_line(turns: list) -> str:
@@ -358,7 +386,8 @@ class Study:
             have = "\n".join(f"- {t}" for t in texts) or "- none yet"
             hours = ", ".join(f"{h}h: {n}" for h, n in sorted((day.get("by_hour") or {}).items(), key=lambda x: int(x[0])))
             talk = "\n".join(f"- {t.get('at', '')} ({t.get('why', '')}) they said: \"{t.get('said', '')}\" / "
-                             f"Rocky said: \"{t.get('reply', '')}\"" for t in trouble) or "- none"
+                             f"Rocky said: \"{t.get('reply', '')}\""
+                             + (f" / he did: {t['did']}" if t.get("did") else "") for t in trouble) or "- none"
             try:
                 data = memory._first_json(ask(STUDY_PROMPT.format(
                     lessons=have, date=date, counts=_day_lines(counts), hours=hours or "none", n=len(trouble),

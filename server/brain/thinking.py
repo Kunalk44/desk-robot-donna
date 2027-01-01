@@ -345,6 +345,7 @@ class RobotBrain:
         self.wordless = wordless or set
         self.extra_prompt = extra_prompt or (lambda: "")
         self.sentence_limit = None      # () -> most sentences for this answer, or None (learning.length, set by main)
+        self.calls_made: list[tuple[str, dict]] = []   # the abilities used in the answer in progress, with what they were given
         self.emotion = "neutral"        # emotion of the reply in progress
         self._inflight: tuple[int, dict] | None = None  # (index, user message) being answered
         self._size = ""          # reply_size() of the last question
@@ -486,6 +487,7 @@ class RobotBrain:
             self._size = size
         self._offered = unasked
         most = {"long": config.REPLY_LONG_SENTENCES, "story": config.REPLY_STORY_SENTENCES}.get(size, config.REPLY_MAX_SENTENCES)
+        self.calls_made = []
         if not size and self.sentence_limit is not None:   # a length learned for this person and kind of question
             try:
                 most = max(1, min(most, int(self.sentence_limit() or most)))
@@ -622,6 +624,7 @@ class RobotBrain:
                     except json.JSONDecodeError:
                         args = {}
                     action = self.actions.get(c["name"])
+                    self.calls_made.append((c["name"], args if isinstance(args, dict) else {}))
                     ok = done = False
                     if from_web:
                         text = "Not now: this is only to tell them what you found. Say it, and use no abilities."

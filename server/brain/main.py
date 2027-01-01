@@ -3143,7 +3143,8 @@ async def converse(question: str, ended_at: float | None = None, heard_at: float
             "words": len(reply.text.split()),
             "seconds": round(len(b"".join(reply.pcm)) / 32000, 1) if getattr(reply, "pcm", None) else None,
             "first_sound": round(tl.marks["first audio"] - tl.t0, 2) if "first audio" in tl.marks else None,
-            "limit": learning.length.chosen[1] if learning.length.chosen else None})
+            "limit": learning.length.chosen[1] if learning.length.chosen else None},
+            calls=list(getattr(brain, "calls_made", None) or []))
         learning.length.said(getattr(reply, "stopped", False))
         learning.for_him.outcome(True)                          # (if taking it up was his own call: it was right)
         # its sound, to learn from: only said to him, by someone he's sure of who lives here (clips.py)

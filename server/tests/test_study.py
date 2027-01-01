@@ -98,6 +98,32 @@ class TheDay(Base):
         self.assertFalse((self.folder / "study").exists())
 
 
+class RepairedMishearings(Base):
+    def test_a_word_nobody_was_heard_to_say(self):
+        r = study.repaired
+        self.assertEqual(r("can you make the lamp boil", [("home", {"device": "lamp", "color": "blue"})]), "home(color=blue)")
+        self.assertEqual(r("make the lamp blue", [("home", {"device": "lamp", "color": "blue"})]), "")
+        self.assertEqual(r("turn on the lights", [("home", {"device": "light", "on": True, "level": 40})]), "")
+        self.assertEqual(r("remember I like tea", [("memory", {"action": "remember", "fact": "Alex likes tea"})]),
+                         "memory(action=remember)"[:0])     # (an action named as he was asked: heard "remember")
+        self.assertEqual(r("what is the weather in Paris", [("weather", {"query": "Boston forecast today"})]), "")
+        self.assertEqual(r("anything", None), "")
+
+    def test_it_is_kept_for_the_night_with_what_he_did_and_does_not_count_as_wrong(self):
+        kind = self.day.turn("Alex", "can you make the lamp boil", "Lamp blue.", now=NOON,
+                             calls=[("home", {"device": "lamp", "color": "blue"})])
+        self.assertEqual(kind, "repaired")
+        r = self.record()
+        self.assertEqual(r["counts"]["repaired"], 1)
+        self.assertEqual(r["trouble"][0]["did"], "home(color=blue)")
+        self.assertIn("1 of 1 requests went right", study.plain_score(r["counts"]))
+        asked = []
+        self.study.run(lambda p: asked.append(p) or json.dumps(
+            {"heard_as": [{"heard": "lamp boil", "meant": "lamp blue"}]}), "2027-01-04", NEXT_4AM)
+        self.assertIn('(repaired) they said: "can you make the lamp boil" / Rocky said: "Lamp blue." / he did: home(color=blue)', asked[0])
+        self.assertIn('"lamp boil" = "lamp blue"', self.study.prompt())
+
+
 class TheAnswersInNumbers(Base):
     def test_length_speed_and_what_came_next_without_words(self):
         self.day.turn("Alex", "what is the weather", "Cold. Bring coat.", now=NOON,
