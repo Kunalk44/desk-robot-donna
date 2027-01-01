@@ -1,0 +1,201 @@
+"""The nightly study session (brain/study.py): what the day's record keeps, what a night makes of it, what he uses."""
+
+import datetime
+import json
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from brain import memory, study
+from brain.study import Day, Study
+
+NOON = time.mktime((2027, 1, 4, 12, 0, 0, 0, 0, -1))      # a Monday
+NEXT_2AM = time.mktime((2027, 1, 5, 2, 0, 0, 0, 0, -1))
+NEXT_4AM = time.mktime((2027, 1, 5, 4, 0, 0, 0, 0, -1))
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        for p in (mock.patch.object(study, "ENABLED", True), mock.patch("builtins.print")):
+            p.start()
+            self.addCleanup(p.stop)
+        self.folder = Path(self.dir.name)
+        self.day = Day(self.folder, keep_words=True)
+        self.study = Study(self.folder)
+        self.study.load()
+
+    def record(self):
+        return json.loads((self.folder / "study" / "day-2027-01-04.json").read_text())
+
+
+class TheDay(Base):
+    def test_a_good_exchange_is_counted_and_its_words_are_not_kept(self):
+        self.assertIsNone(self.day.turn("Alex", "what is the weather", "Cold today, bring coat.", now=NOON))
+        r = self.record()
+        self.assertEqual((r["counts"]["requests"], r["counts"]["sure_who"], r["by_hour"]), (1, 1, {"12": 1}))
+        self.assertEqual(r["trouble"], [])
+        self.assertNotIn("weather", json.dumps(r))
+
+    def test_a_correction_is_kept_with_its_words(self):
+        self.assertEqual(self.day.turn(None, "No, I said cozy mode", "Ah! Cozy. I do it.", now=NOON), "correction")
+        r = self.record()
+        self.assertEqual((r["counts"]["corrections"], r["counts"]["unsure_who"]), (1, 1))
+        self.assertEqual(r["trouble"][0]["said"], "No, I said cozy mode")
+
+    def test_the_same_thing_asked_again_soon_is_a_repeat_but_not_later(self):
+        self.day.turn("Alex", "turn on cozy mode", "Is nice idea.", now=NOON)
+        self.assertEqual(self.day.turn("Alex", "turn on the cozy mode", "Done.", now=NOON + 10), "repeat")
+        self.assertIsNone(self.day.turn("Alex", "turn on cozy mode", "Done.", now=NOON + 600))
+
+    def test_not_understood_is_trouble(self):
+        self.assertEqual(self.day.turn("Alex", "play the blue one", "Rocky not understand, question?", now=NOON),
+                         "not_understood")
+
+    def test_sensitive_trouble_is_counted_but_never_written(self):
+        self.day.turn("Alex", "no, I said my doctor is at nine", "Sorry!", now=NOON)
+        r = self.record()
+        self.assertEqual((r["counts"]["corrections"], r["trouble"]), (1, []))
+
+    def test_no_words_at_all_when_summaries_are_off(self):
+        day = Day(self.folder, keep_words=False)
+        day.turn("Alex", "no, I said jazz", "Ah, jazz.", now=NOON)
+        self.assertEqual((self.record()["counts"]["corrections"], self.record()["trouble"]), (1, []))
+
+    def test_a_wake_nobody_followed_up_is_a_wake_by_mistake(self):
+        self.day.woke(NOON)
+        self.day.woke(NOON + 1)      # (already awake: not a second wake)
+        self.day.slept(NOON + 60)
+        self.day.woke(NOON + 100)
+        self.day.turn("Alex", "hello", "Hello!", now=NOON + 105)
+        self.day.slept(NOON + 200)
+        self.day.slept(NOON + 201)
+        c = self.record()["counts"]
+        self.assertEqual((c["wakes"], c["empty_wakes"]), (2, 1))
+
+    def test_senseless_bits_and_the_brains_own_notes(self):
+        self.day.turn(None, "and then the dragon", "", passed=True, now=NOON)
+        self.assertIsNone(self.day.turn(None, "(Alex just came into view)", "Hello Alex!", now=NOON))
+        c = self.record()["counts"]
+        self.assertEqual((c["passed"], c["requests"]), (1, 0))
+
+    def test_a_restart_carries_on_the_same_day_and_trouble_is_capped(self):
+        for i in range(study.MAX_TROUBLE + 5):
+            self.day.turn(None, f"no that is wrong {i}", "Sorry.", now=NOON + i * 100)
+        again = Day(self.folder, keep_words=True)
+        again.turn("Alex", "hello there", "Hello!", now=NOON + 9000)
+        r = self.record()
+        self.assertEqual(r["counts"]["requests"], study.MAX_TROUBLE + 6)
+        self.assertEqual(len(r["trouble"]), study.MAX_TROUBLE)
+
+    def test_off_keeps_nothing(self):
+        with mock.patch.object(study, "ENABLED", False):
+            self.day.woke(NOON)
+            self.day.turn("Alex", "no, wrong", "Sorry.", now=NOON)
+        self.assertFalse((self.folder / "study").exists())
+
+
+ANSWER = json.dumps({
+    "score": "11 of 12 requests went right; one mishearing of cozy mode.",
+    "lessons": ["When someone asks for cozy mode, use the home ability at once.", "My doctor is nice."],
+    "heard_as": [{"heard": "cosy mowed", "meant": "cozy mode"}, {"heard": "same", "meant": "Same"}],
+    "suggestions": ["Move him a little closer to the sofa: he was unsure who spoke most of the time."]})
+
+
+class TheNight(Base):
+    def a_day(self):
+        self.day.woke(NOON)
+        self.day.turn("Alex", "turn on cosy mowed", "Rocky not understand, question?", now=NOON)
+        self.day.turn("Alex", "no, I said cozy mode", "Ah! Cozy. I do it.", now=NOON + 8)
+
+    def test_waits_until_the_morning_after(self):
+        self.a_day()
+        self.assertEqual(self.study.waiting(NOON + 3600), [])
+        self.assertEqual(self.study.waiting(NEXT_2AM), [])
+        self.assertEqual(self.study.waiting(NEXT_4AM), ["2027-01-04"])
+
+    def test_a_night_keeps_lessons_and_deletes_the_words(self):
+        self.a_day()
+        asked = []
+        report = self.study.run(lambda p: asked.append(p) or ANSWER, "2027-01-04", NEXT_4AM)
+        self.assertIn("cosy mowed", asked[0])
+        self.assertIn("2 requests answered", asked[0])
+        self.assertEqual(report["score"], "11 of 12 requests went right; one mishearing of cozy mode.")
+        self.assertEqual([x["text"] for x in self.study.lessons],
+                         ["When someone asks for cozy mode, use the home ability at once."])   # never health
+        self.assertEqual([(x["heard"], x["meant"]) for x in self.study.heard_as], [("cosy mowed", "cozy mode")])
+        self.assertEqual(len(report["suggestions"]), 1)
+        self.assertEqual(self.record()["trouble"], [])
+        self.assertEqual(self.study.waiting(NEXT_4AM), [])            # not twice
+        again = Study(self.folder)
+        again.load()
+        self.assertEqual(len(again.lessons), 1)
+
+    def test_the_same_lesson_is_not_kept_twice(self):
+        self.a_day()
+        self.study.run(lambda p: ANSWER, "2027-01-04", NEXT_4AM)
+        self.day.turn("Alex", "no, that is wrong", "Sorry.", now=NOON + 86400)
+        self.study.run(lambda p: ANSWER, "2027-01-05", NEXT_4AM + 86400)
+        self.assertEqual((len(self.study.lessons), len(self.study.heard_as), len(self.study.reports)), (1, 1, 2))
+
+    def test_no_model_still_gives_a_score_and_the_words_still_go(self):
+        self.a_day()
+        def down(prompt):
+            raise ConnectionError("secret words")
+        report = self.study.run(down, "2027-01-04", NEXT_4AM)
+        self.assertEqual(report["score"], "0 of 2 requests went right, 0 wakes by mistake, sure who spoke 2 of 2 times.")
+        self.assertEqual(self.record()["trouble"], [])
+
+    def test_an_empty_day_costs_no_call(self):
+        self.day.woke(NOON)
+        self.day.slept(NOON + 30)
+        report = self.study.run(lambda p: self.fail("asked"), "2027-01-04", NEXT_4AM)
+        self.assertIn("1 wakes by mistake", report["score"])
+
+    def test_a_missing_day_and_nonsense_from_the_model(self):
+        self.assertIsNone(self.study.run(lambda p: ANSWER, "2026-01-01"))
+        self.a_day()
+        report = self.study.run(lambda p: "I'd rather chat", "2027-01-04", NEXT_4AM)
+        self.assertEqual((report["lessons"], self.study.lessons), ([], []))
+
+    def test_old_days_are_tidied_away(self):
+        self.a_day()
+        self.study.tidy(NOON + 3 * 86400)
+        self.assertTrue((self.folder / "study" / "day-2027-01-04.json").exists())
+        self.study.tidy(NOON + (study.KEEP_DAYS + 2) * 86400)
+        self.assertFalse((self.folder / "study" / "day-2027-01-04.json").exists())
+
+
+class WhatHeUses(Base):
+    def test_nothing_learned_nothing_in_his_prompt(self):
+        self.assertEqual(self.study.prompt(), "")
+
+    def test_lessons_and_misheard_words_in_his_prompt_and_deletable(self):
+        self.day.turn("Alex", "no, I said cozy mode", "Ah!", now=NOON)
+        self.study.run(lambda p: ANSWER, "2027-01-04", NEXT_4AM)
+        text = self.study.prompt()
+        self.assertIn("use the home ability at once", text)
+        self.assertIn('"cosy mowed" = "cozy mode"', text)
+        self.assertIn("11 of 12 requests went right", text)
+        status = self.study.status()
+        self.assertTrue(self.study.delete(status["lessons"][0]["id"]))
+        self.assertTrue(self.study.delete(status["heard_as"][0]["id"]))
+        self.assertFalse(self.study.delete("nope"))
+        self.assertNotIn("home ability", self.study.prompt())
+        with mock.patch.object(study, "ENABLED", False):
+            self.assertEqual(self.study.prompt(), "")
+
+    def test_lessons_are_capped(self):
+        for i in range(study.MAX_LESSONS + 4):
+            date = (datetime.date(2027, 1, 4) + datetime.timedelta(days=i)).isoformat()
+            self.day.turn("Alex", "no, wrong", "Sorry.", now=NOON + i * 86400)
+            self.study.run(lambda p: json.dumps({"lessons": [f"Lesson number {i}"]}), date, NOON + (i + 1) * 86400)
+        self.assertEqual(len(self.study.lessons), study.MAX_LESSONS)
+        self.assertEqual(self.study.lessons[-1]["text"], f"Lesson number {study.MAX_LESSONS + 3}")
+
+
+if __name__ == "__main__":
+    unittest.main()

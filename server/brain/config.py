@@ -97,6 +97,10 @@ MODEL = os.environ.get("LLM_MODEL") or "anthropic/claude-haiku-5.5"
 # option; without it a question with a picture can come back empty); other providers get nothing.
 LLM_REASONING = False
 
+# The nightly study session (study.py): the model that looks back at his day and writes his lessons. One call a night,
+# so a stronger, slower model than MODEL costs little here. "" = MODEL. STUDY=off in server/.env turns the study off.
+STUDY_MODEL = os.environ.get("STUDY_MODEL") or ""
+
 # WebSocket port the robot connects to.
 PORT = 8765
 

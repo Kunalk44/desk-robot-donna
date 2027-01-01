@@ -52,7 +52,7 @@ import websockets
 from . import appletv, arrival, bodies, catchphrases, computer, config, days, decisions, drawing, faces, home, interrupt, mouth, music, \
     neck, people, personality, pictionary, settings, updates, weather
 from . import focus as focus_mode
-from . import memory
+from . import memory, study
 from . import voices, who
 from . import watch as watch_mode
 from .body import Body
@@ -857,6 +857,7 @@ async def fall_asleep() -> None:
     `asleep` and its servos go quiet once they settle there), then eyes shut and the clock screen."""
     global times_put_to_sleep
     times_put_to_sleep += 1
+    study.day.slept()            # (nothing asked since he woke: a wake by mistake, for tonight's study)
     if dancer is not None:
         dancer.stop()
     await stop_pictionary()
@@ -967,6 +968,7 @@ async def _level_asleep(before, start: float) -> None:
 
 async def wake_up() -> None:
     """Eyes open (the face replaces the clock screen)."""
+    study.day.woke()
     if finder is not None:
         finder.memory.recheck()      # (someone may have picked him up meanwhile)
     await send_to_robot({"type": "asleep", "on": False})
@@ -2568,6 +2570,31 @@ async def memory_loop() -> None:
                 print(f"(memory: kept a summary{' and ' + str(len(kept['notes'])) + ' notes' if kept['notes'] else ''})")
 
 
+def _ask_for_study(prompt: str) -> str:
+    """One plain call for the nightly study session (study.py), to STUDY_MODEL if set (on a worker thread)."""
+    out = brain.client.chat.completions.create(model=config.STUDY_MODEL or config.MODEL, max_tokens=900,
+                                               extra_body=brain._extra, messages=[{"role": "user", "content": prompt}])
+    return out.choices[0].message.content or ""
+
+
+async def study_loop() -> None:
+    """Each day that is over gets studied once (study.py): from STUDY_HOUR on, or whenever the brain is next up."""
+    loop = asyncio.get_running_loop()
+    while True:
+        await asyncio.sleep(300)
+        if thinking:
+            continue
+        try:
+            for date in study.study.waiting():
+                report = await loop.run_in_executor(None, study.study.run, _ask_for_study, date)
+                if report is not None:
+                    print(f"(study: {date}: {report['score']} {len(report['lessons'])} new lessons, "
+                          f"{len(report['heard_as'])} misheard words, {len(report['suggestions'])} suggestions)")
+            await loop.run_in_executor(None, study.study.tidy)
+        except Exception as e:   # a failed night is tried again in five minutes; no one's words in the log
+            print(f"(study: failed: {type(e).__name__}; carrying on)")
+
+
 lesson = voices.Lesson()          # someone is recording their voice (voices.py)
 _naming: tuple[voices.Turn, float] | None = None   # they asked, and he asked who they are: their turn, and until when
 
@@ -2835,6 +2862,7 @@ async def converse(question: str, ended_at: float | None = None, heard_at: float
         return False
     if reply.passed:
         print("  (it makes no sense as something said to him: he says nothing)")
+        study.day.turn(asked_by, question, "", passed=True)
         _doubts = max(0, _doubts - 1)       # (he said nothing the show could go on from)
         await send_to_robot({"type": "emotion", "name": "neutral"})
         return True
@@ -2844,6 +2872,7 @@ async def converse(question: str, ended_at: float | None = None, heard_at: float
             near = memory.context.in_view
             opener.talked(time.time(), asked_by or (near[0] if len(near) == 1 else ""))
         memory.notebook.heard(asked_by, question, reply.text)   # in RAM until the conversation is summarized
+        study.day.turn(asked_by, question, reply.text)          # counts; words only if it went wrong (study.py)
         if asked_by and memory.ENABLED:
             memory.store.talked(asked_by)                        # their profile: when he last talked with them
         if config.DEBUG_TTS_CHECK and reply.pcm:
@@ -2980,6 +3009,7 @@ def console_state() -> dict:
         "interrupt": interrupt_log,
         "who": who.asker.status(),
         "memory": memory.store.status(),
+        "study": study.study.status(),
         "robot_mic_ago": round(time.time() - robot_mic_at, 1) if robot_mic_at else None,
     }
 
@@ -3205,6 +3235,10 @@ async def _console_command(action: str, payload: dict) -> dict:
             return {"deleted": delete_person(str(payload["person"]))}
         if not memory.store.delete(str(payload.get("delete") or "")):
             raise ValueError("no such memory (deleted already?)")
+    elif action == "study":
+        # the dashboard's "What he learned" list: {"delete": "<id>"} deletes one lesson or misheard-words pair
+        if not study.study.delete(str(payload.get("delete") or "")):
+            raise ValueError("no such lesson (deleted already?)")
     elif action == "update_result":
         asyncio.create_task(update_result(str(payload.get("result")), payload.get("says") or []))   # the launcher's
     elif action == "settings_reload":
@@ -4081,6 +4115,9 @@ async def main() -> None:
         memory.store.load()
         memory.store.seed(people.roster(), first_meetings())   # you, the household and family; who he has met
         print(f"long memory ({memory.MODE}): {len(memory.store.notes)} notes, {len(memory.store.summaries)} summaries")
+    if study.ENABLED:
+        study.study.load()
+        print(f"nightly study: {len(study.study.lessons)} lessons, {len(study.study.heard_as)} misheard words")
     brain = RobotBrain(
         ABILITIES, quick=computer.QUICK | music.QUICK | appletv.QUICK,
         extra_tools=lambda: [weather.tool(), days.TOOL] + music.tools() + appletv.tools() + home.tools() + music.beside(computer.tools(computer.controller)) + (
@@ -4092,7 +4129,7 @@ async def main() -> None:
         unsayable=lambda sentence: game.playing and pictionary.names(game.secret, sentence),
         wordless=lambda: {"pictionary"} if game.playing else (
             {"home"} if home.controller.wanted() and home.about_home(normalize(eyes.last_heard or "")) else set()),
-        extra_prompt=lambda: first_hello.persona() + memory.store.prompt(memory.context))
+        extra_prompt=lambda: first_hello.persona() + memory.store.prompt(memory.context) + study.study.prompt())
     tracker = Tracker(eyes, lambda p, t, on: loop.call_soon_threadsafe(head_moves.put_nowait, (p, t, on)))
     tracker.tilt_locked = current_settings["rocky"]["tilt_locked"]
     tracker.on_tilt_lock = lambda: asyncio.run_coroutine_threadsafe(tilt_lock(True), loop)
@@ -4176,6 +4213,7 @@ async def main() -> None:
         places_task = asyncio.create_task(places_loop())
         hello_task = asyncio.create_task(first_hello_loop()) if first_hello.name else None
         memory_task = asyncio.create_task(memory_loop()) if memory.SUMMARIES else None   # not with MEMORY=asked
+        study_task = asyncio.create_task(study_loop()) if study.ENABLED else None
         if config.LISTEN_ON_START:
             await start_listening()
         try:
@@ -4195,6 +4233,8 @@ async def main() -> None:
                 hello_task.cancel()
             if memory_task is not None:
                 memory_task.cancel()
+            if study_task is not None:
+                study_task.cancel()
             if ears is not None:
                 stop_listening()
 
