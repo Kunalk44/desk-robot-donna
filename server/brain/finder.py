@@ -504,7 +504,7 @@ class Finder:
 
     def note_places(self, view: View | None = None) -> None:
         view = view or self.tracker.view
-        if view.still:
+        if view.still and self.tracker.unsure is None:       # (else he may not be looking where he thinks)
             for f in view.faces:
                 if f.name:
                     self.memory.saw(f.name, f.pan, f.tilt, view.at)
@@ -514,6 +514,8 @@ class Finder:
         got = self.tracker.recognized
         if got is not None and got[0] != self._noted_still:
             self._noted_still = got[0]
+            if self.tracker.unsure is not None:
+                return
             self.memory.saw(got[1].name, got[1].pan, got[1].tilt, got[0])
 
     async def notice(self) -> None:
@@ -530,13 +532,20 @@ class Finder:
         run = asyncio.get_running_loop().run_in_executor
         if m.checks == 0:
             self.note_places(view)
-        if m.wants(pan, now):
+        unsure = t.unsure is not None
+        if m.wants(pan, now) and not (unsure and not m.checks):
             people = [(x - w, y - h // 2, 3 * w, len(view.gray)) for x, y, w, h in (f.box for f in view.faces)]
             marks = await run(None, neck.landmarks, view.gray, people)
-            if m.look(pan, marks, now):
+            if m.look(pan, marks, now, unsure):
                 t.last_spot = None
                 t.screens.forget()
                 say("(his base was turned: he forgets where he saw people)")
+            elif unsure and m.off is not None and abs(t.motion["pan"].head - pan) < 1:
+                if not m.off:
+                    t.unsure = None          # he's where he thinks
+                elif t.unsure is not None and abs(pan + m.off - t.unsure) < 30:
+                    say(f"neck: by the room he's at about {pan + m.off:.0f}, not at {pan:.0f}: he never came back")
+                    t.put(t.pan_in(pan + m.off))
         await run(None, m.save, now)
 
     def _remembered(self) -> tuple[float, float] | None:

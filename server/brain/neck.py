@@ -200,6 +200,31 @@ def moved_clearly(before, after, people=()) -> tuple[float, float] | None:
     return turn * config.TRACK_PAN_SIGN, up * config.TRACK_TILT_SIGN
 
 
+RICH = 150            # elsewhere(): a picture with at least this many details ...
+RICH_CELLS = 12       # ... in this many parts of it (of 48) would be known again
+
+
+def elsewhere(before, after) -> bool:
+    """Do two pictures surely show different parts of the room? Both are full of details, and hardly any of them is where it
+    was. (Not alike isn't enough: lights that fade, or one that goes out, change every picture.)"""
+    import cv2
+    if before is None or after is None or before.shape != after.shape:
+        return False
+    h, w = before.shape
+    room = cv2.resize((_room(before) & _room(after)).astype(np.uint8), (w, h), interpolation=cv2.INTER_NEAREST) * 255
+    room[:h // 25] = room[-(h // 25):] = 0
+    room[:, :w // 25] = room[:, -(w // 25):] = 0
+    orb = cv2.ORB_create(900, fastThreshold=10)
+    (ka, da), (kb, db) = (orb.detectAndCompute(cv2.GaussianBlur(p, (0, 0), 1.0), room) for p in (before, after))
+    for keys in (ka, kb):
+        if len(keys) < RICH or len({(int(k.pt[0] * 6 / w), int(k.pt[1] * 8 / h)) for k in keys}) < RICH_CELLS:
+            return False
+    found = cv2.BFMatcher(cv2.NORM_HAMMING, crossCheck=True).match(da, db)
+    near = w * 3 / pan_fov()                   # (about 3 deg)
+    stayed = sum(math.dist(ka[m.queryIdx].pt, kb[m.trainIdx].pt) < near for m in found)
+    return stayed < CLEAR_MATCHES / 2
+
+
 MARKS = 300           # landmarks(): this many details of a picture at most
 
 
