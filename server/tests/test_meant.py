@@ -132,9 +132,21 @@ class MeantTests(Listening):
     def test_what_others_said_while_he_was_thinking_is_no_reply_to_him(self):
         self.hear("Hey Rocky, play some jazz.")
         main._call_until, main._spoke_from, main._reply_until = 0.0, self.now - 1, self.now + 5
-        self.look(4)
+        for i in range(20):
+            self.view.append((self.now - 3 + i / 5, False, False))
         self.assertEqual(main._meant("did you buy the onions", self.now - 2, self.now - 1.5), "")
         self.assertEqual(main._meant("and some blues", self.now + 1, self.now + 2), "a reply")
+
+    def test_a_loud_visitor_after_the_question_is_left_out_even_facing_him(self):
+        began = self.now + 4
+        him, guest = (main.voices.Turn(0, 0, 2.0, np.eye(2)[i], main.voices.Guess("Alex", score, False, False), True)
+                      for i, score in enumerate((0.45, 0.05)))
+        self.cut_off = [("So how was the trip?", began, began + 1, began + 1, LEVEL)] * 2
+        for i in range(100):
+            self.view.append((self.now + i / 5, True, True))
+        with mock.patch.object(main.voices.recognizer, "turn", lambda at, wait=0: guest if at == began else him):
+            self.hear("Hey Rocky, play some jazz.")
+        self.assertEqual((self.answered, len(self.cut_off), main._firm), (["play some jazz."], 1, False))
 
     def test_his_name_told_to_someone_else(self):
         self.hear("If you say hey Rocky, he wakes up.", "You just say, hey Rocky.", turned=True, face=True)

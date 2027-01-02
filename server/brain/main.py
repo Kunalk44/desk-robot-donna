@@ -4838,6 +4838,8 @@ async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
             print("(nothing asked yet: still listening for your question)")
             return
     told = who_answer(normalize(question), started_at)       # "Alex.", to his "who is asking?"
+    if told is not None:
+        study.day.missed("unknown_face")    # he had to ask who it was: he hadn't known them by face or voice
     answer, why = opener.answers(started_at) or told is not None, ""    # to what he started himself: as good as his name
     learning.for_him.current = None                 # (with his name it isn't his own call: nothing to learn)
     if woke:
@@ -5201,6 +5203,8 @@ async def main() -> None:
     tracker.closer.enabled = config.CLOSER_LOOKS
     tracker.closer.budget = closer_look_budget
     tracker.closer.ask, tracker.closer.allowed = ask_closer_look, closer_look_allowed
+    # a face he looked at more than once without a name, and then knew: a miss, for the night's study (a number only)
+    tracker.closer.missed = lambda: study.day.missed("unknown_face")
     people.recognizer.placed, people.recognizer.sides = tracker.closer.names, tracker.sides
     tracker.people = people.recognizer   # who each face is: notes for the model, names on the live view
     people.recognizer.on_arrival = lambda name: asyncio.run_coroutine_threadsafe(person_arrived(name), loop)
