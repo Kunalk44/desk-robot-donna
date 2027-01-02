@@ -4241,9 +4241,35 @@ _missed_at = 0.0
 _missed_more = 0
 
 
+ALMOST_SPEECH = (0.25, 0.4)     # the speech detector's score: from here up to where a turn starts
+ALMOST_S = 0.3                  # ... held this long (a real missed sentence on 2027-01-01 was 0.4 s at 0.34)
+HOME_LIKE = 0.33                # a voice this much like someone from the home (the measure used over the TV)
+
+
+def _missed_answer(started_at: float) -> None:
+    """He was awake, someone spoke, and nothing said it was for him. Mostly the TV or people talking to each other,
+    so it's counted only when the voice was a bit like someone from the home, or he had just been looking at
+    someone he knows. A number for the night's study. Never raises."""
+    try:
+        if started_at >= awake_until:
+            return
+        turn = voices.recognizer.turn(started_at, wait=0)
+        like = turn is not None and turn.guess.name and turn.guess.score >= HOME_LIKE
+        seen = tracker is not None and time.time() - tracker.known_at < 15
+        if like or seen:
+            study.day.missed("no_answer")
+    except Exception:
+        pass
+
+
 def sound_missed(sound: tuple[float, float, float, float]) -> None:
     """The ears: a sound that stood out, but wasn't words. (Drums do that all the time: a line every 5 s at most.)"""
     global _missed_at, _missed_more
+    try:        # for the night's study: nearly speech, by the detector's own score (a number, never the sound)
+        if sound[0] >= ALMOST_S and ALMOST_SPEECH[0] <= sound[3] < ALMOST_SPEECH[1]:
+            study.day.missed("speech_almost")
+    except Exception:
+        pass
     if time.time() - _missed_at < 5:
         _missed_more += 1
         return
@@ -4585,6 +4611,7 @@ async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
     if woke and started_at >= awake_until and started_at != _named_turn and isinstance(ears, Ears) and ears.name_in_doubt(started_at):
         woke = False
         print(f"  (his name, but faint ({level:.4f}), and not there on a second look: not waking)")
+        study.day.missed("faint_name")
     # (over a show, how loud it has to be is up to _meant_over_show)
     if _dropped_as_faraway(item, woke or _over_show
                            or (started_at < awake_until and _NAMED.fullmatch(normalize(text)) is not None)):
@@ -4655,6 +4682,7 @@ async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
                 watcher.heard()   # ("the water is boiling!" - "coming!" stops his reminders, whoever it was for)
             print(f"  (nothing says it's for him: {_view_log(started_at, ended_at)})")
             _not_for_him()
+            _missed_answer(started_at)
             await _maybe_a_call(text, started_at, level)
             return
         print(f"  (without his name: {why}; {_view_log(started_at, ended_at)})")

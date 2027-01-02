@@ -506,3 +506,35 @@ class WhatHeMissed(Base):
         self.assertIn("12h: 11", seen[0])
         self.assertEqual(r["missed"], {"speech_almost": 11})
         self.assertEqual(r["score"], "He missed a lot at noon.")
+
+
+class MissesSeenByTheBrain(unittest.TestCase):
+    """main.py's part: which sounds and turns count as missed."""
+    def setUp(self):
+        from brain import main, voices
+        self.main, self.voices = main, voices
+        self.counted = []
+        for p in (mock.patch.object(main.study.day, "missed", lambda kind, *a, **k: self.counted.append(kind)),
+                  mock.patch.object(main, "_log_missed", lambda *a, **k: None), mock.patch.object(main, "_missed_at", 0.0),
+                  mock.patch.object(main, "tracker", None)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_only_a_sound_the_detector_nearly_took_for_speech(self):
+        for seconds, score in ((0.4, 0.34), (0.2, 0.34), (0.6, 0.1), (0.6, 0.45)):
+            self.main.sound_missed((seconds, 0.01, 0.005, score))
+        self.assertEqual(self.counted, ["speech_almost"])
+
+    def turn(self, score):
+        return self.voices.Turn(100.0, 102.0, 1.5, None, self.voices.Guess("Alex", score, False), True)
+
+    def test_no_answer_only_while_awake_and_in_a_voice_like_someone_from_home(self):
+        with mock.patch.object(self.main, "awake_until", 200.0):
+            with mock.patch.object(self.main.voices.recognizer, "turn", lambda *a, **k: self.turn(0.2)):
+                self.main._missed_answer(100.0)
+            self.assertEqual(self.counted, [])
+            with mock.patch.object(self.main.voices.recognizer, "turn", lambda *a, **k: self.turn(0.4)):
+                self.main._missed_answer(100.0)
+                self.assertEqual(self.counted, ["no_answer"])
+                self.main._missed_answer(300.0)         # asleep by then: not a missed answer
+        self.assertEqual(self.counted, ["no_answer"])
