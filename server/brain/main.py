@@ -502,7 +502,7 @@ async def look(args: dict) -> tuple:
         if watcher.active:
             watch_here(pan, tilt)   # "move your head down so you can see the pot": watch there now
         if not see:
-            if (failed := await _turn_failed(move_pan)) and tracker.stuck_until - time.time() < 4:
+            if (failed := await _turn_failed(move_pan)) and tracker.stuck_until - time.time() < 7:
                 tracker.leave_it()
                 await asyncio.sleep(max(0.0, tracker.stuck_until - time.time()) + 0.1)       # once more
                 if tracker.called() and head_held == (d != "center"):
@@ -807,7 +807,7 @@ async def try_neck(rounds: int) -> None:
     """Turns him from side to side in different ways and counts the turns that fail (neck_trials.py). Someone should be
     watching him; "Hey Rocky" or any other turn of his head ends it."""
     global awake_until
-    awake_until = max(awake_until, time.time() + 100 * rounds + 60)
+    awake_until = max(awake_until, time.time() + 200 * rounds + 60)
     await wake_up()
     let_go()
     if tracker.enabled:
@@ -815,11 +815,22 @@ async def try_neck(rounds: int) -> None:
     if body is not None:
         body.stop()
     hot = lambda: (eyes.temperature or 0.0) >= config.CAMERA_COOL_C + 3
+    async def nod(seconds: float) -> None:       # (small tilts keep the pan motor on: firmware neckTask)
+        until, down = time.time() + seconds, True
+        while time.time() < until and not finder.active:
+            if tracker.may_tilt():
+                await send_to_robot({"type": "tilt", "deg": -4.0 if down else 0.0})
+                tracker.note_pose(tilt=-4.0 if down else 0.0)
+            down = not down
+            await asyncio.sleep(1.0)
+        await send_to_robot({"type": "tilt", "deg": 0.0})
+        tracker.note_pose(tilt=0.0)
+        await asyncio.sleep(0.4)
     async with (body.hold() if body is not None else _no_hold()):
         tracker.judging = False
         try:
             made = await neck_trials.trials(
-                _neck_go("pan"), tracker.orders, rounds, warm=hot, stop=lambda: robot_socket is None or finder.active,
+                _neck_go("pan"), tracker.orders, rounds, nod=nod, warm=hot, stop=lambda: robot_socket is None or finder.active,
                 level=lambda: ears.recent()[0] if ears is not None else 0.0)
             await _neck_go("pan")(0.0)
         finally:
@@ -3456,7 +3467,7 @@ async def _console_command(action: str, payload: dict) -> dict:
             reach = max(reach, TILT_CHECK_REACH) if tracker.tilt_locked else reach
         asyncio.create_task(_neck_task(neck_check(reach, "tilt" if tilting else "pan")))
     elif action == "neck_trials":
-        # {"rounds": 4}: which turns fail, and whether the order or the motor is to blame (neck_trials.py), some 4 minutes
+        # {"rounds": 3}: which turns fail, and whether the order or the motor is to blame (neck_trials.py), some 8 minutes
         rounds = int(_number(payload, "rounds", 1, 10))
         if robot_socket is None or tracker is None:
             raise ValueError("the robot isn't connected")

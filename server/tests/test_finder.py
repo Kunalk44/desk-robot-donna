@@ -1026,7 +1026,7 @@ class HonestTurnTests(unittest.TestCase):
         real, sim.turn = sim.turn, lambda *a: None                    # really jammed
         for n in (2, 3):                     # (the first time he tries again by himself, after a rest)
             t.note_pose(pan=0.0)
-            sim.run(14)
+            sim.run(20)
             self.assertEqual(len(t.fails), n)
             self.assertAlmostEqual(t.pan, -77, delta=2)
             self.assertEqual(t.reach()[0] > config.TRACK_PAN_MIN, n == 3)
