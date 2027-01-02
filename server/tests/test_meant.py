@@ -148,8 +148,8 @@ class MeantTests(Listening):
 
     def test_his_name_without_the_hey(self):
         self.hear("Hey Rocky, hello.")
-        self.hear("Rocky, turn your head left.", wait=30)
-        self.assertEqual(self.answered[-1], "turn your head left.")
+        self.hear("Rocky, turn up the heat.", wait=30)
+        self.assertEqual(self.answered[-1], "turn up the heat.")
         self.assertTrue(main._meant("what do you think rocky", self.now, self.now))
         with mock.patch.object(main, "_reply_until", 0.0):
             self.now += 20

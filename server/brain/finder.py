@@ -87,6 +87,7 @@ class Finder:
         self._passed: list[tuple[float, float]] = []       # faces he couldn't place, looking for that person
         self._began = 0.0
         self._looks: list[dict] = []         # what this look round showed, direction by direction, for the log
+        self._side = 0                       # "I'm on your left" (-1), right (1): there first
         self._other = False                  # "no, turn around": not where he's looking now ...
         self._avoid: float | None = None     # ... which was here
         self.ended_at = -1e9
@@ -118,7 +119,8 @@ class Finder:
             return
         if self.tracker.walking and self.tracker.attending:
             return                           # he's on them, and they're walking: stopping to look would lose them
-        if now < self.tracker.stuck_until and not (called and self.tracker.called()):
+        may = called and self.tracker.called()
+        if now < self.tracker.stuck_until and not may:
             say(f"(not looking for who's talking: his neck is resting for {self.tracker.stuck_until - now:.0f} s)")
             return
         if not called and now - self.failed_at < config.FIND_AGAIN_S:
@@ -149,26 +151,28 @@ class Finder:
         self._asked, self._waited, self._near = False, 0.0, True
         self._task = asyncio.ensure_future(self._go())
 
-    async def look_for_them(self, name: str | None = None, other: bool = False) -> tuple[str, str]:
+    async def look_for_them(self, name: str | None = None, other: bool = False,
+                            side: int = 0) -> tuple[str, str]:
         """"Look at me", "find me": look now, all round if need be, whatever FACE_TALKER says. How it ended: ("found",
         their name), ("someone", "") for a face he can't place, "far" if it's too far away to tell, "none", "neck" (it doesn't turn), "blind" (no pictures),
         "busy", or "stopped". It keeps still for a moment while someone speaks: the motor hums.
         other: "no, turn around": not whoever is where he's looking now, so on the other side first.
+        side: "I'm on your left" (-1), right (1): there first.
         name: "find Sam": that person, whoever is talking. "unsure": not found, but there was a face he couldn't place."""
         t = self.tracker
-        if (name or other) and self.active:             # (he was looking for whoever is talking)
+        if (name or other or side) and self.active:             # (he was looking for whoever is talking)
             old, self._task = self._task, None
             old.cancel()
             await asyncio.wait({old})
         if not self.active:
             if not self.allowed():
                 return "busy", ""
-            if t.walking and t.attending and t.who and name in (None, t.who) and not other:
+            if t.walking and t.attending and t.who and name in (None, t.who) and not other and not side:
                 return "found", t.who                # he's on them, and they're walking
-            if self.clock() < t.stuck_until and not t.called():
+            if not t.called() and self.clock() < t.stuck_until:
                 return "neck", ""
             self._asked, self._waited, self._near, self._for = True, 0.0, False, name
-            self._other = other
+            self._other, self._side = other, side
             self._task = asyncio.ensure_future(self._go())
         task = self._task
         await asyncio.wait({task})
@@ -200,6 +204,7 @@ class Finder:
             return None
         finally:
             self._asked, self._near, self._for, self._other = False, False, None, False
+            self._side = 0
             self.ended_at = self.clock()
 
     def _who(self) -> str | None:
@@ -234,8 +239,10 @@ class Finder:
                     if self._avoid is not None:
                         first = self._opposite(self._avoid)
                         seen.append(self._avoid)
+                    if self._side:
+                        first = self.toward(self._side)
                     self._start = first[0] if first is not None else t.motion["pan"].head
-                    if self._avoid is not None or not (t.view.faces and began - t.view.at < 1.0):   # no one in view (or no picture yet, just
+                    if self._avoid is not None or self._side or not (t.view.faces and began - t.view.at < 1.0):   # no one in view (or no picture yet, just
                         here = (t.motion["pan"].head, config.FIND_TILT)      # woken): start turning straight away
                         goal = first or here
                         began += await self._let_them_finish()
@@ -573,6 +580,13 @@ class Finder:
         if known:
             return t.pan_in(known[0][0]), known[0][1]
         return t.pan_in(side * 60.0), config.FIND_TILT
+
+    def toward(self, side: int) -> tuple[float, float]:
+        """That side: where he knows someone to be there, if he does."""
+        for pan, tilt in self.memory.likely(None, self.clock()):
+            if pan * side >= 30.0:
+                return self.tracker.pan_in(pan), max(tilt, config.FIND_TILT)
+        return self.tracker.pan_in(side * 75.0), config.FIND_TILT
 
     def _next(self, seen: list[float], first: tuple[float, float] | None) -> tuple[float, float] | None:
         """The next direction: the remembered one, then on to the nearer end of his reach, then across to the other."""

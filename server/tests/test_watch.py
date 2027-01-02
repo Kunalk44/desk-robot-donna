@@ -225,6 +225,7 @@ class FakeTracker:
         return True
 
     failed = False
+    stuck_until = float("inf")
 
     def arrival_in(self):
         return 0.0

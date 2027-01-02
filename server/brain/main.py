@@ -49,6 +49,7 @@ import time
 import numpy as np
 import websockets
 
+from . import directions
 from . import appletv, arrival, bodies, catchphrases, computer, config, days, decisions, devices, drawing, faces, home, interrupt, mouth, music, \
     neck, people, personality, pictionary, settings, updates, weather
 from . import focus as focus_mode
@@ -459,13 +460,14 @@ async def look(args: dict) -> tuple:
     except (TypeError, ValueError):
         amount = None
     # degrees: that much further from where the head is ("a little more down": 10 from -20 is -30, not -10). None: a
-    # normal look that way (40 to the side, 20 up or down), or LOOK_AGAIN_DEG further if it's already there ("head
+    # normal look that way (side_target(), 20 up or down), or further if it's already there ("head
     # down" said twice goes further down, not to the same -20).
     if d in ("left", "right"):
         sign = -1 if d == "left" else 1
-        pan = pan + sign * amount if amount is not None else \
-            (pan + sign * LOOK_AGAIN_DEG if sign * pan >= 40.0 - 1 else sign * 40.0)
+        pan = pan + sign * amount if amount is not None else side_target(sign, pan)
         move_pan = True
+    elif d == "behind":
+        pan, move_pan = side_target(-1 if pan > 0 or abs(pan) < 45 and _told_side < 0 else 1, pan, "all"), True
     elif d in ("up", "down"):
         sign = 1 if d == "up" else -1
         tilt = tilt + sign * amount if amount is not None else \
@@ -496,7 +498,14 @@ async def look(args: dict) -> tuple:
         if watcher.active:
             watch_here(pan, tilt)   # "move your head down so you can see the pot": watch there now
         if not see:
-            if failed := await _turn_failed(move_pan):
+            if (failed := await _turn_failed(move_pan)) and tracker.stuck_until - time.time() < 4:
+                tracker.leave_it()
+                await asyncio.sleep(max(0.0, tracker.stuck_until - time.time()) + 0.1)       # once more
+                if tracker.called() and head_held == (d != "center"):
+                    await send_to_robot({"type": "pan", "deg": pan})
+                    tracker.note_pose(pan=pan)
+                    failed = await _turn_failed(True)
+            if failed:
                 return failed, None, True
             return (_head_now(pan, tilt) + " Moved only, as asked: no picture. Say where your head went, "
                     "nothing about the room.", None, True)
@@ -524,6 +533,8 @@ async def _turn_failed(turned: bool) -> str:
 
 def _head_now(pan: float, tilt: float) -> str:
     pan_word = "left" if pan < -5 else "right" if pan > 5 else "center"
+    if pan in (config.pan_in(-180.0), config.pan_in(180.0)):
+        pan_word += ", as far as it goes"
     if tilt <= config.TRACK_TILT_MIN + 0.5:
         tilt_word = "down, as far as it goes"
     elif tilt >= config.TRACK_TILT_MAX - 0.5:
@@ -541,14 +552,113 @@ LOOK_SETTLE_S = 0.3  # after the head arrives: WiFi, servo lag, and the head set
 @contextlib.asynccontextmanager
 async def _no_hold():
     yield
+_held_until = math.inf    # a spoken direction holds his head until then (config.DIRECTION_HOLD_S); any other look till he sleeps
 head_held = False  # he was told to look somewhere and is holding that pose
 
 
 async def set_head_held(held: bool) -> None:
     """Remember that a deliberate look is in effect (shown on the console).
     Idle glances are always off, so nothing else needs to move."""
+    global head_held, _held_until
+    head_held, _held_until = held, math.inf
+
+
+def held() -> bool:
+    """Is he to keep looking where he was told to?"""
     global head_held
-    head_held = held
+    if head_held and time.time() > _held_until:
+        head_held = False
+    return head_held
+
+
+_told = 0                # counts spoken directions, so that an older one doesn't turn him any more ...
+_told_at = -1e9          # ... and when the last one was ("a bit more", "left")
+_told_side = -1
+_telling: asyncio.Task | None = None
+TOLD_S = 20.0            # this long after a direction a word is enough for the next
+SIDE_DEG = 75.0          # "turn left", when he knows nobody there
+
+
+def side_target(sign: int, pan: float, how: str | float = "") -> float:
+    """How far to turn for "left" (-1) or "right" (1), from pan."""
+    end = config.pan_in(sign * 180.0)
+    if how == "all":
+        return end
+    if how in ("bit", "more") or isinstance(how, float):
+        return config.pan_in(pan + sign * (20.0 if how == "bit" else 35.0 if how == "more" else how))
+    there = finder.toward(sign)[0] if finder is not None else sign * SIDE_DEG
+    return end if sign * pan >= sign * there - 5 else config.pan_in(there)       # (there already: he means further)
+
+
+async def follow_direction(d: directions.Direction) -> None:
+    """"Turn left", "look behind you": he turns there and stays a while. If the camera shows that he didn't turn, he tries
+    once more, and if that fails too he says so. He says nothing else, except that he can't look right behind himself."""
+    global _told, _told_at, _told_side, _telling, _held_until
+    if tracker is None or robot_socket is None:
+        return
+    pan, tilt, sign = tracker.pan, None, d.sign
+    if d.way == "behind":                    # the side he isn't on, or else the one where people are
+        people_at = finder.memory.likely(None, finder.clock()) if finder is not None else []
+        sign = (-1 if pan > 0 else 1) if abs(pan) >= 45 else next((1 if p > 0 else -1 for p, _ in people_at if abs(p) >= 15), -1)
+        pan = side_target(sign, pan, "all")
+    elif d.way == "side":
+        sign = sign or (_told_side if time.time() - _told_at < 60 else 1 if pan > 15 else -1 if pan < -15 else _told_side)
+        pan = side_target(sign, pan, d.how)
+    elif d.way == "ahead":
+        pan, tilt = 0.0, 0.0
+    else:
+        now_at = sign * tracker.tilt
+        step = d.how if isinstance(d.how, float) else {"all": 180.0, "bit": 10.0, "more": LOOK_AGAIN_DEG}.get(
+            d.how, LOOK_AGAIN_DEG if now_at >= 24.0 else 25.0 - now_at)
+        tilt = max(config.TRACK_TILT_MIN, min(config.TRACK_TILT_MAX, sign * (now_at + step)))
+    _told, _told_at = _told + 1, time.time()
+    if d.way in ("side", "behind"):
+        _told_side = sign
+    mine = _told
+    let_go()
+    if dancer is not None:
+        dancer.stop()
+    if tracker.enabled:
+        await set_tracking(False, announce=False)        # (it would pull his head back)
+    await set_head_held(True)
+    _held_until = time.time() + config.DIRECTION_HOLD_S
+    print(f"(told to turn: {d.way} {'left' if sign < 0 and d.way != 'tilt' else 'right' if sign > 0 and d.way != 'tilt' else ''}"
+          f" {d.how}: pan {tracker.pan:.0f} to {pan:.0f}" + ("" if tilt is None else f", tilt {tracker.tilt:.0f} to {tilt:.0f}") + ")")
+    _telling = asyncio.create_task(_turn_as_told(mine, pan, tilt, d.way == "behind"))
+
+
+async def _turn_as_told(mine: int, pan: float, tilt: float | None, behind: bool) -> None:
+    def still_his() -> bool:
+        return mine == _told and head_held and not tracker.asleep
+    failed = True
+    try:
+        async with (body.hold(looked=False) if body is not None else _no_hold()):
+            for _ in range(2):
+                if head_off() or not tracker.called():
+                    break
+                move_pan = abs(pan - tracker.pan) >= 1
+                move_tilt = tilt is not None and abs(tilt - tracker.tilt) >= 1 and tracker.may_tilt(tilt)
+                if move_pan:
+                    await send_to_robot({"type": "pan", "deg": pan})
+                if move_tilt:
+                    await send_to_robot({"type": "tilt", "deg": tilt})
+                tracker.note_pose(pan=pan if move_pan else None, tilt=tilt if move_tilt else None)
+                if watcher.active:
+                    watch_here(pan, tracker.tilt)
+                failed = bool(await _turn_failed(move_pan))
+                if not still_his() or not failed:
+                    break
+                tracker.leave_it()               # (that's done here)
+                print("(the camera shows that he didn't turn: once more)")
+                await asyncio.sleep(max(0.0, tracker.stuck_until - time.time()) + 0.1)
+                if not still_his():
+                    break
+        if still_his() and (failed or behind):
+            line = personality.NECK_LINES["rests" if failed else "end"]
+            print(f"{config.ROBOT_NAME} [{'sad' if failed else 'neutral'}]: {line}")
+            await say(line)
+    except websockets.ConnectionClosed:
+        pass
 
 
 def let_go() -> None:
@@ -736,10 +846,10 @@ def cannot_find(name: str) -> str:
     return "" if name in gallery.names else "unknown"
 
 
-async def find_them(follow: bool = False, who: str | None = None, other: bool = False) -> tuple[str, str]:
+async def find_them(follow: bool = False, who: str | None = None, other: bool = False, side: int = 0) -> tuple[str, str]:
     """"Look at me", "find me": search for whoever says it and face them, also with FACE_TALKER off and wherever he was
     told to look before. follow: then keep following ("follow me"). How it ended: Finder.look_for_them().
-    who: "find Sam": that person. other: not where he's looking now ("no, turn around")."""
+    who: "find Sam": that person. other: not where he's looking now ("no, turn around"). side: on his left (-1) or right (1)."""
     global awake_until
     if who and (why := cannot_find(who)):
         print(f"(asked to find {who}: {why})")
@@ -754,7 +864,7 @@ async def find_them(follow: bool = False, who: str | None = None, other: bool = 
     await set_head_held(False)
     if tracker.enabled:
         await set_tracking(False, announce=False)
-    how, name = await finder.look_for_them(who, other)
+    how, name = await finder.look_for_them(who, other, side)
     if follow and how in ("found", "someone", "far"):
         await set_tracking(True)
     print(f"(asked to {'find ' + who if who else 'look at them'}: {how}{' ' + name if name else ''})")
@@ -780,7 +890,7 @@ _search_refused = False                  # ... or not: he doesn't know that face
 
 
 def start_search(follow: bool = False, later: bool = False, who: str | None = None,
-                 other: bool = False) -> None:
+                 other: bool = False, side: int = 0) -> None:
     """Look for whoever asked, beside everything else, so he hears them meanwhile, and say how it went. What they say to
     him in that time ends it (stop_search)."""
     global _search, _reply_until
@@ -791,7 +901,7 @@ def start_search(follow: bool = False, later: bool = False, who: str | None = No
         global _search
         try:
             try:
-                how, name = await find_them(follow, who, other)
+                how, name = await find_them(follow, who, other, side)
             except websockets.ConnectionClosed:
                 raise
             except Exception as e:               # (he was asked, so he says something)
@@ -902,6 +1012,7 @@ _dozing: asyncio.Task | None = None      # (kept, so it isn't thrown away half-w
 _wakes = 0                               # how often he was woken: going to sleep ends there
 _camera_on_until = 0.0                   # dozing off, but his camera is needed until then
 HOME_CHECK_S = 12.0      # at most this long, to see whether his head came back to the middle
+HOME_RESTS = (6.0, 15.0, 40.0)   # still turned away, asleep by now: again after each of these (s)
 HOME_FROM = 20.0         # ... if it was turned at least this far (deg)
 FRESH_PICTURE_S = 1.0    # he waits this long for one
 HOME_PICTURE_S = 10.0    # ... and the picture to compare with is at most this old, if he hasn't moved since
@@ -955,16 +1066,31 @@ async def _settle_asleep(high: tuple | None, turned: tuple, wakes: int) -> None:
         if tracker.asleep and _wakes == wakes and abs(tracker.pan) <= 1:
             print("asleep: his head sent to the middle again, to be sure")
             await send_to_robot({"type": "pan", "deg": 0})
-    if high is not None:
+    if home is False:
+        # 2027-01-01, 19:00: two orders in 4 s didn't bring him back, while one had after two quiet minutes (18:36). So
+        # each time with his neck at rest for longer, and the log says which pause did it.
+        try:
+            _camera_on_until = time.time() + sum(HOME_RESTS) + 5 * len(HOME_RESTS)
+            await _home_first(*turned, wakes, HOME_RESTS)
+        finally:
+            _camera_on_until = 0.0
+    if high is not None and tracker.asleep and _wakes == wakes:
         await _level_asleep(*high)
 
 
-async def _home_first(before, start: float, wakes: int) -> bool | None:
+async def _home_first(before, start: float, wakes: int, rests: tuple = (0.0, config.TILT_AGAIN_S)) -> bool | None:
     """Is his head back in the middle? The neck sometimes misses a turn. If the pictures show him where he was, he's sent
-    there once more, when the servo has let go. None: they can't tell."""
-    for last in (False, True):
-        # (the second time he's told where he's thought to be already, so the turn back has to be reckoned here)
-        there = time.time() + (abs(start) / 100 if last else tracker.arrival_in())
+    there again, each time after that long a rest (0: it's on its way already). None: they can't tell."""
+    for rest in rests:
+        if rest:
+            await asyncio.sleep(rest)
+            if _wakes != wakes or abs(tracker.pan) > 1:
+                print("asleep: awake again before his head was sent to the middle once more")
+                return None
+            await send_to_robot({"type": "pan", "deg": 0})
+        # (when sent again, he's told where he's thought to be already, so the turn back has to be reckoned here)
+        last = rest == rests[-1]
+        there = time.time() + (abs(start) / 100 if rest else tracker.arrival_in())
         seen, seq, no, old = 0, tracker.view.seq, 0, 0
         while time.time() < there + (0.5 if before is None else 3.0) and seen < 2 and no < 4:
             await asyncio.sleep(0.05)
@@ -987,7 +1113,8 @@ async def _home_first(before, start: float, wakes: int) -> bool | None:
             return None                          # (said already)
         if seen >= 2:
             tracker.unsure = None
-            print(f"asleep: his head came back to the middle from about {start:.0f}" + (", the second time" if last else ""))
+            print(f"asleep: his head came back to the middle from about {start:.0f}" +
+                  (f", sent again after {rest:.1f} s of rest" if rest else ""))
             return True
         if no < 4:
             print("asleep: no picture shows whether his head came back to the middle" +
@@ -997,11 +1124,6 @@ async def _home_first(before, start: float, wakes: int) -> bool | None:
                                                                                    ": once more"))
         if last:
             return False
-        await asyncio.sleep(max(0.0, there + config.TILT_AGAIN_S - time.time()))
-        if _wakes != wakes:
-            print("asleep: awake again before his head was sent to the middle once more")
-            return None
-        await send_to_robot({"type": "pan", "deg": 0})
     return None
 
 
@@ -3893,7 +4015,7 @@ async def _next_heard() -> tuple[str, float, float, float, float] | None:
 def look_for_talker(called: bool, question: str = "") -> bool:
     """Someone is talking to him: turn to them (finder.py), unless they're asking about what he sees now, or he was
     told where to look. True if his head is on its way, or on someone already."""
-    if finder is None or not config.FACE_TALKER or head_held or (question and wants_camera(question)):
+    if finder is None or not config.FACE_TALKER or held() or (question and wants_camera(question)):
         return False
     if finder.facing():
         return True
@@ -4114,6 +4236,23 @@ async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
             await wake_up()
         await send_to_robot({"type": "emotion", "name": "curious"})
         start_search(follow)
+        return
+    told_where = directions.parse(question)
+    lost = finder is not None and time.time() - finder.failed_at < OTHER_S       # (he looked for them in vain just now)
+    if told_where is not None and told_where.way == "behind" and (
+            lost or re.match(r"(?:hey |rocky |please )*(?:no|wrong|not (?:me|there))\b", normalize(question))):
+        told_where = None                    # "no, turn around": that's the other side, below
+    elif told_where is not None and told_where.bare and not (
+            time.time() - _told_at < TOLD_S or (told_where.sign and (lost or re.search(r"\b(?:to|on) your ", normalize(question))))):
+        told_where = None                    # "right", "a bit more": only right after another one
+    if told_where is not None:
+        if woke:
+            await wake_up()
+        await send_to_robot({"type": "emotion", "name": "curious"})
+        if told_where.way == "search" or (lost and told_where.bare and told_where.sign and told_where.way == "side"):
+            start_search(side=told_where.sign)
+        else:
+            await follow_direction(told_where)
         return
     if re.fullmatch(config.FIND_OTHER, normalize(question)) or (
             finder is not None and time.time() - finder.ended_at < OTHER_S
