@@ -7,7 +7,7 @@ import numpy as np
 
 from brain import config
 from brain.ears import Segmenter
-from brain.turn import VAD_CHUNK
+from brain.turn import VAD_CHUNK, SileroVAD
 
 
 class SegmenterSensitivityTests(unittest.TestCase):
@@ -107,6 +107,33 @@ class SegmenterSensitivityTests(unittest.TestCase):
         self.assertTrue(self.segmenter.speaking)
         self.assertEqual(len(self.feed(0.0, self.segmenter.pause_chunks)), 1)
         self.assertFalse(self.segmenter.speaking)
+
+
+class FreshDetectorTests(unittest.TestCase):
+    def test_it_forgets_after_a_second_without_speech_and_never_in_a_sentence(self):
+        """Left running in a quiet room it went nearly deaf."""
+        seen = []
+
+        class Session:
+            score = 0.05
+
+            def run(self, names, inputs):
+                seen.append(bool(inputs["state"].any()))
+                return np.array([[self.score]], dtype=np.float32), np.ones((2, 1, 128), dtype=np.float32)
+        vad = SileroVAD.__new__(SileroVAD)
+        vad.session = Session()
+        vad.reset()
+        chunk = np.zeros(VAD_CHUNK, dtype=np.float32)
+        fresh = lambda n: [not s for s in (seen.clear(), [vad(chunk) for _ in range(n)], seen[:])[2]].count(True)
+        self.assertEqual(fresh(96), 3)              # 3 s of quiet
+        Session.score = 0.9
+        fresh(1)
+        self.assertEqual(fresh(200), 0)             # someone talks, or a show
+        for _ in range(4):                          # with pauses shorter than that
+            Session.score = 0.05
+            self.assertEqual(fresh(25), 0)
+            Session.score = 0.9
+            self.assertEqual(fresh(10), 0)
 
 
 if __name__ == "__main__":
