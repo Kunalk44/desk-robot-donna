@@ -51,6 +51,26 @@ class JudgeTests(unittest.TestCase):
         self.assertTrue(self.on((x - 20, 240, 40, 60), head=(across, 15.0), rested=False, after=0.1))
         self.assertFalse(self.on((x + 150, 240, 40, 60), head=(across, 15.0), rested=False, after=0.1))
 
+    def test_a_laptop_is_not_remembered(self):
+        """2027-01-01: someone on the sofa with a laptop, and then their place was "a screen"."""
+        self.s.find = lambda img: (self.people, [], self.screens)
+        self.assertTrue(self.on()); self.assertTrue(self.on())
+        self.screens = []
+        self.assertFalse(self.on())
+
+    def test_where_people_sit_is_no_screen(self):
+        f = Tracker._face(ON_TV, 480, 640, 0.0, 15.0)
+        for times, sure, screen in ((1, False, True), (3, False, False), (1, True, False)):
+            self.setUp()
+            self.on(); self.on()
+            self.screens = []                              # (he goes by where he remembers it)
+            for k in range(times):
+                self.s.someone(f.pan, f.tilt, self.now - 200 + 70 * k, sure)
+            self.assertEqual(self.on(), screen, (times, sure))
+        self.assertTrue(self.on((120, 320, 30, 40)))       # only that place, not the rest of the screen
+        self.s.told(f.pan, f.tilt, self.now)               # "that's the TV"
+        self.assertTrue(self.on())
+
     def test_seen_once_is_not_remembered(self):
         self.on()
         self.screens = []

@@ -1013,7 +1013,12 @@ class Tracker:
     def _off_screen(self, img, rows, head: tuple[float, float], rested: bool, now: float) -> list:
         try:
             on = self.screens.judge(img, [tuple(float(v) for v in r[:4]) for r in rows], head, rested, now)
-            on = [x and not (self.people is not None and self.people.knows(img, r)) for x, r in zip(on, rows)]
+            for k, r in enumerate(rows):
+                if on[k] and self.people is not None and self.people.knows(img, r):
+                    on[k] = False
+                    if rested:
+                        f = self._face(r[:4], img.shape[1], img.shape[0], *head)
+                        self.screens.someone(f.pan, f.tilt, now, sure=True)
         except Exception as e:       # (then they all count, as before)
             say(f"screens: {e}")
             return list(rows)
@@ -1068,6 +1073,8 @@ class Tracker:
                 self.closer.judged(faces, [(n, k > 0 and nobody(score, px, to)) for (n, score, _, _, k), px, to
                                            in zip(who, sizes, facing)], now)
                 known = [f for f, (n, *_) in zip(faces, who) if n]
+                for f in known:
+                    self.screens.someone(f.pan, f.tilt, now)
                 for f, (n, *_) in zip(faces, who):
                     f.name = n
                 if known:
@@ -1131,6 +1138,10 @@ class Tracker:
         if boxes:
             self.seen_faces = (now, [box for box, _ in boxes])
         faces = [self._face(box, w, h, head["pan"], head["tilt"], name) for box, name in boxes]
+        if rested and still and not self.walking:
+            for f in faces:
+                if f.name:
+                    self.screens.someone(f.pan, f.tilt, now)
         if not self.walking and self.people is not None and self.people.ready:
             facing = bool(self.turned) and self.turned[-1][0] == now and self.turned[-1][2]
             if rested and still and img is not None and self.bodies is not None and self.closer.wants_bodies(faces, now):
