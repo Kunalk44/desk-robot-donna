@@ -71,7 +71,8 @@ LAG_MAX_S = 4.0      # the picture still hasn't changed this long after a turn: 
 RESTS = (3.0, 8.0, config.NECK_REST_S)   # s to leave the neck alone after its 1st, 2nd, further failures in a row
 LETS_GO_S = 1.5      # the robot stops driving the motor this long after it has arrived (firmware: SERVO_RELAX_MS) ...
 OFF_S = 3.0          # ... and only a motor that has been off this long is tried again (what has helped the tilt motor)
-TRY_AGAIN_S = 10.0   # ... but someone who says his name gets a try once this much of a long rest is over
+IN_A_ROW_S = 180.0   # failures longer ago than this don't count any more
+TRY_AGAIN_S = 6.0    # ... but someone who says his name gets a try once this much of a long rest is over
 
 
 PROOF_MAX_S = 10.0        # no longer than this after the order: then it isn't known whether he turned
@@ -271,7 +272,10 @@ class Tracker:
         self.ask_proof: Callable[[], object] | None = None   # main.py: send the robot a ping, and then set ...
         self.proof = (-1e9, -1e9)   # ... when it was sent, and when the answer came. Pictures that arrive after the
         # answer were sent after the ping: the WiFi can't have held them back from before it
-        self._proof_at, self._late = -1e9, 0.0
+        self._proof_at, self._late, self._gray = -1e9, 0.0, None
+        self._had = (-1e9, 0.0)     # when the robot surely had an order (of which turn)
+        self.where: Callable[[object], float | None] = lambda gray: None    # main.py: where his head points, going by
+        # what he remembers of the room (places.py)
         self.orders = Orders()   # what the neck was told, and what the robot says about it (main.py fills it in)
         self.attending = False   # keeps facing whoever is talking to him, between his own gestures (finder.py)
         self.who: str | None = None      # who it stays on (None: whoever is there)
@@ -550,6 +554,8 @@ class Tracker:
             return                               # (it wasn't sent)
         if not (sure or self.may_tilt(tilt)):
             tilt = None
+        if pan is not None:
+            self._after = None               # (that isn't a turn to the face he was on)
         self.offset = (self.offset[0] if pan is None else 0.0, self.offset[1] if tilt is None else 0.0)
         self._turn(pan, tilt, sure)
         if not judge and self._move is not None:
@@ -778,6 +784,11 @@ class Tracker:
                 return True
             mv.low += got is not None and not good(got)
         mv.values.append(got)
+        if got is None and turned and abs(want) > 35 and len(mv.values) == 2 and np.ndim(gray) == 2 \
+                and self.elsewhere(mv.before, gray):
+            self._check = None                           # another part of the room: that's a big turn
+            self._turn_worked(mv)
+            return True
         known = [v for v in mv.values if v is not None]
         if got is not None and good(got) and len(known) == 1:
             self._check = None                           # (the usual end of it, with the first picture)
@@ -810,9 +821,15 @@ class Tracker:
         if self.ask_proof is None:
             return True
         asked, answered = self.proof
-        if asked > mv.at and self._prev_at > answered and all(m.rested(asked - self._late) for m in self.motion.values()):
-            return True
-        if now - self._proof_at > 1.5:
+        if asked > mv.at and self._had[0] != mv.at:
+            self._had = mv.at, answered      # a ping after the order came back: by then the robot had the order, too
+        far = self.motion["pan"]
+        there = self._had[1] + abs(mv.want - mv.was) / far.speed + far.speed / far.accel + 0.3
+        if self._had[0] == mv.at and asked - self._late >= there and self._prev_at > answered:
+            return True                      # (nor was it on its way, if the order came late)
+        if self._had[0] == mv.at and now < there + self._late:
+            return False
+        if now - self._proof_at > (1.5 if answered < self._proof_at else 0.0):
             self._proof_at = now
             self.ask_proof()
         return False
@@ -881,12 +898,18 @@ class Tracker:
             say(f"neck: he was at about {self.unsure:.0f} already: he never came back to the middle")
             self.unsure, self._good_pan, self._move, self._unmoved = None, self.pan, None, 0
             return
+        here = self.where(self._gray) if abs(want) >= neck.STUCK_FROM else None
+        if here is not None:
+            say(f"neck: going by what he remembers of the room his head is at about {here:.0f}")
+            if abs(here - mv.want) < 15:     # two witnesses, and they don't agree: that's no failure
+                self._tell(mv, "the room says he's there")
+                return
         if abs(want) < 16.0:              # it may all have gone into the play, once
             self._unmoved += 1
             if self._unmoved < 2:
                 return
         self._unmoved = 0
-        self.fails = [t for t in self.fails if now - t < 1800] + [now]
+        self.fails = [t for t in self.fails if now - t < IN_A_ROW_S] + [now]
         # Back to where it really is, so the motor doesn't push and the angles are true again. The robot thinks that its
         # head got there, so it works its way back first, and lets go only after that: the rest begins then.
         away = self.unsure is not None and abs(real) < 5     # (never seen to have come back from there: he's still there)
@@ -1106,7 +1129,7 @@ class Tracker:
         late, self._dated = config.TRACK_LATENCY_S, taken_at is not None
         if taken_at is not None:
             late = max(0.25, seen_at - taken_at + WIFI_S)
-        self._late = late
+        self._late, self._gray = late, gray
         if seen_at - self._prev_at > LATE_GAP_S:
             self._late_until = seen_at + LATE_SKIP_S
             if self._move is not None:

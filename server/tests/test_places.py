@@ -101,6 +101,16 @@ class PlacesTests(unittest.TestCase):
             self.assertIsNone(t.unsure, real)
             self.assertLess(abs(t.pan - real), 6, real)
 
+    def test_says_where_his_head_points(self):
+        p = Places()
+        self.assertIsNone(p.where(marks(0)))
+        for pan in (-90, -60, -30, 0, 30):
+            p.look(pan, marks(pan), self.now)
+        for pan in (-85, -42, 10):
+            self.assertAlmostEqual(p.where(marks(pan, 9)), pan, delta=4)
+        self.assertIsNone(p.where(marks(0, 5, things=0)))
+        self.assertIsNone(p.where(None))
+
     def test_a_plain_wall_or_another_room_takes_nothing_away(self):
         p = Places()
         p.look(0, marks(0), self.now)

@@ -129,6 +129,13 @@ class Places:
         self.marks[round(pan / STEP_DEG)] = (pan, now, marks)
         return False
 
+    def where(self, marks: tuple | None) -> float | None:
+        """Where his head points, by the landmarks of a picture. None: they don't say, or don't agree."""
+        if marks is None:
+            return None
+        at = [pan + turn[0] for pan, _, old in list(self.marks.values()) if (turn := neck.shift(old, marks)) is not None]
+        return sum(at) / len(at) if at and max(at) - min(at) < 10 else None
+
     def forget(self) -> None:
         self.last.clear()
         self.sights.clear()

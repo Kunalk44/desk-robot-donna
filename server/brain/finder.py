@@ -24,7 +24,7 @@ where he was.
 
 It's kept short, since the camera's full rate heats him: FIND_MAX_S at most, not again for FIND_AGAIN_S unless he hears
 his name, and when he's hot only the place he last saw someone. If the camera shows that the head didn't turn when told
-to (tracker.stuck_until), he waits a moment and tries that turn once more, and stops if it fails again.
+to (tracker.stuck_until), he waits a moment and tries that turn again, twice at most, each time after a longer rest.
 """
 
 from __future__ import annotations
@@ -260,7 +260,7 @@ class Finder:
                 start = (t.pan, t.tilt)
                 seen: list[float] = []       # directions looked in
                 self._bodies, self._empty_looks = [], EMPTY_LOOKS
-                goal, tried_twice, pictures, first_seq = None, False, t.view.seq, t.view.seq
+                goal, tries, pictures, first_seq = None, 1, t.view.seq, t.view.seq
                 try:
                     first = self._remembered()
                     if self._avoid is not None:
@@ -291,9 +291,10 @@ class Finder:
                             found = found or await self._from_still()
                         except Stuck:
                             self._looks[-1]["why"] += " (his head hadn't turned)"
-                            if tried_twice or goal is None or t.stuck_until - self.clock() > 10:
+                            if tries > 2 or goal is None or t.stuck_until - self.clock() > 10 or (
+                                    self.clock() - began > config.FIND_MAX_S):
                                 raise
-                            tried_twice = True
+                            tries += 1
                             seen.pop()
                             await self.sleep(t.stuck_until - self.clock() + 0.1)
                             await self._turn(*self._aimed(*goal))

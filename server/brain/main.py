@@ -4534,6 +4534,7 @@ async def main() -> None:
     tracker.bodies = bodies.bodies.people
     finder = Finder(tracker, send_to_robot)
     finder.memory = Places(places.FILE)
+    tracker.where = lambda gray: finder.memory.where(neck.landmarks(gray))
     finder.hold = lambda: body.hold(looked=False)   # (once he's found them, his head moves with what he says)
     finder.allowed = _may_look_round
     finder.speaker = voices.recognizer.speaking   # whose voice it is, once they've had him learn it

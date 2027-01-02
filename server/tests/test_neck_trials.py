@@ -137,6 +137,39 @@ class OldPicturesTests(unittest.TestCase):
         self.assertEqual(fails, 0, said)
         self.assertEqual(self.turn(0.2)[0], 0)
 
+    def test_an_order_that_comes_late_is_no_failure(self):
+        """The WiFi can hold up the order, too: then the first pictures show him where he was, or on his way."""
+        sim = Sim([], lag=0.2)
+        t, answers, orders = sim.tracker, [], []
+        observe, held = t.observe, 3.0
+
+        def dated(boxes, w, h, gray, now, seen_at, looked, img=None):
+            while orders and now >= orders[0]:
+                orders.pop(0)
+                sim.turn("pan", 60)
+            while answers and now >= answers[0] + held:
+                t.proof = (answers.pop(0), now)
+            return observe(boxes, w, h, gray, now, seen_at, looked, img, taken_at=now - 0.1)
+        t.observe, t.ask_proof = dated, lambda: answers.append(sim.now)
+        with contextlib.redirect_stdout(io.StringIO()):
+            sim.run(3)
+            orders.append(sim.now + held)
+            t.note_pose(pan=60)
+            sim.run(12)
+        self.assertEqual(t.fails, [])
+
+    def test_if_the_room_says_he_is_there_it_is_no_failure(self):
+        for where, fails in ((56.0, 0), (2.0, 1), (None, 1)):
+            sim = Sim([], stuck_at=5)
+            sim.tracker.where = lambda gray: where
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                sim.run(3)
+                sim.turn("pan", 60)
+                sim.tracker.note_pose(pan=60)
+                sim.run(5)
+            self.assertEqual(len(sim.tracker.fails), fails, out.getvalue())
+
     def test_a_head_that_stays_is_still_noticed(self):
         for held in (0.2, 1.5):
             self.assertGreaterEqual(self.turn(held, stuck=5)[0], 1, held)

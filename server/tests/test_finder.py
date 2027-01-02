@@ -565,7 +565,7 @@ class FindTests(unittest.TestCase):
         sim.run(1)
         self.assertIsNone(sim.find()[0])
         self.assertGreater(sim.tracker.stuck_until, sim.now)
-        self.assertLessEqual(len(sim.moves()), 4)          # there and back, and once more
+        self.assertLessEqual(len(sim.moves()), 6)          # there and back, and twice more
         n = len(sim.sent)
         sim.tracker.attending = True
         sim.people = [Person("Alex", 40)]
