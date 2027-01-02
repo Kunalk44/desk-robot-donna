@@ -340,25 +340,22 @@ class Memory:
                 ids = {id(n) for n in gone}
                 self.notes = [n for n in self.notes if id(n) not in ids]
                 self._save()
+        if gone:
+            self._scrub(ids={n["id"] for n in gone})
         return gone
 
     def forget_person(self, name: str) -> tuple[list[dict], list[dict]]:
         """"Forget everything about me": their notes, the household's notes that name them, and every summary of a
         conversation they were in or that names them, shared ones too (a summary can't be cut down without asking the
         model again, so it goes whole). Returns (notes, summaries) deleted."""
-        who = name.lower()
-        named = re.compile(rf"\b{re.escape(who)}\b", re.IGNORECASE)
         with self.lock:
-            notes = [n for n in self.notes if n["about"].lower() == who
-                     or (n["about"] in (HOUSEHOLD, ROCKY) and named.search(n["text"]))]
-            summaries = [s for s in self.summaries
-                         if who in {p.lower() for p in s.get("people") or []}
-                         or (s.get("about") or "").lower() == who or named.search(s["text"])]
+            notes, summaries = _theirs(name, self.notes, self.summaries)
             if notes or summaries:
                 gone = {id(x) for x in notes + summaries}
                 self.notes = [n for n in self.notes if id(n) not in gone]
                 self.summaries = [s for s in self.summaries if id(s) not in gone]
                 self._save()
+        self._scrub(person=name)   # the daily copies and backups too, even what's only left in those
         return notes, summaries
 
     def delete(self, note_id: str) -> bool:
@@ -370,12 +367,65 @@ class Memory:
             changed = len(self.notes) + len(self.summaries) != before
             if changed:
                 self._save()
+        if changed:
+            self._scrub(ids={note_id})
         return changed
 
     def clear(self) -> None:
         with self.lock:
             self.notes, self.summaries, self.profiles = [], [], {}
             self._save()
+        for f in self._copies():   # everything means the copies too
+            f.unlink(missing_ok=True)
+
+    def _copies(self) -> list[Path]:
+        """Every other copy of the file he keeps: the daily ones, the start-up backup, the one from before profiles,
+        and a broken one set aside."""
+        base = self._path().parent
+        out = sorted((base / "snapshots").glob("memory-*.json")) if (base / "snapshots").is_dir() else []
+        return out + [p for p in (base / (FILE + ".bak"), base / "memory.before-profiles.json",
+                                  base / (FILE + ".broken")) if p.exists()]
+
+    def _scrub(self, ids: set[str] | None = None, person: str | None = None, profile: bool = False) -> int:
+        """What was just forgotten, out of every copy too (_copies), so a restore can't bring it back: notes and
+        summaries by id, or everything of a person's (as forget_person decides), and with `profile` their profile.
+        Returns how many copies changed."""
+        changed = 0
+        for f in self._copies():
+            try:
+                data = json.loads(f.read_text())
+            except (OSError, json.JSONDecodeError):
+                continue   # not readable: nothing anyone could restore from it either
+            if not isinstance(data, dict):
+                continue
+            notes = [n for n in data.get("notes", []) if isinstance(n, dict)]
+            summaries = [x for x in data.get("summaries", []) if isinstance(x, dict)]
+            before = len(notes) + len(summaries) + len(data.get("profiles") or {})
+            if ids:
+                notes = [n for n in notes if n.get("id") not in ids]
+                summaries = [x for x in summaries if x.get("id") not in ids]
+            if person:
+                gone_n, gone_s = _theirs(person, [n for n in notes if n.get("text") and n.get("about")],
+                                         [x for x in summaries if x.get("text")])
+                gone = {id(x) for x in gone_n + gone_s}
+                notes = [n for n in notes if id(n) not in gone]
+                summaries = [x for x in summaries if id(x) not in gone]
+            profiles = dict(data.get("profiles") or {})
+            if person and profile:
+                profiles.pop(person.lower(), None)
+            if len(notes) + len(summaries) + len(profiles) == before:
+                continue
+            data.update(notes=notes, summaries=summaries)
+            if "profiles" in data:
+                data["profiles"] = profiles
+            try:
+                tmp = f.with_name(f.name + ".part")
+                tmp.write_text(json.dumps(data, indent=1, ensure_ascii=False))
+                tmp.replace(f)
+                changed += 1
+            except OSError as e:
+                print(f"memory: couldn't clean a copy ({type(e).__name__})")
+        return changed
 
     # ── summaries ──────────────────────────────────────────────────────────
     def add_summary(self, text: str, people: list[str], about: str | None = None, private: bool = False,
@@ -464,6 +514,7 @@ class Memory:
         with self.lock:
             p = self.profiles.pop(name.lower(), None)
             self._save()
+        self._scrub(person=name, profile=True)
         return p, notes, summaries
 
     def _profile_line(self, p: dict, notes: list[dict], now: float) -> str:
@@ -613,6 +664,17 @@ def kept_line() -> str:
                 f"{_owner()}'s computer, never recordings.")
     return (f"You remember from one day to the next only what someone asks you to remember (\"remember that...\"), "
             f"kept as short notes on {_owner()}'s computer. You don't keep your conversations or summaries of them.")
+
+
+def _theirs(name: str, notes: list[dict], summaries: list[dict]) -> tuple[list[dict], list[dict]]:
+    """Everything of a person's, for "forget everything about me": their notes, the household's and his own that
+    name them, and every summary they were in or that names them."""
+    who = name.lower()
+    named = re.compile(rf"\b{re.escape(who)}\b", re.IGNORECASE)
+    return ([n for n in notes if n["about"].lower() == who
+             or (n["about"] in (HOUSEHOLD, ROCKY) and named.search(n["text"]))],
+            [s for s in summaries if who in {p.lower() for p in s.get("people") or []}
+             or (s.get("about") or "").lower() == who or named.search(s["text"])])
 
 
 def _label(p: dict) -> str:
