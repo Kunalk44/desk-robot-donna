@@ -544,7 +544,7 @@ FOR_HIM = ["pictures", "with_face", "turned", "turned_share", "level_over_room",
 
 for_him = Task("for_him", FOR_HIM)
 ask_today = Bandit("ask_today")          # knowing.py: is now a good moment for a get-to-know question?
-length = Length(Bandit(Length.NAME))     # how long an answer may take to say, per person and kind of thing asked
+length = Length(Bandit("answer_seconds")) # how long an answer may take to say, per person and kind of thing asked
 TASKS = [for_him]
 BANDITS = [ask_today, length.bandit]
 
