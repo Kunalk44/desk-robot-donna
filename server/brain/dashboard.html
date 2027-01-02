@@ -1748,13 +1748,17 @@ const FaceKit = (() => {
     $("memcard").hidden = !m || !m.on;
     if (!m || !m.on) return;
     const items = [...m.notes.map(n => ({ id: n.id, at: n.confirmed || n.created,
-                     text: (n.kind === "lesson" ? "Lesson, " : "") + (n.about === "household" ? "Household" : n.about)
+                     text: n.about === "rocky"
+                       ? "Rocky's own: " + n.text + (n.reason ? " (why: " + n.reason + ")" : "")
+                         + ((n.was || []).length ? " (was: " + n.was.map(w => w.text).join(" / ") + ")" : "")
+                       : (n.kind === "lesson" ? "Lesson, " : "") + (n.about === "household" ? "Household" : n.about)
                            + (n.private ? ": a private note" : ": " + n.text) })),
                    ...m.summaries.map(x => ({ id: x.id, at: x.at,
                      text: new Date(x.at * 1000).toLocaleDateString() + " talk with " + ((x.people || []).join(", ") || "someone")
                            + (x.private ? ": private" : ": " + x.text) }))].sort((a, b) => b.at - a.at);
     $("memstate").textContent = (m.mode === "full" ? "full: " : "only when asked: ") + m.notes.length + " notes"
-      + (m.mode === "full" || m.summaries.length ? ", " + m.summaries.length + " talks" : "");
+      + (m.mode === "full" || m.summaries.length ? ", " + m.summaries.length + " talks" : "")
+      + ((m.snapshots || []).length ? ", " + m.snapshots.length + " daily copies" : "");
     const day = t => t ? new Date(t * 1000).toLocaleDateString() : "";
     const ppl = (m.people || []).map(p => {
       const mine = m.notes.filter(n => n.about.toLowerCase() === p.name.toLowerCase());

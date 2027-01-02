@@ -316,6 +316,20 @@ class Study:
             self.heard_as = ok(data.get("heard_as"), "heard")
             self.reports = ok(data.get("reports"), "date")
             self.loaded = True
+        self._move_lessons()
+
+    def _move_lessons(self) -> None:
+        """Lessons live in one place, his long memory (notes of kind "lesson", with the dashboard's list and delete):
+        any kept here from before move there once. With long memory off they stay here."""
+        if not memory.ENABLED or not self.lessons:
+            return
+        with self.lock:
+            moving, self.lessons = self.lessons, []
+        for x in moving:
+            memory.store.add(x["text"], memory.HOUSEHOLD, source="study", kind="lesson", now=x.get("created"))
+        with self.lock:
+            self._save()
+        print(f"(study: {len(moving)} lessons moved into long memory)")
 
     def _save(self) -> None:
         self._dir().mkdir(parents=True, exist_ok=True)
@@ -381,7 +395,7 @@ class Study:
         if int(counts.get("requests", 0)) or trouble:   # an empty day isn't worth a call
             with self.lock:
                 texts = [x["text"] for x in self.lessons]
-            # (and those he kept by day, as notes: memory.py. A private one stays out)
+            # (and those in his long memory, where study's go too: memory.py. A private one stays out)
             texts += [n["text"] for n in list(memory.store.notes) if n.get("kind") == "lesson" and not n.get("private")]
             have = "\n".join(f"- {t}" for t in texts) or "- none yet"
             hours = ", ".join(f"{h}h: {n}" for h, n in sorted((day.get("by_hour") or {}).items(), key=lambda x: int(x[0])))
@@ -403,6 +417,13 @@ class Study:
             for text in (data.get("lessons") or [])[:3]:
                 text = clean(text, 200)
                 if not text or memory.sensitive(text) or any(memory._norm(text) == memory._norm(x["text"]) for x in self.lessons):
+                    continue
+                if memory.ENABLED:   # one place for lessons: his long memory
+                    result, note = memory.store.add(text, memory.HOUSEHOLD, source="study", kind="lesson",
+                                                    now=report["at"])
+                    if result == "kept":
+                        report["lessons"].append({"id": note["id"], "text": text, "from": date,
+                                                  "created": report["at"]})
                     continue
                 lesson = {"id": uuid.uuid4().hex[:8], "text": text, "from": date, "created": report["at"]}
                 self.lessons.append(lesson)

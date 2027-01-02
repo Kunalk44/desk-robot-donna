@@ -20,10 +20,13 @@ class Base(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
         self.addCleanup(self.dir.cleanup)
-        for p in (mock.patch.object(study, "ENABLED", True), mock.patch("builtins.print")):
+        self.folder = Path(self.dir.name)
+        # (long memory off here, so lessons stay in the study's own list, as they do then; MemoryLessons below)
+        for p in (mock.patch.object(study, "ENABLED", True), mock.patch("builtins.print"),
+                  mock.patch.object(memory, "store", memory.Memory(self.folder)),
+                  mock.patch.object(memory, "ENABLED", False)):
             p.start()
             self.addCleanup(p.stop)
-        self.folder = Path(self.dir.name)
         self.day = Day(self.folder, keep_words=True)
         self.study = Study(self.folder)
         self.study.load()
@@ -268,6 +271,33 @@ class TogetherTests(unittest.TestCase):
             self.assertEqual(main.forgot_person("Alex"), 4)
         known.assert_called_once_with("Alex")
         asked.assert_called_once_with("Alex")
+
+
+
+
+class MemoryLessons(Base):
+    """With long memory on, lessons live there (notes of kind "lesson"), in one list with its dashboard delete."""
+
+    def test_a_nights_lessons_go_into_long_memory(self):
+        with mock.patch.object(memory, "ENABLED", True):
+            self.day.turn("Alex", "no, wrong", "Sorry.", now=NOON)
+            report = self.study.run(lambda p: json.dumps({"lessons": ["Use the home ability for cozy mode"]}),
+                                    "2027-01-04", NOON + 86400)
+        self.assertEqual(self.study.lessons, [])
+        kept = memory.store.select(kind="lesson")
+        self.assertEqual([(n["text"], n["about"], n["source"]) for n in kept],
+                         [("Use the home ability for cozy mode", memory.HOUSEHOLD, "study")])
+        self.assertEqual(report["lessons"][0]["id"], kept[0]["id"])
+
+    def test_older_lessons_move_over_once(self):
+        self.study.lessons = [{"id": "x1", "text": "Say less at night", "from": "2027-01-03", "created": NOON}]
+        self.study._save()
+        with mock.patch.object(memory, "ENABLED", True):
+            again = Study(self.folder)
+            again.load()
+        self.assertEqual(again.lessons, [])
+        self.assertEqual([n["text"] for n in memory.store.select(kind="lesson")], ["Say less at night"])
+        self.assertNotIn("Say less at night", (self.folder / "study" / study.LESSONS).read_text())
 
 
 if __name__ == "__main__":
