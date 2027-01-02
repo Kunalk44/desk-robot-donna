@@ -49,7 +49,7 @@ class Listening(unittest.TestCase):
                 (main, "music_down", nothing), (main, "_music_talking", mock.AsyncMock(return_value=False)),
                 (main, "ears", FakeEars()), (main, "tracker", self.tracker), (main, "finder", None),
                 (main, "awake_until", 0.0), (main, "_call_until", 0.0), (main, "_call_floor", 0.0),
-                (main, "_crowd_floor", 0.0), (main, "_called_at", 0.0), (main, "_reply_until", 0.0), (main, "_spoke_from", 0.0), (main, "_visitors_until", 0.0),
+                (main, "_crowd_floor", 0.0), (main, "_called_at", 0.0), (main, "_reply_until", 0.0), (main, "_spoke_from", 0.0), (main, "_visitors_until", 0.0), (main, "_strange_at", (0.0, 0.0)),
                 (main, "_stopped_him_at", 0.0), (main, "_unsure", False), (main, "_replies", 0), (main, "_asked_until", 0.0), (main, "_answer_turn", -1.0),
                 (main, "_guessing", False), (main, "_in_talk", False), (main, "_named_turn", -1.0), (main, "drawing_until", 0.0),
                 (config, "NEARBY_LEVEL", 0.0), (config, "FOLLOW_UPS", "signs"),
@@ -148,6 +148,21 @@ class MeantTests(Listening):
             self.hear("Hey Rocky, play some jazz.")
         self.assertEqual((self.answered, len(self.cut_off)), (["play some jazz."], 1))
 
+    def test_someone_he_knows_but_hears_badly_is_no_visitor(self):
+        turns = [main.voices.Turn(0, 0, 2.0, np.eye(2)[i], main.voices.Guess("Alex", score, False, False), True)
+                 for i, score in enumerate((0.45, 0.05))]
+        for view, strange in ((([], 0), True), ((["Alex"], 0), True), ((["Alex", "Sandra"], 0), False), ((["Alex", "Sandra"], 1), True)):
+            with mock.patch.object(main.people.recognizer, "during", lambda *a: view), \
+                    mock.patch.object(main.memory.store, "may_keep", lambda name: True):
+                self.assertEqual(main._strangers_voice(*turns), strange)
+
+    def test_a_visitor_who_calls_him_gets_an_answer(self):
+        guest = main.voices.Turn(0, 0, 2.0, np.eye(2)[1], main.voices.Guess("Alex", 0.05, False, False), True)
+        main._visitors_until = self.now + 600
+        with mock.patch.object(main.voices.recognizer, "turn", lambda at, wait=0: guest):
+            self.hear("Hey Rocky, play some jazz.")
+        self.assertEqual(self.answered, ["play some jazz."])
+
     def test_his_name_told_to_someone_else(self):
         self.hear("If you say hey Rocky, he wakes up.", "You just say, hey Rocky.", turned=True, face=True)
         self.assertEqual((self.answered, main.awake_until <= self.now), ([], True))
@@ -169,6 +184,13 @@ class MeantTests(Listening):
                 mock.patch.object(main.who.asker, "current", lambda: None):
             self.assertFalse(main.visitor_spoke(0.3, None))         # not sure who, but no sign of anyone else
             book.heard("Alex", "I like jazz.", "Good."), book.heard(None, "I work at a bank.", "Good.")
+            self.assertTrue(main.visitor_spoke(0.06, None))         # once may be someone he knows, badly heard ...
+            self.assertTrue(main.visitor_spoke(0.06, None))         # (the same sentence again)
+            self.assertFalse(main.visitor_spoke(0.3, None))         # ... so the rest is still kept
+            self.assertEqual(len(book.turns), 2)
+            with mock.patch.object(main.people.recognizer, "during", lambda *a: ({"Alex"}, 0)):
+                self.assertTrue(main.visitor_spoke(0.07, None))     # only Alex in view: no sign of visitors
+                self.assertFalse(main.visitor_spoke(0.3, None))
             self.assertTrue(main.visitor_spoke(0.05, None))
             self.assertEqual([t[0] for t in book.turns], ["Alex"])  # what nobody in particular said goes, too
             self.assertTrue(main.visitor_spoke(0.3, None))          # they're here: he keeps only what he's sure of

@@ -49,7 +49,7 @@ class ConverseTests(unittest.TestCase):
                 (people, "recognizer", self.people), (who, "asker", who.Asker()), (memory, "notebook", self.notebook),
                 (memory, "context", memory.Context()), (memory, "SUMMARIES", True), (main, "SpokenReply", FakeReply),
                 (main, "send_to_robot", nothing), (main, "clear_drawing", nothing), (main, "body", None),
-                (main, "perception", None), (main, "awake_until", 0.0), (main, "_visitors_until", 0.0), (config, "SEND_CAMERA_TO_BRAIN", False)):
+                (main, "perception", None), (main, "awake_until", 0.0), (main, "_visitors_until", 0.0), (main, "_strange_at", (0.0, 0.0)), (config, "SEND_CAMERA_TO_BRAIN", False)):
             p = mock.patch.object(target, name, value)
             p.start()
             self.addCleanup(p.stop)

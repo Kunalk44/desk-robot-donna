@@ -2441,10 +2441,18 @@ VISITOR_VOICE = 0.20         # ... if it's less like theirs than this (HOME_VOIC
 OTHER_VOICE = 0.25           # two turns less alike than this are two people
 
 
+def _only_home_in_view(turn, but: str | None = None) -> bool:
+    """While they spoke he knew who was in view: someone from the home (other than `but`), and no stranger. Then a voice
+    he can't place is no sign of a visitor: from the sofa even those he knows may sound like nobody."""
+    view, strangers = people.recognizer.during(turn.started_at, turn.ended_at)
+    return not strangers and any(n != but and memory.store.may_keep(n) for n in view)
+
+
 def _strangers_voice(a, b) -> bool:
     """`a` is likely someone from the home, and `b` is surely none of them: visitors talk as loud as they do."""
     return (a.print is not None and a.guess.score >= voices.MAYBE and b.print is not None and b.seconds >= VISITOR_S
-            and b.guess.name is not None and b.guess.score < VISITOR_VOICE and float(a.print @ b.print) < OTHER_VOICE)
+            and b.guess.name is not None and b.guess.score < VISITOR_VOICE and float(a.print @ b.print) < OTHER_VOICE
+            and not _only_home_in_view(b, a.guess.name))
 
 
 def _someone_else(first: float, then: float, so_far: bool = False) -> bool:
@@ -2853,26 +2861,33 @@ def sure_speaker(spoken_at: float | None) -> str | None:
     return None if people.recognizer.hides(s.name) else s.name
 
 
-VISITORS_S = 20 * 60.0    # after the voice of someone who isn't from the home he takes it that there are visitors
+VISITORS_S = 20 * 60.0    # after two sentences in a voice that's nobody's from the home he takes it that there are visitors
 _visitors_until = 0.0
+_strange_at = (-math.inf, -math.inf)     # the newest such sentence: when he took it, and when it began
 
 
 def visitor_spoke(spoken_at: float | None, asked_by: str | None) -> bool:
     """May this be a visitor's sentence? Then none of it is kept (memory's summaries, the night's study): about guests only
     what they agreed to (memory `meet`). While there are visitors only what he's sure who said is kept, and what was said
-    just before by nobody in particular goes, too."""
-    global _visitors_until
+    just before by nobody in particular goes, too. One strange voice alone may be someone he knows, badly heard: only that
+    sentence isn't kept. (Whether he answers has nothing to do with this.)"""
+    global _visitors_until, _strange_at
     if spoken_at is None or asked_by:        # (he knows a voice only from someone who wanted that)
         return False
     turn, s = voices.recognizer.turn(spoken_at, wait=0), who.asker.current()
     said = said_who(spoken_at, s) or (s.name if s is not None and s.started_at == spoken_at and s.how.startswith("said") else None)
-    if (turn is not None and turn.guess.name and turn.seconds >= VISITOR_S and turn.guess.score < VISITOR_VOICE) or (
-            said and not memory.store.may_keep(said)):
-        if time.time() >= _visitors_until:
+    now = time.time()
+    strange = turn is not None and turn.guess.name and turn.seconds >= VISITOR_S and turn.guess.score < VISITOR_VOICE
+    once = strange and not _only_home_in_view(turn)
+    twice = once and now - _strange_at[0] < VISITORS_S and _strange_at[1] != spoken_at
+    if once:
+        _strange_at = now, spoken_at
+    if twice or (said and not memory.store.may_keep(said)):
+        if now >= _visitors_until:
             print("  (a voice that's nobody's from the home: what visitors say isn't kept)")
-        _visitors_until = time.time() + VISITORS_S
+        _visitors_until = now + VISITORS_S
         memory.notebook.forget_unsure()
-    return time.time() < _visitors_until
+    return bool(strange) or now < _visitors_until
 
 
 HOME_YES_S = 45.0    # s after one of the crew asked him something that a short "yes" is still theirs
