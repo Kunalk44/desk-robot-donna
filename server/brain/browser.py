@@ -416,7 +416,7 @@ class Browser(BetaAbstractBrowserToolset20260801):
 
     def _pressing(self, about: dict) -> None:
         words = " ".join((about["words"] or [about["called"].split(" | ")[0]])[0].split())
-        self.live.do(f"Pressing “{words[:60]}”" if words else "Pressing something on the page")
+        self.live.do(f"Pressing “{words[:60]}”" if 0 < len(words) <= 90 else "Pressing something on the page")
 
     def _click(self, input, **how) -> None:
         page = self._page(input.tab_id)
