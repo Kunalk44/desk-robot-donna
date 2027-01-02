@@ -2511,7 +2511,7 @@ const FaceKit = (() => {
     $("link").textContent = linked ? "on WiFi" : "not connected"; $("link").className = "v" + (linked ? " good" : " warn");
     const resting = linked && !s.awake;      // asleep, his camera is off: nothing wrong
     $("fps").textContent = fresh ? s.fps + " fps" : resting ? "resting" : "no signal"; $("fps").className = "v" + (fresh || resting ? "" : " warn");
-    $("temp").textContent = s.temperature_c != null ? Math.round(s.temperature_c * 9 / 5 + 32) + " °F" : "—";
+    $("temp").textContent = s.temperature_c != null ? Math.round(s.temperature_c * 9 / 5 + 32) + " °F" + (s.cooling ? ", cooling down" : "") : "—";
     $("temp").className = "v" + (s.temperature_c > 75 ? " warn" : "");
     $("state").textContent = s.speaking ? "speaking" : s.thinking ? "thinking" : s.awake ? "awake" : "asleep";
     $("mic").textContent = !s.listening ? "off" : s.deaf ? "stopped, restarting" : s.mic === "robot" ? "robot mic"
