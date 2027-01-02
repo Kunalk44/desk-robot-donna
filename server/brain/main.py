@@ -4203,7 +4203,7 @@ def facing_someone() -> bool:
             and (eyes.temperature is None or eyes.temperature < config.STAY_UP_MAX_C))
 
 
-MARK_FW = (0, 4, 8)          # the firmware that can show the "!" and the newer faces
+MARK_FW = (0, 4, 9)          # the firmware that can show the "!" and the newer faces
 MARK_AGAIN_S = 2.0           # said again this often while it's on (the robot puts it out after 5 s without)
 MARK_FACING_S = 1.5          # someone turned to him this recently counts as facing him: their blink doesn't put it out
 listening_mark = ""          # the "!" on his face now: "" (off), "on", or "hears" (someone is talking, and it's for him)

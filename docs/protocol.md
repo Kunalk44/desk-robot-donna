@@ -57,8 +57,8 @@ Binary `0x03` frames: one sharp still (JPEG), the answer to a `snapshot` request
 ## Server → robot
 
 ```json
-{"type": "emotion", "name": "happy"}   // neutral happy sad angry surprised sleepy thinking curious skeptical excited love confused, and from firmware 0.4.8 amazed laughing playful proud worried
-{"type": "listening", "on": true, "hears": false}   // (0.4.8) the "!" on his face: what you say now he takes in. hears: someone is talking right now. Sent on every change and every 2 s while on; goes out 5 s after the last one
+{"type": "emotion", "name": "happy"}   // neutral happy sad angry surprised sleepy thinking curious skeptical excited love confused, and from firmware 0.4.9 amazed laughing playful proud worried
+{"type": "listening", "on": true, "hears": false}   // (0.4.9) the "!" on his face: what you say now he takes in. hears: someone is talking right now. Sent on every change and every 2 s while on; goes out 5 s after the last one
 {"type": "pan", "deg": -20}
 {"type": "tilt", "deg": 15}
 {"type": "speak_begin", "bytes": 0}      // binary TTS audio frames follow; bytes = total if known, 0 = streaming (robot starts after 200 ms of audio)
