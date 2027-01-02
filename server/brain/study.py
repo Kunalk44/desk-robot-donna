@@ -27,13 +27,14 @@ from __future__ import annotations
 import datetime
 import json
 import os
+import difflib
 import re
 import threading
 import time
 import uuid
 from pathlib import Path
 
-from . import memory
+from . import config, memory
 
 FOLDER = "study"
 LESSONS = "lessons.json"
@@ -69,6 +70,10 @@ _BETWEEN_THEM = re.compile(
     r"\b(?:wife|husband|spouse|partner|marriage|married|relationship|couple|argu\w*|fight\w*|quarrel\w*|"
     r"(?:is|was|are|were) (?:right|wrong)|should (?:listen|apologi[sz]e)|takes? (?:his|her|their) side)\b", re.IGNORECASE)
 
+_HIS_NAME = re.compile(r"^\s*(?:hey\s+)?" + re.escape(config.ROBOT_NAME) + r"\b[\s,.!?]*", re.IGNORECASE)
+# What switches things off or sends the home to bed is never done on a likeness: he must be sure.
+_OFF = re.compile(r"\b(?:off|good ?night|sleep|stop|quiet|lock)\b", re.IGNORECASE)
+
 _CORRECTION = re.compile(
     r"^(?:no+|nope|not that|that'?s not|that is not|wrong|i said|i meant|i didn'?t say|i did not say|"
     r"not what i (?:said|asked|meant)|you misheard|you heard (?:me )?wrong)\b", re.IGNORECASE)
@@ -90,7 +95,7 @@ _IGNORED = re.compile(
     r"i (?:just )?(?:told|asked) you|you ignored|hello\?+\s*$)", re.IGNORECASE)
 
 COUNTS = ("wakes", "empty_wakes", "requests", "passed", "cut_off", "sure_who", "unsure_who",
-          "corrections", "repeats", "not_understood", "repaired", "retried", "worked")
+          "corrections", "repeats", "not_understood", "repaired", "retried", "worked", "passed_before")
 # What an ability is given in someone's own words, not a word to look for in what was heard
 _FREE_TEXT = {"fact", "text", "query", "question", "what", "message", "note", "prompt", "name", "relation", "subject",
               "search", "url", "title", "say", "reason"}
@@ -129,6 +134,17 @@ def did(calls: list) -> str:
             if isinstance(args, dict) else []
         out.append(f"{name}({', '.join(short[:3])})")
     return ", ".join(out[:3])
+
+
+ALIKE = 0.45     # letters in common, 0 to 1: from here two sentences may be the same thing said twice
+
+
+def alike(a: str, b: str) -> float:
+    """How much two written sentences look like one another, by their letters (0 to 1). The recognizer's mistakes
+    keep some of the sound, so a retry looks a little like its first try; two different questions mostly don't."""
+    strip = lambda t: "".join(ch for ch in memory._norm(_HIS_NAME.sub("", t)) if ch.isalnum())
+    a, b = strip(a), strip(b)
+    return difflib.SequenceMatcher(None, a, b).ratio() if a and b else 0.0
 
 
 def _date(now: float | None = None) -> str:
@@ -214,15 +230,23 @@ class Day:
                 self.tries.append((now, question, "not understood" if kind == "not_understood"
                                    else "answered, but nothing done", spoken_at))
             return
-        tries = list(self.tries)
+        # A sentence he let pass is a try only if it was said to him by name or looks like what worked; one he
+        # didn't understand gets the new words only if it looks like them. The rest is counted, never kept.
+        let_pass = lambda t: len(t) > 4 and t[4]
+        tries = [t for t in self.tries
+                 if not let_pass(t) or _HIS_NAME.match(t[1]) or alike(t[1], question) >= ALIKE]
+        uncounted = len(self.tries) - len(tries)
         if kind == "correction" and before is not None and now - before[0] <= TRY_S and not tries:
             tries = [(before[0], before[1], "the wrong thing done, then corrected", None)]
         self.tries = []
+        if uncounted and not tries:
+            self._add("passed_before", now)     # something was let pass just before a request: only the number
         if tries:
             self._add("retried", now)
             # (a short question he simply answered may have been just that: the night's study may judge it a try,
             # but its clip isn't relabelled on a guess)
-            self.fixes += [(t[3], question) for t in tries if t[3] is not None and safe and not t[2].startswith("answered")]
+            self.fixes += [(t[3], question) for t in tries if t[3] is not None and safe
+                           and not t[2].startswith("answered") and alike(t[1], question) >= ALIKE]
             del self.fixes[:-20]
             if safe and len(self.data.setdefault("retries", [])) < MAX_RETRIES:
                 self.data["retries"].append({
@@ -310,7 +334,8 @@ class Day:
             self.tries = [t for t in self.tries if now - t[0] <= TRY_S]
             if passed:
                 self._add("passed", now)
-                self.tries.append((now, question, "taken as not for him, or as senseless", spoken_at))
+                # (mostly the TV or people talking to each other: whether it was a try shows only in what follows)
+                self.tries.append((now, question, "taken as not for him, or as senseless", spoken_at, True))
                 self._save()
                 return None
             self._add("requests", now)
@@ -524,6 +549,7 @@ class Study:
         self.lock = threading.Lock()
         self.lessons: list[dict] = []
         self.heard_as: list[dict] = []
+        self.pairs: dict[str, list] = {}    # "written|meant" from retries -> the days it turned up
         self.worked: dict[str, dict] = {}   # a way of asking that worked -> {"did", "n", "last"}
         self.questions: list[dict] = []     # what he wants to ask, to get better: {"id", "text", "why", "from", "days"}
         self.asked_today: list = ["", 0]    # (the day, answers that carried a question)
@@ -544,6 +570,7 @@ class Study:
             self.heard_as = ok(data.get("heard_as"), "heard")
             self.questions = ok(data.get("questions"), "text")
             self.worked = {str(k): v for k, v in (data.get("worked") or {}).items() if isinstance(v, dict) and v.get("did")}
+            self.pairs = {str(k): list(v) for k, v in (data.get("pairs") or {}).items() if isinstance(v, list)}
             self.reports = ok(data.get("reports"), "date")
             self.loaded = True
         self._move_lessons()
@@ -565,7 +592,7 @@ class Study:
         self._dir().mkdir(parents=True, exist_ok=True)
         tmp = self._dir() / (LESSONS + ".part")
         tmp.write_text(json.dumps({"lessons": self.lessons, "heard_as": self.heard_as, "questions": self.questions,
-                                   "worked": self.worked, "reports": self.reports},
+                                   "worked": self.worked, "pairs": self.pairs, "reports": self.reports},
                                   indent=1, ensure_ascii=False))
         tmp.replace(self._dir() / LESSONS)
 
@@ -691,6 +718,8 @@ class Study:
                 said, meant, why = clean(f.get("said"), 80), clean(f.get("meant"), 80), clean(f.get("why"), 20)
                 if meant and why in WHY_FIRST and not memory.sensitive(said + " " + meant):
                     report["first_try"].append({"said": said, "meant": meant, "why": why})
+                    if said and why == "written_wrong":
+                        self._seen_twice(said, meant, date)
             report["retried"] = len(retries)
             for key, v in worked.items():       # ways of asking that worked, kept for good (no model needed)
                 old = self.worked.get(key) or {}
@@ -717,6 +746,25 @@ class Study:
             self._save()
         return report
 
+    def _seen_twice(self, said: str, meant: str, date: str) -> None:
+        """Written as `said` when they meant `meant`: worked out from a retry, so weaker than "no, I said ...". Only
+        when the same pair turns up on two separate days is it offered to the phrase lessons (phrases.py, which
+        takes its own few phrases and refuses words too unlike them). Never for switching everything off."""
+        key = f"{memory._norm(said)}|{memory._norm(meant)}"
+        days = self.pairs.setdefault(key, [])
+        if date not in days:
+            days.append(date)
+        for old in sorted(self.pairs, key=lambda k: self.pairs[k][-1])[:max(0, len(self.pairs) - 100)]:
+            del self.pairs[old]
+        if len(days) != 2 or "everything off" in memory._norm(meant):
+            return
+        try:
+            from . import phrases
+            if phrases.phrases.correct(said, meant, ""):
+                print("(study: a way of saying one of his phrases, learned from two retries)")   # never the words
+        except Exception as e:
+            print(f"(study: the phrase lessons couldn't be told: {type(e).__name__})")
+
     def delete(self, item_id: str) -> bool:
         """The dashboard's delete button on a lesson or a heard-as pair."""
         with self.lock:
@@ -737,7 +785,8 @@ class Study:
             lessons = self.lessons[-PROMPT_LESSONS:]
             heard = self.heard_as[-PROMPT_LESSONS:]
             last = self.reports[-1] if self.reports else None
-            worked = sorted(((k, v) for k, v in self.worked.items() if int(v.get("n", 0)) >= 2),
+            worked = sorted(((k, v) for k, v in self.worked.items()
+                             if int(v.get("n", 0)) >= 2 and not _OFF.search(k + " " + str(v.get("did", "")))),
                             key=lambda x: -int(x[1]["n"]))[:PROMPT_WORKED]
         if not lessons and not heard and not last and not worked:
             return ""

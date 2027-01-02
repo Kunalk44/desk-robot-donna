@@ -553,19 +553,46 @@ class WhatWorkedAndWhatItTook(Base):
         self.assertEqual(r["counts"]["worked"], 2)
 
     def test_tries_before_it_worked_are_a_chain_with_their_true_words(self):
-        self.day.turn("Alex", "my mom", "", passed=True, now=NOON, spoken_at=11.0)
+        self.day.turn("Alex", "lamb one", "", passed=True, now=NOON, spoken_at=11.0)
         self.day.turn("Alex", "my boss", "Your boss? Who is that?", now=NOON + 10, spoken_at=22.0)
         self.day.turn("Alex", "lamp on", "Lamp is on.", now=NOON + 20, calls=LAMP_ON, spoken_at=33.0)
         r = self.record()
         self.assertEqual(r["counts"]["retried"], 1)
         self.assertEqual(r["retries"][0]["worked"], "lamp on")
-        self.assertEqual([t["said"] for t in r["retries"][0]["tries"]], ["my mom", "my boss"])
+        self.assertEqual([t["said"] for t in r["retries"][0]["tries"]], ["lamb one", "my boss"])
         self.assertIn("not for him", r["retries"][0]["tries"][0]["why"])
         self.assertEqual(self.day.fixed(), [(11.0, "lamp on")])      # "my boss" was answered: may have been meant
         self.assertEqual(self.day.fixed(), [])
 
+    def test_a_sentence_he_let_pass_that_looks_nothing_like_it_is_only_counted(self):
+        self.day.turn(None, "and that is why the detective never came back", "", passed=True, now=NOON, spoken_at=11.0)
+        self.day.turn("Alex", "lamp on", "Lamp is on.", now=NOON + 20, calls=LAMP_ON, spoken_at=33.0)
+        r = self.record()
+        self.assertEqual((r.get("retries", []), r["counts"]["retried"], r["counts"]["passed_before"]), ([], 0, 1))
+        self.assertEqual(self.day.fixed(), [])
+
+    def test_said_to_him_by_name_it_is_a_try_but_its_clip_is_not_relabelled_unless_alike(self):
+        self.day.turn("Alex", "Rocky, my mom", "", passed=True, now=NOON, spoken_at=11.0)
+        self.day.turn("Alex", "lamp on", "Lamp is on.", now=NOON + 20, calls=LAMP_ON, spoken_at=33.0)
+        self.assertEqual([t["said"] for t in self.record()["retries"][0]["tries"]], ["Rocky, my mom"])
+        self.assertEqual(self.day.fixed(), [])
+
+    def test_a_question_he_did_not_understand_does_not_get_another_questions_words(self):
+        self.day.turn("Alex", "how tall is the tower", "I do not understand.", now=NOON, spoken_at=11.0)
+        self.day.turn("Alex", "lamp on", "Lamp is on.", now=NOON + 20, calls=LAMP_ON, spoken_at=33.0)
+        self.assertEqual(self.day.fixed(), [])
+
+    def test_nothing_that_switches_off_is_done_on_a_likeness(self):
+        self.study.worked = {"lamp off": {"did": "home(device=lamp, power=off)", "n": 5, "last": "2027-01-04"},
+                             "good night": {"did": "home(scene=night)", "n": 5, "last": "2027-01-04"},
+                             "lamp blue": {"did": "home(device=lamp, color=blue)", "n": 2, "last": "2027-01-04"}}
+        line = self.study.prompt()
+        self.assertIn("lamp blue", line)
+        self.assertNotIn("lamp off", line)
+        self.assertNotIn("good night", line)
+
     def test_something_said_long_before_is_not_a_try(self):
-        self.day.turn("Alex", "my mom", "", passed=True, now=NOON)
+        self.day.turn("Alex", "lamb one", "", passed=True, now=NOON)
         self.day.turn("Alex", "lamp on", "Lamp is on.", now=NOON + study.TRY_S + 5, calls=LAMP_ON)
         self.assertEqual(self.record().get("retries", []), [])
 
@@ -600,3 +627,19 @@ class WhatWorkedAndWhatItTook(Base):
         r = self.record()
         self.assertEqual((r.get("retries", []), r.get("worked", {}), day.fixed()), ([], {}, []))
         self.assertEqual(r["counts"]["retried"], 1)
+
+
+class PairsFromRetries(Base):
+    def test_the_phrase_lessons_hear_of_a_pair_only_the_second_day_and_never_for_everything_off(self):
+        from brain import phrases
+        with mock.patch.object(phrases.phrases, "correct", return_value=True) as correct:
+            self.study._seen_twice("cosy mowed", "cozy mode", "2027-01-04")
+            self.study._seen_twice("cosy mowed", "cozy mode", "2027-01-04")
+            correct.assert_not_called()
+            self.study._seen_twice("cosy mowed", "cozy mode", "2027-01-05")
+            correct.assert_called_once_with("cosy mowed", "cozy mode", "")
+            self.study._seen_twice("cosy mowed", "cozy mode", "2027-01-06")
+            self.assertEqual(correct.call_count, 1)
+            for day in ("2027-01-04", "2027-01-05"):
+                self.study._seen_twice("turn every thin of", "turn everything off", day)
+            self.assertEqual(correct.call_count, 1)

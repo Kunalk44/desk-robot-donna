@@ -3057,6 +3057,35 @@ def keep_clip(spoken_at: float | None, asked_by: str | None, question: str) -> N
         print(f"(clips: {type(e).__name__}; nothing kept)")
 
 
+def hold_try(spoken_at: float | None, question: str) -> None:
+    """A sentence he let pass: its sound waits (clips.py, 90 s at most) in case a request that works right after
+    shows it was a try at the same thing, in the same voice. Not with a show on: it may be the show. Never raises."""
+    if spoken_at is None or not clips.ENABLED:
+        return
+    try:
+        turn = None if _over_show else voices.recognizer.turn(spoken_at, wait=0)
+        clips.store.hold(spoken_at, turn.print if turn is not None else None, question, try_=True)
+    except Exception as e:
+        print(f"(clips: {type(e).__name__}; nothing kept)")
+
+
+def fix_clips(spoken_at: float | None, asked_by: str | None) -> None:
+    """Tries that the request just answered put right (study.day.fixed): their clips get the words that worked. A
+    try he had let pass is kept only if he is sure who asked just now, and it is the same voice. Never raises."""
+    try:
+        fixes = study.day.fixed()
+        if not fixes or not clips.ENABLED or spoken_at is None:
+            return
+        name, by = clip_speaker(spoken_at, asked_by)
+        turn = voices.recognizer.turn(spoken_at, wait=0)
+        sure = bool(name) and by == "sure"
+        for said_at, meant in fixes:
+            clips.store.fix(said_at, meant, name if sure else None, turn.print if turn is not None else None,
+                            sure and knowing.ability.lives_here(name))
+    except Exception as e:
+        print(f"(clips: {type(e).__name__}; nothing changed)")
+
+
 def _ask_for_study(prompt: str) -> str:
     """One plain call for the nightly study session (study.py), to STUDY_MODEL if set (on a worker thread)."""
     messages = [{"role": "user", "content": prompt}]
@@ -3471,6 +3500,7 @@ async def converse(question: str, ended_at: float | None = None, heard_at: float
     if reply.passed:
         print("  (it makes no sense as something said to him: he says nothing)")
         study.day.turn(asked_by, question, "", passed=True, spoken_at=spoken_at)
+        hold_try(spoken_at, question)
         learning.for_him.outcome(False)     # he took it up, and it made no sense as said to him
         await send_to_robot({"type": "emotion", "name": "neutral"})
         if clear_request(question) and time.time() - _again_at > AGAIN_EVERY_S and times_put_to_sleep == sleeps:
@@ -3500,8 +3530,7 @@ async def converse(question: str, ended_at: float | None = None, heard_at: float
             "first_sound": round(tl.marks["first audio"] - tl.t0, 2) if "first audio" in tl.marks else None,
             "limit": learning.length.chosen[1] if learning.length.chosen else None},
             calls=list(c) if isinstance(c := getattr(brain, "calls_made", None), list) else [], spoken_at=spoken_at)
-        for said_at, meant in study.day.fixed():    # tries this request put right: their clips get the true words
-            clips.store.correct(said_at, meant)
+        fix_clips(spoken_at, asked_by)              # tries this request put right: their clips get the true words
         learning.length.said(getattr(reply, "stopped", False))
         learning.mind.said(getattr(reply, "stopped", False))
         learning.for_him.outcome(True)                          # (if taking it up was his own call: it was right)
