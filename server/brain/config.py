@@ -267,6 +267,9 @@ TURN_PAUSE_SECONDS = 0.2
 TURN_RECHECK_SECONDS = 0.6
 TURN_MAX_SILENCE = 2.5
 TURN_THRESHOLD = 0.5
+# The model is seldom in doubt, even where someone only paused (his dull microphone makes that worse). When it is, below
+# TURN_SURE, he waits for 0.8 s of quiet in all. In one evening that was 5 of 29 sentences, the two cut short among them.
+TURN_SURE = 0.95
 # If you start talking again while Rocky is still thinking (before he speaks),
 # speech that lasts this long cancels his reply and he listens to the rest.
 CANCEL_MIN_SPEECH = 0.3

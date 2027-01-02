@@ -1901,6 +1901,13 @@ class SpokenReply:
             return False         # dropped meanwhile: a hello, and you had a question
         if first is None:
             return True  # nothing to say
+        # About to speak, and his ears will be closed: did they just begin to go on? A moment shows if it's words.
+        until = time.time() + 0.4
+        while interruptible and _goes_on(begun=True) and not _goes_on() and time.time() < until:
+            await asyncio.sleep(0.05)
+        if interruptible and _goes_on():
+            self._abort()
+            return False
         async with _one_voice():
             if self.by_distance and robot_socket is not None and speaker_out == "robot":
                 await loudness_for_reply(self.asked_at)
@@ -2195,9 +2202,14 @@ async def best_picture(since: float | None = None, wait: float = 1.0) -> bytes |
 _last_said: tuple[float, float] | None = None    # when the sentence he's answering ended, and how loud it was
 
 
-def _goes_on() -> bool:
+def _goes_on(begun: bool = False) -> bool:
     """They only paused, and went on: he waits, and answers all of it at once."""
-    return _last_said is not None and isinstance(ears, Ears) and ears.goes_on(*_last_said)
+    return _last_said is not None and isinstance(ears, Ears) and ears.goes_on(*_last_said, begun=begun)
+
+
+# What nobody ends with: "can you look", "tell me about the", "turn on the lamp and"
+_UNFINISHED = re.compile(r"(?:^(?:can|could|would|will) you (?:please )?(?:look|look up|look for|find|find me|tell me|show me|check|get|make|turn|set|"
+                         r"put|play some)|\b(?:the|a|an|and|or|but|because|if|my|your|our|of))$")
 
 
 def speech_began() -> None:
@@ -4000,19 +4012,19 @@ def _not_for_him() -> None:
         awake_until = min(awake_until, now + config.UNSEEN_S)
 
 
-async def _next_heard() -> tuple[str, float, float, float, float] | None:
+async def _next_heard(quiet: float = 4.0) -> tuple[str, float, float, float, float] | None:
     """Wait for the rest of an interrupted question. Keeps waiting while the
     ears still hear speech nearby; gives up after a few quiet seconds."""
-    started = time.time()
+    started = time.monotonic()
     while True:
         try:
             item = await asyncio.wait_for(heard.get(), timeout=0.5)
             if not _dropped_as_faraway(item, strip_wake_word(item[0])[0] or bool(addressed(item[0])[0]) or item[1] == _named_turn):
                 return item
         except asyncio.TimeoutError:
-            waited = time.time() - started
+            waited = time.monotonic() - started
             hearing = ears is not None and ears.talking
-            if (not hearing and waited >= 4.0) or waited >= 30.0:
+            if (not hearing and waited >= quiet) or waited >= 30.0:
                 return None
 
 
@@ -4354,11 +4366,14 @@ async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
 async def _answer(question: str, ended_at: float, heard_at: float, started_at: float, named: bool) -> None:
     global awake_until, _unsure, _last_said
     asked_at = started_at
-    finished = await converse(question, ended_at, heard_at, keep_up=named, spoken_at=started_at)
+    if unfinished := _UNFINISHED.search(normalize(question)) is not None:
+        print("  (that isn't the whole of it: waiting for the rest)")
+    finished = not unfinished and await converse(question, ended_at, heard_at, keep_up=named, spoken_at=started_at)
     while not finished:
         # He was cut off while thinking: wait for the rest of the sentence
         # and answer the whole thing once.
-        item = await _next_heard()
+        item = await _next_heard(2.0 if unfinished else 4.0)
+        unfinished = False
         if item is None:
             print("  (didn't catch the rest — answering what I heard)")
             _last_said = None

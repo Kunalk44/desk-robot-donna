@@ -42,8 +42,9 @@ NAME_EVERY_S = 0.6       # a look this often...
 NAME_BUSY = 0.25         # ...or less often, so looks never take more than this share of the time
 WEAK_NAME = 0.007        # softer than this, his name alone isn't enough to wake him (real calls were 0.012 and up)
 QUIET_NAME = 0.006       # ... and in a quiet room (the false wakes were 0.005 and softer, a real call once 0.0064)
-GOES_ON_S = 2.5          # what begins this long after a turn is more of it (a pause, and the time it took to write the turn down)
+GOES_ON_S = 3.5          # what begins this long after a turn is more of it, if he hasn't said anything yet
 GOES_ON_LEVEL = 0.6      # ... if it's this much of its level, or louder
+MORE_S = 2.0             # this long after a turn speech begins at config.CALLED_VAD already
 NAME_HOLD_S = 0.75      # after his name and nothing else, this much quiet before the turn ends (at the next check: 0.8 s)
 NAME_ALONE_S = 1.2      # ... if no more was said than this
 COMMAND_S = 5.0         # a longer turn than this isn't one of his everyday requests (commands.py)
@@ -204,6 +205,7 @@ class Segmenter:
         #                                                             seconds, level, background, speech score
         self._bump: list[tuple[float, float]] = []                  # (level, speech score) of the one going on
         self._bump_room = 0.0
+        self._more_until = 0.0                      # the last turn just ended: they may go on, softer
         self._eager_until = 0.0                     # he was just called: the question may come softly
         self._since_name: list[tuple[float, float, float]] = []   # (time, speech score, level) of each chunk since
 
@@ -307,7 +309,7 @@ class Segmenter:
         threshold = config.VAD_THRESHOLD
         if self.speaking:
             threshold = max(0.01, threshold - 0.15)
-        elif time.time() < self._eager_until:
+        elif time.time() < max(self._eager_until, self._more_until):
             threshold = min(threshold, config.CALLED_VAD)
         loud = prob > threshold
         level = float(np.sqrt(np.mean(chunk * chunk)))
@@ -361,7 +363,9 @@ class Segmenter:
             if self.judge is None:
                 return self._finish(f"{pause:.1f}s pause")
             p = self.judge.complete_probability(np.concatenate(self.current))
-            if p > config.TURN_THRESHOLD and self._just_called(pause):
+            if config.TURN_THRESHOLD < p < config.TURN_SURE and pause < NAME_HOLD_S:
+                print(f"  (turn: maybe finished, p={p:.2f} after {pause:.1f}s pause — still listening)")
+            elif p > config.TURN_THRESHOLD and self._just_called(pause):
                 print("  (turn: his name and nothing else yet — still listening)")
             elif p > config.TURN_THRESHOLD:
                 return self._finish(f"sounds finished, p={p:.2f} after {pause:.1f}s pause, {self.judge.last_ms:.0f} ms")
@@ -424,6 +428,8 @@ class Segmenter:
         self.pre_roll.clear()
         self.last_decision = why
         self.ran_on = why == "max length reached"
+        if self.score >= config.VAD_THRESHOLD and len(turn) - self.quiet_run >= self.min_chunks:
+            self._more_until = time.time() + MORE_S     # (a soft one that began that way doesn't buy another)
         self.level = loudness(self.levels)
         if len(turn) - self.quiet_run < self.min_chunks:
             self.missed.append((len(self.levels) * CHUNK_SECONDS, self.level, self.background, self.score))
@@ -535,8 +541,7 @@ class Transcriber:
             ids = self._ids(f"{config.ROBOT_NAME}, {sentence.rstrip('.,!? ')}.")
             return float(np.log(np.maximum(self.model.model.align(encoded, prompt, [ids], want // 2)[0].text_token_probs, 1e-12)).sum())
 
-        # (confused, the model says the same thing again and again: once is enough to compare with)
-        return commands.match(fits, re.split(r"(?<=[.?!])\s", written)[0])
+        return commands.match(fits, written)
 
     def _ids(self, text: str) -> list[int]:
         """Tokens, word by word: this model's tokenizer file lacks one rule, and cuts "turn" and "to" in two."""
@@ -994,11 +999,11 @@ class Ears:
         """Seconds of speech in the turn that began at `started_at`, and its highest speech score."""
         return next((t[1:] for t in reversed(self._talk) if t[0] == started_at), (0.0, 0.0))
 
-    def goes_on(self, ended_at: float, level: float) -> bool:
+    def goes_on(self, ended_at: float, level: float, begun: bool = False) -> bool:
         """Whether whoever stopped talking at `ended_at`, `level` loud, went on right after: a pause inside a sentence can
-        sound finished. Someone clearly softer (a TV) isn't them."""
+        sound finished. Someone clearly softer (a TV) isn't them. begun: a first syllable counts too."""
         seg = self._segmenter
-        last = (seg.started_at, loudness(seg.levels)) if seg.talking else self._last_turn
+        last = (seg.started_at, loudness(seg.levels)) if (seg.speaking if begun else seg.talking) else self._last_turn
         return 0 <= last[0] - ended_at < GOES_ON_S and last[1] >= GOES_ON_LEVEL * level
 
     def name_in_doubt(self, started_at: float) -> bool:
