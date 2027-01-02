@@ -74,6 +74,7 @@ OFF_S = 3.0          # ... and only a motor that has been off this long is tried
 TRY_AGAIN_S = 10.0   # ... but someone who says his name gets a try once this much of a long rest is over
 
 
+PROOF_MAX_S = 10.0        # no longer than this after the order: then it isn't known whether he turned
 TELL_DEG = 45.0           # turns this big get a line in the log, however they end
 
 
@@ -267,6 +268,10 @@ class Tracker:
         self.last_seen = 0.0
         self.turned: deque[tuple] = deque(maxlen=400)   # pictures: when, any face, one turned to him, nose_off() of each
         self.enabled = config.TRACKING   # "follow me": the head is the tracker's until told otherwise
+        self.ask_proof: Callable[[], object] | None = None   # main.py: send the robot a ping, and then set ...
+        self.proof = (-1e9, -1e9)   # ... when it was sent, and when the answer came. Pictures that arrive after the
+        # answer were sent after the ping: the WiFi can't have held them back from before it
+        self._proof_at, self._late = -1e9, 0.0
         self.orders = Orders()   # what the neck was told, and what the robot says about it (main.py fills it in)
         self.attending = False   # keeps facing whoever is talking to him, between his own gestures (finder.py)
         self.who: str | None = None      # who it stays on (None: whoever is there)
@@ -765,6 +770,12 @@ class Tracker:
         got = self._clear(mv.before, gray, people=False)
         if got is not None and not good(got):
             got = self._clear(mv.before, gray)           # (150 ms, so only then)
+            if got is not None and not good(got) and not self._proven(mv, now):
+                if now - mv.at < PROOF_MAX_S:
+                    return None                          # (an old picture would show just that)
+                self._check = None
+                self._tell(mv, "it looks as if the head didn't turn, but the pictures may be old ones")
+                return True
             mv.low += got is not None and not good(got)
         mv.values.append(got)
         known = [v for v in mv.values if v is not None]
@@ -793,10 +804,24 @@ class Tracker:
             self._tell(mv, "the pictures don't overlap, or don't tell")
         return None
 
+    def _proven(self, mv: Move, now: float) -> bool:
+        """Was this picture surely taken since the head came to rest? (The robot says how old it was when it was sent, but
+        not how long it was on its way.)"""
+        if self.ask_proof is None:
+            return True
+        asked, answered = self.proof
+        if asked > mv.at and self._prev_at > answered and all(m.rested(asked - self._late) for m in self.motion.values()):
+            return True
+        if now - self._proof_at > 1.5:
+            self._proof_at = now
+            self.ask_proof()
+        return False
+
     def _tell(self, mv: Move, how: str) -> None:
         """A big turn is over: for the log, so that those that fail can be compared with those that don't."""
         if abs(mv.want - mv.was) >= TELL_DEG and not mv.walked:
-            say(f"neck: head {mv.was:.0f} to {mv.want:.0f}: {how}; {self.orders.tell(mv.at)}")
+            say(f"neck: head {mv.was:.0f} to {mv.want:.0f}: {how} ({self.clock() - mv.at:.1f} s after the order); "
+                f"{self.orders.tell(mv.at)}")
 
     def _turn_worked(self, mv: Move) -> None:
         self.unsure = None       # (the servo goes to an angle, not by one: now he's where he was sent)
@@ -1081,6 +1106,7 @@ class Tracker:
         late, self._dated = config.TRACK_LATENCY_S, taken_at is not None
         if taken_at is not None:
             late = max(0.25, seen_at - taken_at + WIFI_S)
+        self._late = late
         if seen_at - self._prev_at > LATE_GAP_S:
             self._late_until = seen_at + LATE_SKIP_S
             if self._move is not None:

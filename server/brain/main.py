@@ -743,6 +743,34 @@ async def _neck_task(job) -> None:
         tracker.checking, tracker.judging = False, True
 
 
+async def _prove_fresh(timeout: float = 4.0) -> bool:
+    """A ping to the robot and back, in line behind its pictures: what arrives after that was sent after it
+    (tracker.proof)."""
+    robot, asked = robot_socket, time.time()
+    if robot is None or tracker is None:
+        return False
+    try:
+        await asyncio.wait_for(await robot.ping(), timeout)
+    except (TimeoutError, websockets.ConnectionClosed):
+        return False
+    tracker.proof = (asked, time.time())
+    return True
+
+
+async def _fresh_look():
+    """A still picture that was surely taken after now. None: none came."""
+    asked = time.time()
+    if not await _prove_fresh():
+        return None
+    until = time.time() + 4.0
+    while time.time() < until:
+        await asyncio.sleep(0.05)
+        view = tracker.view
+        if view.still and view.at > tracker.proof[1] and view.taken >= asked - 0.2:
+            return view.gray
+    return None
+
+
 def _neck_go(axis: str):
     async def go(deg: float):
         await send_to_robot({"type": axis, "deg": deg})
@@ -4469,6 +4497,8 @@ async def main() -> None:
         extra_prompt=lambda: first_hello.persona() + memory.store.prompt(memory.context))
     tracker = Tracker(eyes, lambda p, t, on: loop.call_soon_threadsafe(head_moves.put_nowait, (p, t, on)))
     tracker.tilt_locked = current_settings["rocky"]["tilt_locked"]
+    tracker.orders.look = _fresh_look
+    tracker.ask_proof = lambda: asyncio.run_coroutine_threadsafe(_prove_fresh(), loop)
     tracker.on_tilt_lock = lambda: asyncio.run_coroutine_threadsafe(tilt_lock(True), loop)
     body = Body(send_to_robot, tracker)
     tracker.needed = lambda: watcher.active

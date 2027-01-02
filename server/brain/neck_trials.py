@@ -39,6 +39,7 @@ class Orders:
 
     def __init__(self) -> None:
         self.orders: deque[tuple[float, str, float]] = deque(maxlen=60)
+        self.look: Callable[[], Awaitable[object]] | None = None     # main.py: a picture surely taken from now on
         self.reports: deque[tuple[float, float]] = deque(maxlen=30)
 
     def sent(self, axis: str, deg: float, now: float) -> None:
@@ -61,7 +62,7 @@ class Orders:
             "replaced it"
 
     def tell(self, at: float) -> str:
-        """Everything since just before `at`, when a turn began."""
+        """Everything since just before `at`, when a turn was ordered (times count from there)."""
         orders = [f"{axis} {deg:.0f} at {when - at:+.1f} s" for when, axis, deg in list(self.orders) if when > at - 1.0]
         reports = [f"{pan:.0f} at {when - at:+.1f} s" for when, pan in list(self.reports) if when > at - REPORT_S]
         return f"orders: {', '.join(orders) or 'none'}; the robot's own angle: {', '.join(reports) or 'not reported'}"
@@ -83,11 +84,13 @@ async def trials(go: Callable[[float], Awaitable[object]], orders: Orders, round
                  level: Callable[[], float] = lambda: 0.0, warm: Callable[[], bool] = lambda: False,
                  stop: Callable[[], bool] = lambda: False, clock=time.time, sleep=asyncio.sleep, tell=print,
                  order: Callable[[list], list] | None = None) -> list[dict]:
-    """go(pan) turns there and returns the picture once he's still (None: none came). Every turn counts, also those to where
+    """go(pan) turns there and returns the picture once he's still (None: none came); orders.look()
+    returns one that was surely taken after that: only two pictures that show the old view make a failure. Every turn counts, also those to where
     a way begins. After a failure it waits for the robot's next report, then sends him back to where he is, lets the motor
     rest and tries that turn once more. Three failures in a row, or a warm chip, end it."""
     mix = order or (lambda ways: random.sample(ways, len(ways)))
     made: list[dict] = []
+    look = orders.look
     at, picture, bad, pause = 0.0, await go(0.0), 0, 0.0
 
     async def turn(way: str, to: float, again: bool = False) -> bool:
@@ -101,9 +104,18 @@ async def trials(go: Callable[[float], Awaitable[object]], orders: Orders, round
                 await sleep(0.1)
         hum = asyncio.ensure_future(listen())
         after = await go(to)
+        if look is not None and after is not None:
+            after = await look()
         over = True
         await hum
         ok, real = followed(before, after, to - at)
+        if ok is False and look is not None:
+            await sleep(1.0)
+            second = await look()
+            if followed(before, second, to - at)[0] is not False:
+                ok, real = followed(before, second, to - at)
+                after = second
+                tell("neck trials: (the first picture was an old one)")
         got = {"way": way, "from": at, "to": to, "ok": ok, "turned": real, "again": pause if again else 0.0, "quiet": quiet,
                "loud": sorted(loud)[len(loud) // 2] if loud else 0.0, "why": ""}
         if ok is False:

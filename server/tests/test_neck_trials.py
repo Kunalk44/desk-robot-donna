@@ -27,7 +27,7 @@ class OrdersTests(unittest.TestCase):
         self.assertEqual(len(orders.reports), 0)
 
     def test_big_turns_get_a_line_in_the_log_with_the_orders_and_the_robots_angle(self):
-        for stuck, word in ((None, ": turned;"), (5, "signal, power, motor or gears")):
+        for stuck, word in ((None, ": turned ("), (5, "signal, power, motor or gears")):
             sim = Sim([Person(None, 0)], stuck_at=stuck)
             turn = sim.turn
 
@@ -107,6 +107,60 @@ class RestTests(unittest.TestCase):
         again = next(at for at, deg in moves if at > back and deg > 90)
         self.assertGreater(again - back, 1.6 + 1.5 + 3.0)
         self.assertLess(again - back, 7.5)
+
+
+class OldPicturesTests(unittest.TestCase):
+    """The robot says how old a picture was when it sent it, not how long the WiFi then held it back."""
+
+    def turn(self, held, stuck=None, proof=True):
+        sim = Sim([], lag=held, stuck_at=stuck)
+        t, answers = sim.tracker, []
+        observe = t.observe
+
+        def dated(boxes, w, h, gray, now, seen_at, looked, img=None):
+            while answers and now >= answers[0] + held:
+                t.proof = (answers.pop(0), now)
+            return observe(boxes, w, h, gray, now, seen_at, looked, img, taken_at=now - 0.1)
+        t.observe = dated
+        t.ask_proof = (lambda: answers.append(sim.now)) if proof else None
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            sim.run(held + 3)
+            sim.turn("pan", 60)
+            t.note_pose(pan=60)
+            sim.run(12)
+        return len(t.fails), out.getvalue()
+
+    def test_old_pictures_are_no_proof_that_he_did_not_turn(self):
+        self.assertEqual(self.turn(4.0, proof=False)[0], 1)          # (what would happen without it)
+        fails, said = self.turn(4.0)
+        self.assertEqual(fails, 0, said)
+        self.assertEqual(self.turn(0.2)[0], 0)
+
+    def test_a_head_that_stays_is_still_noticed(self):
+        for held in (0.2, 1.5):
+            self.assertGreaterEqual(self.turn(held, stuck=5)[0], 1, held)
+
+
+class FreshLookTests(unittest.TestCase):
+    def test_only_pictures_sent_after_the_answer_count(self):
+        t = mock.Mock(proof=(0.0, 0.0), view=mock.Mock(still=True, gray="old"))
+        t.view.at = t.view.taken = main.time.time() - 1
+
+        async def go():
+            async def ping():
+                async def answer():
+                    await asyncio.sleep(0.1)
+                    asyncio.get_running_loop().call_later(0.1, new)
+                return asyncio.ensure_future(answer())
+
+            def new():
+                t.view = mock.Mock(still=True, gray="new", at=main.time.time(), taken=main.time.time() - 0.05)
+            with mock.patch.object(main, "tracker", t), mock.patch.object(main, "robot_socket", mock.Mock(ping=ping)):
+                return await main._fresh_look()
+        self.assertEqual(asyncio.run(go()), "new")
+        with mock.patch.object(main, "robot_socket", None):
+            self.assertIsNone(asyncio.run(main._fresh_look()))
 
 
 class NeverCameBackTests(unittest.TestCase):
@@ -200,6 +254,20 @@ class TrialsTests(unittest.TestCase):
         lines = "\n".join(neck_trials.report(head.run(nod=nod)))
         self.assertIn("motor kept on, then far left to far right: 2 of 2 failed", lines)
         self.assertIn("motor kept on, a break, then far left to far right: 0 of 2 failed", lines)
+
+    def test_one_old_picture_is_no_failure(self):
+        head = Head()
+        go, late, was = head.go, [0], [0.0]
+
+        async def turn(pan):
+            was[0] = head.at
+            return await go(pan)
+
+        async def look():                                 # every third picture still shows the old view
+            late[0] += 1
+            return was[0] if late[0] % 3 == 0 else head.at
+        head.go, head.orders.look = turn, look
+        self.assertTrue(all(t["ok"] for t in head.run()))
 
     def test_asked_for_over_the_dashboard(self):
         with mock.patch.object(main, "tracker", None), self.assertRaises(ValueError):

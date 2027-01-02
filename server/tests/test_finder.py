@@ -230,6 +230,27 @@ class HintTests(unittest.TestCase):
         self.assertEqual(sim.find()[0], "Alex")
 
 
+class GlimpseTests(unittest.TestCase):
+    def test_goes_back_to_a_face_that_was_gone_before_he_could_tell_who_it_was(self):
+        """2027-01-01, 20:51: one face at 73, gone again; then he turned back to -33, where he had last seen someone."""
+        sim = Sim([Person("Alex", 75, clear=0.0)])
+        picture, seen = sim.picture, [0]
+
+        def shortly():
+            boxes, gray, found = picture()
+            seen[0] += bool(boxes)
+            return (boxes if seen[0] <= 9 else []), gray, found
+        sim.picture = shortly
+        sim.finder.memory.last["Alex"] = (-33.0, 15.0, sim.now - 300)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            found, _ = sim.find()
+        self.assertIsNone(found)
+        self.assertIn("gone again before he could tell who it was", out.getvalue())
+        self.assertLess(abs(sim.head() - 75), 25)
+        self.assertTrue(sim.tracker.attending)             # (when their face turns up, he's on it)
+
+
 class FindTests(unittest.TestCase):
     def test_no_second_look_round_right_after_one_in_vain(self):
         sim = Sim()
@@ -272,7 +293,7 @@ class FindTests(unittest.TestCase):
             def picture(self):
                 _, pose, bodies = super().picture()
                 return [], pose, bodies
-        for sim, back in ((Sim(), "where he began"), (Faceless([Person("Alex", -100)], see_bodies=True), "where a body was"),
+        for sim, back in ((Sim(), "where he began"), (Faceless([Person("Alex", -100)], see_bodies=True), "where someone was"),
                           (Sim(), "where he last saw someone")):
             if "last saw" in back:
                 sim.finder.places["Alex"] = (-110, 15, sim.now - 300)
@@ -282,7 +303,7 @@ class FindTests(unittest.TestCase):
             line = say.call_args[0][0]
             self.assertRegex(line, r"^\(he looked at -?\d+: \d pictures, light ")
             self.assertTrue(line.endswith(f"; then back to {back})"), line)
-            self.assertEqual("a body at -10" in line, back == "where a body was", line)
+            self.assertEqual("a body at -10" in line, back == "where someone was", line)
 
     def test_nobody_at_the_newest_place_then_where_he_knew_someone(self):
         """Someone he couldn't name went off to one side; before that he had recognized Alex on the other."""

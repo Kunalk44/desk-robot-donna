@@ -290,6 +290,7 @@ class Finder:
                             looked = True
                             found = found or await self._from_still()
                         except Stuck:
+                            self._looks[-1]["why"] += " (his head hadn't turned)"
                             if tried_twice or goal is None or t.stuck_until - self.clock() > 10:
                                 raise
                             tried_twice = True
@@ -328,7 +329,7 @@ class Finder:
                         moved = await self._turn(*self._aimed(*there)) or moved
                     self.blind = t.view.seq == first_seq
                     why = ("where he began" if self._for or not (self._bodies or first) else
-                           "where a body was" if self._bodies else
+                           "where someone was" if self._bodies else
                            "the likeliest place" if guessed else "where he last saw someone")
                     back = start if self._for else self._bodies[0] if self._bodies else first or start
                     if back is first and first is not None:
@@ -407,7 +408,7 @@ class Finder:
             f"at {n['pan']:.0f}: " + ("no picture" if not n["pictures"] else
                                       f"{n['pictures']} pictures, light {'?' if n['light'] is None else round(n['light'])}, "
                                       + (f"{n['faces']} faces" if n["faces"] else "no face")
-                                      + ("" if n["body"] is None else f", a body at {n['body']:.0f}"))
+                                      + ("" if n["body"] is None else f", a body at {n['body']:.0f}")) + n["why"]
             for n in self._looks)
 
     async def _let_them_finish(self) -> float:
@@ -423,7 +424,8 @@ class Finder:
         """Who's in this direction? The person to stay on, or None."""
         t = self.tracker
         empty, turned_to, until, clues, seen_at = 0, False, None, 0, 0.0
-        look = {"pan": t.motion["pan"].target_head(), "pictures": 0, "faces": 0, "light": None, "body": None}
+        look = {"pan": t.motion["pan"].target_head(), "pictures": 0, "faces": 0, "light": None, "body": None, "why": ""}
+        last_face = None
         self._looks.append(look)
         while True:
             view = await self._picture(wait)
@@ -443,12 +445,19 @@ class Finder:
                 if not faces and view.faces:
                     return None
             if not faces:
+                if view.faces:
+                    look["why"] = ", but one that turns along with his head: a reflection, say"
                 empty += 1
                 late = max(t._lags) > 0.15         # (late pictures: this one may be from before he got here)
                 if empty < self._empty_looks + late or (until is not None and self.clock() - seen_at < BLINK_S):
                     continue
                 if seen_at and t.closer.busy(self.clock()):
                     continue                       # a small face comes and goes, but a sharp still of it is on its way
+                if last_face is not None and not self._for:
+                    # Someone was there, gone before he could tell who: if he finds no one else, he goes back to them.
+                    look["why"] = f", at {last_face.pan:.0f}, gone again before he could tell who it was"
+                    self._bodies.insert(0, (last_face.pan, last_face.tilt))
+                    last_face = None
                 head = await self._head_nearby(view) if clues < BODY_TURNS else None
                 if head is None:
                     return None                    # no one
@@ -464,7 +473,7 @@ class Finder:
                     self._bodies.append((head.pan, head.tilt))
                     return None                    # it's as far as the neck goes
                 continue
-            seen_at = self.clock()
+            seen_at, last_face = self.clock(), max(faces, key=_size)
             named = [f for f in faces if f.name]
             face = next((f for f in named if f.name == who), None)
             if face is None and named and not who:
