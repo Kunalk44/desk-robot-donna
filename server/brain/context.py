@@ -18,7 +18,7 @@ import time
 from . import learning
 
 BUCKET = 30.0        # degrees of pan counted as one direction
-ENOUGH = 3           # searches seen in a situation before it has a say
+ENOUGH = 3           # times someone was found in a situation before it has a say
 FRESH_S = 600.0      # a fact told with set() counts for this long, then it's unknown again
 
 sources: dict = {}   # name -> a quick function giving True / False / None; main.py fills it in
@@ -86,8 +86,10 @@ def scores(pans: list, who: str | None = None, now_: float | None = None) -> lis
         return []
     try:
         for situation in situations(now(now_)):
-            rates = [where.rate(situation, bucket(p)) for p in pans]
-            if sum(n for _, n in rates) >= ENOUGH:
+            seen = {b: where.rate(situation, b) for b in {bucket(p) for p in pans}}
+            # (each found search adds one good count; pans in one bucket are one direction, not several searches)
+            if sum(round(rate * n) for rate, n in seen.values() if n) >= ENOUGH:
+                rates = [seen[bucket(p)] for p in pans]
                 return [((rate * n if n else 0.0) + 1.0) / (n + 2.0) for rate, n in rates]
     except Exception as e:
         print(f"(context: no scores: {type(e).__name__})")
@@ -96,8 +98,8 @@ def scores(pans: list, who: str | None = None, now_: float | None = None) -> lis
 
 def searched(tried: list, found: float | None, who: str | None, seconds: float, now_: float | None = None) -> None:
     """A search ended: these directions were looked in, and someone was found at `found` (or nobody). Never raises."""
-    if not learning.ENABLED:
-        return
+    if not learning.ENABLED or (found is not None and not who):
+        return      # a face he couldn't name may be one on the TV: it teaches nothing (as in places.py)
     try:
         there = bucket(found) if found is not None else None
         looked = {bucket(p) for p in tried or []}

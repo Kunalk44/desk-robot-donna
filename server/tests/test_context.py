@@ -60,9 +60,20 @@ class Picture(unittest.TestCase):
         self.assertGreater(left, right)
 
     def test_nobody_found_counts_against_where_he_looked(self):
+        for _ in range(3):
+            context.searched([0, 30], -95, "Alex", 6.0, now_=EVENING)
         for _ in range(4):
             context.searched([0, 30], None, None, 14.0, now_=EVENING)
-        self.assertTrue(all(s < 0.3 for s in context.scores([0, 30], now_=EVENING)))
+        self.assertTrue(all(s < 0.2 for s in context.scores([0, 30, -90], now_=EVENING)[:2]))
+
+    def test_one_search_is_not_enough_however_many_pans_are_asked_about(self):
+        context.searched([60, 90], -95, "Alex", 6.0, now_=EVENING)
+        self.assertEqual(context.scores([-105, -90, -75, 45, 60, 75, 90], now_=EVENING), [])
+
+    def test_a_face_without_a_name_teaches_nothing(self):
+        for _ in range(5):
+            context.searched([60], -30, None, 3.0, now_=EVENING)       # it may be a face on the TV
+        self.assertEqual(context.scores([-30, 60], now_=EVENING), [])
 
     def test_off_means_nothing_is_counted_or_said(self):
         with mock.patch.object(learning, "ENABLED", False):

@@ -4828,6 +4828,8 @@ async def main() -> None:
     finder.hot = lambda: camera_pace.hot
     finder.listening = lambda: ears is not None and ears.hearing
     finder.started = lambda: send_camera_rate(only_if_changed=True)
+    finder.scores = context.scores          # which direction is likelier right now (context.py)
+    finder.searched = context.searched      # ... learned from how each search ended
     dancer = Dancer(send_to_robot, tracker)
     dancer.ready = lambda: not thinking and not speaking_now()
     dancer.before = _before_dancing
