@@ -341,7 +341,7 @@ class OnlineTests(unittest.TestCase):
         self.assertIn("go_online", c.switched_off({}))
         with mock.patch.object(online, "can_browse", return_value=False):
             how = online.tools()[0]["function"]["parameters"]["properties"]["how"]
-            self.assertEqual(how["enum"], ["search", "last", "stop"])
+            self.assertEqual(how["enum"], ["search", "shop", "last", "stop"])
         with mock.patch.object(online, "available", return_value=False):
             self.assertEqual(online.tools(), [])
             self.assertIn("haven't learned", c.switched_off({}))

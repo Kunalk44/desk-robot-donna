@@ -689,6 +689,14 @@ last answer, "stop looking" ends it.
 - **A search** takes some seconds and costs about 2 to 5 cents (Anthropic's
   web search, with Claude Sonnet). He also does one by himself when the
   answer may have changed, instead of guessing.
+- **Shopping** ("find me a rain jacket") is a longer search. If a price
+  limit, size, color or day would change the result, he asks one short
+  question first; without an answer in about 12 seconds of quiet he goes
+  ahead with his guesses and says which. Besides the thing he checks whether
+  a sale is real, looks for a discount code and a cashback rate (Rakuten and
+  the like), and compares delivery with pickup in your town when it's
+  urgent. He can't try codes or collect cashback: that's for you. Limits
+  are at the top of `server/brain/shopping.py`.
 - **His own browser** is for what a search can't do: a site's search form,
   dates, filters, several pages. Say "use your browser". It takes minutes
   and costs about 10 to 50 cents, and stops at 5 minutes or 50 cents. It is

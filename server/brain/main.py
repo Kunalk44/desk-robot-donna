@@ -4520,6 +4520,7 @@ async def main() -> None:
     watcher.aim = watch_aim
     watcher.react = watch_react
     online.controller.load()
+    online.controller.question.busy = lambda: focus_busy() or (ears is not None and (ears.hearing or ears.transcribing))
     online.controller.tell = lambda note: asyncio.run_coroutine_threadsafe(online_found(note), loop)
     perception.start()
     tracker.start()
