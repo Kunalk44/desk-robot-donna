@@ -2974,7 +2974,10 @@ def clip_speaker(spoken_at: float, asked_by: str | None) -> tuple[str | None, st
 
 def wants_to_ask() -> str:
     """One thing he may ask in this answer: something to get to know them (knowing.py), or else something that
-    would make him better at his job (study.py, from his night's study). Only someone who lives here. Never raises."""
+    would make him better at his job (study.py, from his night's study). Only someone who lives here, and not when he
+    only guesses that this was said to him. Never raises."""
+    if _unsure:
+        return ""
     try:
         line = knowing.ability.hint()
         if line or not knowing.ability.lives_here(memory.context.speaker):

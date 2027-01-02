@@ -302,6 +302,13 @@ class MeantTests(Listening):
             self.hear("Rocky, go to sleep.")
             self.assertEqual((len(tries), lesson.active, main.awake_until), (1, False, 0.0))
 
+    def test_no_question_of_his_own_on_what_may_be_the_show(self):
+        with mock.patch.object(main.knowing.ability, "hint", return_value="Ask."):
+            with mock.patch.object(main, "_unsure", True):
+                self.assertEqual(main.wants_to_ask(), "")
+            with mock.patch.object(main, "_unsure", False):
+                self.assertEqual(main.wants_to_ask(), "Ask.")
+
     def test_no_view_of_his_own_on_what_may_be_the_show(self):
         with mock.patch.object(main.memory.store, "select", return_value=[{"text": "I like rain."}]), \
                 mock.patch.object(main.learning.mind, "hint", return_value="Say it."):
