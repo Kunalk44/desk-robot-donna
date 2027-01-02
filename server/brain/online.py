@@ -49,6 +49,11 @@ _ON_THE_WEB = re.compile(r"\b(?:online|(?:the )?internet|the web|websites?|googl
 _TO_FIND = re.compile(r"[$€£]\s?\d|\b(?:dollars?|bucks|price[sd]?|cheap(?:er|est)?|afford\w*|budget|(?:under|below|less than) \d+|"
                       r"best|top \w+|compar\w+|for sale|to buy|options|deals?|flights?|hotels?|tickets?|restaurants?|"
                       r"(?:two|three|four|five|six|ten|some|a few|several|[2-9]|10) (?:\w+ ){0,4}\w+s)\b", re.I)
+# Questions whose answer changes from day to day. Only for a hint to the model, which also knows when it doesn't fit.
+_CHANGES = re.compile(r"\b(?:news|headlines?|who won|(?:the|final) score|how much (?:is|are|does|do|for)|(?:price|cost)s? (?:of|for)|"
+                      r"opening hours|(?:when|what time|how late) (?:does|do|is|are|will) [^.!?]*\b(?:open|close|closing|start|play|playing|come out)|"
+                      r"(?:is|are) (?!the (?:door|window|fridge)|my |your )[^.!?]{2,40}\bopen (?:today|now|right now|tonight|tomorrow|on \w+)|"
+                      r"(?:stock|share) price|showtimes|in (?:the )?(?:theaters?|cinemas?))\b", re.I)
 _LINK = re.compile(r"https?://[^\s<>()\[\]\"']+")
 
 SYSTEM = f"""You look things up for a small talking robot. What you write is read out loud to the people it lives \
@@ -78,10 +83,15 @@ def looks_online(question: str) -> bool:
 
 
 def hint(question: str) -> str:
-    """For the model, with such a question: speech to text often makes "look at" of "look up"."""
-    if not available() or not looks_online(question):
+    """For the model, with a question to look up: that it's one (speech to text often makes "look at" of "look up"), and
+    to do it at once. Asked for the biggest news story, he said "Say yes, I search now" (2027-01-01)."""
+    if not available() or question.startswith("("):
         return ""
-    return "(Most likely they mean looking it up online: use go_online, not your camera.)"
+    if looks_online(question):
+        return "(Most likely they mean looking it up online: use go_online now, without asking first, not your camera.)"
+    if _CHANGES.search(question):
+        return "(If the answer changes from day to day, look it up with go_online now, without asking first.)"
+    return ""
 
 
 class NotFound(Exception):
@@ -348,7 +358,8 @@ def tools() -> list[dict]:
             "search, check or find something online, to look at or compare things to buy (\"look at three air purifiers under "
             "200 dollars\"; that is never your camera), and on your own whenever the true answer can have changed or you "
             "aren't sure of it: news, sports results, prices, opening hours, shows and releases, events, shops and "
-            "restaurants, people, products. Never guess such things, and never say you can't look online. Not for the "
+            "restaurants, people, products. Never guess such things, and never say you can't look online. Their question "
+            "is the yes: never ask whether you should search, or say that you need to; call it in the same reply. Not for the "
             "weather (that ability is better), and not for what you surely know. First say one short line that you're "
             "looking, then call it; the answer comes to you a little later, and you tell them then."),
         "parameters": {"type": "object", "properties": {
