@@ -150,6 +150,83 @@ class Sim:
         return [s for s in self.sent if s[1] == "pan"]
 
 
+class HintTests(unittest.TestCase):
+    """Scores from outside (scores()) and what he tells about each look round (searched())."""
+
+    def sim(self, people, scores=None, **kw):
+        sim = Sim(people, **kw)
+        self.told, self.asked = [], []
+        sim.finder.searched = lambda *a: self.told.append(a)
+        if scores is not None:
+            def score(pans, who):
+                self.asked.append((pans, who))
+                return scores(pans)
+            sim.finder.scores = score
+        return sim
+
+    @staticmethod
+    def near(at, high=0.9):
+        return lambda pans: [high if abs(p - at) <= 15 else 0.1 for p in pans]
+
+    def test_starts_where_the_scores_say_when_he_knows_nothing_himself(self):
+        for at in (-80, 80):
+            sim = self.sim([Person("Alex", at)], self.near(at))
+            found, took = sim.find()
+            self.assertEqual(found, "Alex")
+            self.assertGreater(sim.moves()[0][2] * at, 50 * abs(at))       # straight there
+            self.assertLess(took, 3)
+            self.assertEqual(len(self.asked), 1)
+            self.assertTrue(all(-95 <= p <= 95 for p in self.asked[0][0]))
+
+    def first_turn(self, age, scores):
+        sim = self.sim([], scores)
+        sim.finder.memory.last["Alex"] = (60.0, 15.0, sim.now - age)
+        sim.find()
+        return sim.moves()
+
+    def test_a_sighting_from_the_last_minute_wins_and_an_old_one_comes_second(self):
+        self.assertGreater(self.first_turn(20, self.near(-80))[0][2], 40)
+        moves = self.first_turn(400, self.near(-80))
+        self.assertLess(moves[0][2], -50)
+        self.assertGreater(moves[1][2], 40)
+        self.assertGreater(self.first_turn(400, self.near(-80, high=0.25))[0][2], 40)      # not clearly better
+
+    def test_bad_or_no_scores_change_nothing(self):
+        def broken(pans):
+            raise RuntimeError("no")
+        usual = [m[2] for m in self.first_turn(400, None)]
+        for scores in (broken, lambda pans: [], lambda pans: [0.9], lambda pans: [math.nan] * len(pans),
+                       lambda pans: [0.5] * len(pans)):
+            self.assertEqual([m[2] for m in self.first_turn(400, scores)], usual)
+
+    def test_tells_how_a_look_round_went(self):
+        sim = self.sim([Person("Alex", 70)])
+        _, took = sim.find()
+        (tried, found, who, seconds), = self.told
+        self.assertAlmostEqual(found, 70, delta=10)
+        self.assertEqual(who, "Alex")
+        self.assertGreater(len(tried), 1)
+        self.assertLessEqual(seconds, took + 0.1)
+        sim = self.sim([])
+        sim.find()
+        (tried, found, who, _), = self.told
+        self.assertEqual((found, who), (None, None))
+        self.assertLess(min(tried), -60)
+        self.assertGreater(max(tried), 60)
+
+    def test_tells_nothing_when_it_would_be_wrong(self):
+        sim = self.sim([], stuck_at=5)                 # his head doesn't turn
+        sim.find()
+        self.assertEqual(self.told, [])
+        sim = self.sim([Person("Alex", 0)])            # nobody knows where his head is
+        sim.tracker.unsure = 40.0
+        sim.find()
+        self.assertEqual(self.told, [])
+        sim = self.sim([Person("Alex", 0)])            # an error there is no reason not to find them
+        sim.finder.searched = lambda *a: 1 / 0
+        self.assertEqual(sim.find()[0], "Alex")
+
+
 class FindTests(unittest.TestCase):
     def test_no_second_look_round_right_after_one_in_vain(self):
         sim = Sim()
