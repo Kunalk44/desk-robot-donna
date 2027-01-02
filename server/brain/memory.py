@@ -69,10 +69,18 @@ ENABLED = MODE != "off"
 SUMMARIES = MODE == "full"
 
 HOUSEHOLD = "household"
+ROCKY = "rocky"   # his own notes (kind "self"): opinions, tastes, running jokes, what he's learned about the home
+SELF_MAX = 40             # his own notes kept
+PROMPT_SELF = 8           # ... in his prompt, at most this many
+PROMPT_SELF_CHARS = 600   # ... and this long
+SNAPSHOT_DAYS = 14        # a copy of memory.json each day, in memory/snapshots/, this many kept
+# His own notes are never about health, money, or the two people at home as a couple.
+_PARTNERS = re.compile(r"\b(?:marriage|married|marital|romance|romantic|relationship|dating|couple|husband|wife|"
+                       r"spouse|partner|divorce|argu(?:e|ed|ing|ment)s?|fight(?:s|ing)?|sex\w*|intimate)\b", re.I)
 # A note is a plain fact, something they like, something to ask about later, a lesson from his own mistake (what to do
 # differently), or a date that comes round every year (a birthday, an anniversary, a festival), kept with its month and
 # day so he can see it coming.
-KINDS = ("fact", "like", "follow_up", "lesson", "date")
+KINDS = ("fact", "like", "follow_up", "lesson", "date", "self")
 DATE_AHEAD_DAYS = 21                    # a date shows in his prompt as "coming up" from this many days before
 FOLLOW_UP_DAYS = 14                     # a follow-up is dropped from his prompt after this long
 MAX_NOTES = 500             # oldest go first past this
@@ -157,6 +165,7 @@ class Memory:
             text = path.read_text()
             data = json.loads(text)
             self._backup(path, text, data)
+            self._snapshot(path, text)
         except FileNotFoundError:
             data = {}
         except (OSError, json.JSONDecodeError) as e:
@@ -186,8 +195,34 @@ class Memory:
         except OSError as e:
             print(f"memory: couldn't make a backup ({e})")
 
+    @staticmethod
+    def _snapshot(path: Path, text: str, now: float | None = None) -> None:
+        """Once a day, a copy of the file as it was (memory/snapshots/memory-YYYY-MM-DD.json); SNAPSHOT_DAYS kept. To
+        go back: stop him, copy one over memory.json, start him."""
+        folder = path.parent / "snapshots"
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            today = folder / f"memory-{time.strftime('%Y-%m-%d', time.localtime(now or time.time()))}.json"
+            if not today.exists():
+                today.write_text(text)
+            for old in sorted(folder.glob("memory-*.json"))[:-SNAPSHOT_DAYS]:
+                old.unlink()
+        except OSError as e:
+            print(f"memory: couldn't keep a daily copy ({type(e).__name__})")
+
+    def snapshots(self) -> list[str]:
+        folder = self._path().parent / "snapshots"
+        return sorted(p.name for p in folder.glob("memory-*.json")) if folder.is_dir() else []
+
     def _save(self) -> None:
         path = self._path()
+        if path.exists():   # the first save of a day keeps the day's starting copy (he may run for days)
+            today = path.parent / "snapshots" / f"memory-{time.strftime('%Y-%m-%d')}.json"
+            if not today.exists():
+                try:
+                    self._snapshot(path, path.read_text())
+                except OSError:
+                    pass
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(".part")
         tmp.write_text(json.dumps({"profiles": self.profiles, "notes": self.notes, "summaries": self.summaries},
@@ -197,15 +232,20 @@ class Memory:
     # ── notes ──────────────────────────────────────────────────────────────
     def add(self, text: str, about: str | None, private: bool = False, source: str = "told",
             said_by: str | None = None, now: float | None = None, kind: str = "fact",
-            month: int | None = None, day: int | None = None) -> tuple[str, dict | None]:
+            month: int | None = None, day: int | None = None, reason: str = "") -> tuple[str, dict | None]:
         """Keep one note. Returns ("kept" | "already" | "sensitive" | "empty" | "needs_who", the note). A "date" note
-        has a real month and day, or it's kept as a plain fact."""
+        has a real month and day, or it's kept as a plain fact. His own (about ROCKY) is always kind "self", never
+        private, never about the two of them as a couple; `reason` says why he came to it."""
         text = " ".join((text or "").split())[:MAX_NOTE_CHARS].strip()
         if not text:
             return "empty", None
         if sensitive(text):
             return "sensitive", None
         about = about or HOUSEHOLD
+        if (about == ROCKY) != (kind == "self"):
+            return "empty", None       # his own notes are kind self, and kind self is only his
+        if about == ROCKY and (private or _PARTNERS.search(text)):
+            return "sensitive", None
         if private and about == HOUSEHOLD:
             return "needs_who", None   # private to nobody in particular: not kept
         now = now or time.time()
@@ -227,11 +267,45 @@ class Memory:
                     "kind": kind if kind in KINDS else "fact"}
             if when:
                 note["month"], note["day"] = when
+            if about == ROCKY:
+                note["reason"] = " ".join((reason or "").split())[:160]
+                note["was"] = []
             self.notes.append(note)
+            mine = [n for n in self.notes if n["about"] == ROCKY]
+            if len(mine) > SELF_MAX:   # his oldest own notes go first, not other people's
+                drop = {id(n) for n in sorted(mine, key=lambda n: n.get("confirmed", 0))[:len(mine) - SELF_MAX]}
+                self.notes = [n for n in self.notes if id(n) not in drop]
             if len(self.notes) > MAX_NOTES:
                 del self.notes[:len(self.notes) - MAX_NOTES]
             self._save()
         return "kept", note
+
+    def select(self, about: str | None = None, kind: str | None = None) -> list[dict]:
+        """Copies of the notes about someone (or ROCKY, or HOUSEHOLD) and/or of a kind."""
+        with self.lock:
+            return [json.loads(json.dumps(n)) for n in self.notes
+                    if (about is None or n["about"].lower() == about.lower()) and (kind is None or n.get("kind") == kind)]
+
+    def revise(self, note_id: str, new_text: str, reason: str = "", now: float | None = None) -> dict | None:
+        """His opinion changed: new words for one of his own notes, the earlier ones kept in note["was"]. None if the
+        note is gone or the new words aren't allowed."""
+        text = " ".join((new_text or "").split())[:MAX_NOTE_CHARS].strip()
+        if not text or sensitive(text) or _PARTNERS.search(text):
+            return None
+        now = now or time.time()
+        with self.lock:
+            n = next((x for x in self.notes if x.get("id") == note_id and x["about"] == ROCKY), None)
+            if n is None:
+                return None
+            if _norm(n["text"]) != _norm(text):
+                n.setdefault("was", []).append({"text": n["text"], "reason": n.get("reason", ""),
+                                                "until": now})
+                del n["was"][:-5]
+                n["text"] = text
+            n["reason"] = " ".join((reason or "").split())[:160] or n.get("reason", "")
+            n["confirmed"] = now
+            self._save()
+            return dict(n)
 
     def mine(self, speaker: str | None, include_household: bool = True) -> list[dict]:
         """What this person may hear, or change, about themselves: their own notes and the household's."""
@@ -276,7 +350,7 @@ class Memory:
         named = re.compile(rf"\b{re.escape(who)}\b", re.IGNORECASE)
         with self.lock:
             notes = [n for n in self.notes if n["about"].lower() == who
-                     or (n["about"] == HOUSEHOLD and named.search(n["text"]))]
+                     or (n["about"] in (HOUSEHOLD, ROCKY) and named.search(n["text"]))]
             summaries = [s for s in self.summaries
                          if who in {p.lower() for p in s.get("people") or []}
                          or (s.get("about") or "").lower() == who or named.search(s["text"])]
@@ -436,8 +510,19 @@ class Memory:
                    reverse=True)
         with self.lock:
             profiles = list(self.profiles.values())
-        # the people he knows: everyone at home and anyone in front of him in full; family and guests by name
         lines = []
+        own = sorted((n for n in notes if n["about"] == ROCKY), key=lambda n: n.get("confirmed", 0), reverse=True)
+        notes = [n for n in notes if n["about"] != ROCKY]
+        if own:
+            lines.append("Who you've become by living here (your own views, grown from your days; hold them lightly, "
+                         "and let them show now and then):")
+            used = 0
+            for n in own[:PROMPT_SELF]:
+                if used + len(n["text"]) > PROMPT_SELF_CHARS:
+                    break
+                used += len(n["text"])
+                lines.append(f"- {n['text']}")
+        # the people he knows: everyone at home and anyone in front of him in full; family and guests by name
         if profiles:
             lines.append("People you know (you have a profile on each; never treat someone here as new):")
             for p in profiles:
@@ -518,7 +603,7 @@ a voice from a TV, film or video.
         with self.lock:
             people = [dict(p, **_links(p["name"])) for p in self.profiles.values()]
             return {"on": ENABLED, "mode": MODE, "people": people, "notes": [shown(n) for n in self.notes][-200:],
-                    "summaries": [shown(s) for s in self.summaries][-30:]}
+                    "summaries": [shown(s) for s in self.summaries][-30:], "snapshots": self.snapshots()}
 
 
 def kept_line() -> str:

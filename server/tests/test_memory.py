@@ -476,6 +476,76 @@ class VoiceGate(Base):
             self.assertEqual(main.voices.name_in("learn my voice i'm priya"), "Priya")
 
 
+class RockysOwn(Base):
+    def test_his_own_notes_are_kind_self_never_private_or_about_the_couple(self):
+        result, n = self.m.add("I like the hum of the radiator at night", memory.ROCKY, source="study", kind="self",
+                               reason="2027-01-02: mentioned it three times")
+        self.assertEqual((result, n["kind"], n["reason"], n["was"]), ("kept", "self", "2027-01-02: mentioned it three times", []))
+        self.assertEqual(self.m.add("a secret of mine", memory.ROCKY, private=True, kind="self")[0], "sensitive")
+        self.assertEqual(self.m.add("their marriage seems happy", memory.ROCKY, kind="self")[0], "sensitive")
+        self.assertEqual(self.m.add("the doctor visit went fine", memory.ROCKY, kind="self")[0], "sensitive")
+        self.assertEqual(self.m.add("I like jazz", memory.ROCKY, kind="fact")[0], "empty")      # his are kind self
+        self.assertEqual(self.m.add("Ann likes jazz", "Ann", kind="self")[0], "empty")          # and only his
+        self.assertEqual([x["text"] for x in self.m.select(about=memory.ROCKY, kind="self")],
+                         ["I like the hum of the radiator at night"])
+
+    def test_a_changed_opinion_keeps_its_earlier_words(self):
+        _, n = self.m.add("Jazz is too slow for me", memory.ROCKY, kind="self", reason="day 1")
+        got = self.m.revise(n["id"], "Jazz grew on me: slow is good at night", "day 9: asked for it again")
+        self.assertEqual(got["text"], "Jazz grew on me: slow is good at night")
+        self.assertEqual([w["text"] for w in got["was"]], ["Jazz is too slow for me"])
+        self.assertIsNone(self.m.revise(n["id"], "the money talk was boring", "x"))
+        self.assertIsNone(self.m.revise("nope", "anything", "x"))
+        _, other = self.m.add("Ann likes jazz", "Ann")
+        self.assertIsNone(self.m.revise(other["id"], "Ann hates jazz", "x"))                  # only his own
+
+    def test_who_he_has_become_comes_first_and_stays_short(self):
+        for i in range(12):
+            self.m.add(f"Opinion number {i} about the window light in the afternoon", memory.ROCKY, kind="self",
+                       now=1000 + i)
+        for i in range(300):
+            self.m.add(f"household fact {i} about the printer and the desk and the shelves", HOUSEHOLD)
+        p = self.m.prompt(Context(None, []))
+        self.assertIn("Who you've become by living here", p)
+        self.assertIn("Opinion number 11", p)
+        self.assertNotIn("Opinion number 0 ", p)
+        block = p.split("Who you've become")[1].split("\n- About")[0]
+        self.assertLessEqual(block.count("Opinion number"), memory.PROMPT_SELF)
+        self.assertNotIn("About rocky", p)
+
+    def test_no_one_can_forget_his_by_voice_except_what_names_them(self):
+        self.m.add("Ann's puns are the best in the house", memory.ROCKY, kind="self")
+        self.m.add("Mornings here are quiet", memory.ROCKY, kind="self")
+        self.assertNotIn("Mornings", self.say("Ann", action="list"))
+        self.say("Ann", action="forget", everything=True)
+        self.assertEqual([n["text"] for n in self.m.select(about=memory.ROCKY)], ["Mornings here are quiet"])
+
+    def test_at_most_forty_of_his_own(self):
+        for i in range(45):
+            self.m.add(f"view {i} on the rain outside", memory.ROCKY, kind="self", now=1000 + i)
+        mine = self.m.select(about=memory.ROCKY)
+        self.assertEqual(len(mine), memory.SELF_MAX)
+        self.assertEqual(mine[0]["text"], "view 5 on the rain outside")
+
+
+class Snapshots(Base):
+    def test_a_copy_each_day_and_only_fourteen_kept(self):
+        self.m.add("Ann likes tea", "Ann")
+        path = self.folder / memory.FILE
+        for d in range(20):
+            Memory._snapshot(path, path.read_text(), now=1798848000 + d * 86400)
+        names = Memory(self.folder).snapshots()
+        self.assertEqual(len(names), memory.SNAPSHOT_DAYS)
+        self.assertIn("Ann likes tea", (self.folder / "snapshots" / names[-1]).read_text())
+
+    def test_loading_keeps_todays_copy(self):
+        self.m.add("Ann likes tea", "Ann")
+        m = Memory(self.folder)
+        m.load()
+        self.assertEqual(len(m.snapshots()), 1)
+        self.assertIn("snapshots", m.status())
+
+
 class Modes(unittest.TestCase):
     def test_full_by_default(self):
         self.assertEqual([memory.mode(v) for v in (None, "", "full", "on", "asked", " Asked ", "off", "0")],

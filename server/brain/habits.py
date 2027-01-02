@@ -140,8 +140,9 @@ class Habits:
         with self.lock:
             before = len(self.events)
             self.events = [e for e in self.events if (e.get("who") or "").lower() != who.lower()]
-            self._cache = None
-            self._save()
+            if len(self.events) != before:
+                self._cache = None
+                self._save()
             return before - len(self.events)
 
     def clear(self) -> None:
