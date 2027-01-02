@@ -24,7 +24,7 @@ class Listening(unittest.TestCase):
         self.now = time.time()
         self.printed, self.answered = [], []
         self.view = deque()
-        self.tracker = SimpleNamespace(turned=self.view, tracking=False, attending=False, enabled=False, who=None,
+        self.tracker = SimpleNamespace(turned=self.view, tracking=False, judging=True, attending=False, enabled=False, who=None,
                                        last_seen=0.0, known_at=0.0, note_pose=lambda **k: None)
         self.cut_off = []        # what's heard while he thinks
 

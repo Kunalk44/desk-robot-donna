@@ -804,10 +804,11 @@ async def neck_check(reach: float, axis: str = "pan") -> None:
 
 async def try_neck(rounds: int) -> None:
     """Turns him from side to side in different ways and counts the turns that fail (neck_trials.py). Someone should be
-    watching him; "Hey Rocky" or any other turn of his head ends it."""
+    watching him; "Hey Rocky" or "go to sleep" ends it."""
     global awake_until
     awake_until = max(awake_until, time.time() + 100 * rounds + 60)
     await wake_up()
+    sleeps = times_put_to_sleep          # ("Rocky, go to sleep" ends it, too)
     let_go()
     if tracker.enabled:
         await set_tracking(False)
@@ -818,7 +819,8 @@ async def try_neck(rounds: int) -> None:
         tracker.judging = False
         try:
             made = await neck_trials.trials(
-                _neck_go("pan"), tracker.orders, rounds, warm=hot, stop=lambda: robot_socket is None or finder.active,
+                _neck_go("pan"), tracker.orders, rounds, warm=hot,
+                stop=lambda: robot_socket is None or finder.active or times_put_to_sleep != sleeps,
                 level=lambda: ears.recent()[0] if ears is not None else 0.0)
             await _neck_go("pan")(0.0)
         finally:
@@ -4534,7 +4536,8 @@ def _not_for_him() -> None:
     print("(heard talk that doesn't seem to be for him: dropped, its words not kept)")
     now = time.time()
     if not (_in_view(now - 5, now)[1] or watcher.active or now < drawing_until
-            or (dancer is not None and dancer.dancing) or (finder is not None and finder.active)):
+            or (dancer is not None and dancer.dancing) or (finder is not None and finder.active)
+            or (tracker is not None and not tracker.judging)):       # (the people watching his neck trials talk)
         awake_until = min(awake_until, now + config.UNSEEN_S)
 
 
