@@ -50,7 +50,7 @@ class Listening(unittest.TestCase):
                 (main, "ears", FakeEars()), (main, "tracker", self.tracker), (main, "finder", None),
                 (main, "awake_until", 0.0), (main, "_call_until", 0.0), (main, "_call_floor", 0.0),
                 (main, "_crowd_floor", 0.0), (main, "_called_at", 0.0), (main, "_reply_until", 0.0),
-                (main, "_stopped_him_at", 0.0), (main, "_unsure", False), (main, "_replies", 0),
+                (main, "_stopped_him_at", 0.0), (main, "_unsure", False), (main, "_replies", 0), (main, "_asked_until", 0.0), (main, "_answer_turn", -1.0),
                 (main, "_guessing", False), (main, "_in_talk", False), (main, "_named_turn", -1.0), (main, "drawing_until", 0.0),
                 (config, "NEARBY_LEVEL", 0.0), (config, "FOLLOW_UPS", "signs"),
                 (main.time, "time", lambda: self.now),
@@ -251,6 +251,29 @@ class MeantTests(Listening):
                     self.now += 300
         self.answered.clear()
         self.assertFalse(self.called_from_the_sofa(14, True, 3, slept=True))
+
+    def test_yes_to_his_question_counts_over_the_tv(self):
+        """"Say yes, I search now." "Yes." Dropped on 2027-01-01: two pictures, no face in them."""
+        for text in ("You want cozy mode, question?", "Say yes, I search now.", "Which one?"):
+            self.assertTrue(main._ASKS_BACK.search(text), text)
+        for text in ("I say yes to jazz. Playing.", "They say no more snow.", "Lamp blue."):
+            self.assertFalse(main._ASKS_BACK.search(text), text)
+        with mock.patch.multiple(main, _over_show=True, look_at_tv=mock.AsyncMock(return_value=True), _caller_level=LEVEL), \
+                mock.patch.object(main, "_background", lambda at: self.room):
+            for room, seconds, asked, counts in ((LEVEL / 3, 0.8, True, True), (LEVEL / 3, 0.8, False, False),
+                                                 (LEVEL / 1.5, 0.8, True, False), (LEVEL / 3, 6.0, True, False)):
+                self.answered.clear()
+                self.room, main.awake_until, main._reply_until = room, self.now + 60, 0.0
+                main._called_at = main._call_until = 0.0
+                main._asked_until = self.now + main.ASKED_S if asked else 0.0
+                self.hear("Yes.", "Yes.", wait=1, seconds=seconds)
+                self.assertEqual(self.answered, ["Yes."] if counts else [], (room, seconds, asked))     # (only one)
+                if counts:
+                    turn = main._answer_turn
+                    self.assertTrue(main.home_everyday(turn))                   # a lamp on, yes ...
+                    with mock.patch.object(main, "home_known", lambda *a: False):
+                        self.assertFalse(main.home_allowed(turn, "Yes."))       # ... everything off, no
+                self.now += 100
 
     def test_his_own_questions_do_not_keep_a_talk_between_others_going(self):
         """A question of his waits longer for its answer (converse, ASKED_S), but not for ever."""

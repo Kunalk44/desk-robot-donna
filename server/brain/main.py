@@ -2587,6 +2587,8 @@ def home_allowed(spoken_at: float | None, question: str) -> bool:
         if spoken_at is not None:
             _home_ok_at = time.time()
         return True
+    if spoken_at is not None and spoken_at == _answer_turn:
+        return False            # ("yes" with a show on: enough for what harms nobody, home_everyday)
     s = who.asker.current()
     return (spoken_at is not None and s is not None and s.started_at == spoken_at and s.how in ("face", "just spoke")
             and time.time() - _home_ok_at < HOME_YES_S and len(question.split()) <= 4)
@@ -2600,6 +2602,8 @@ HOME_VOICE = 0.20        # and the voice must be at least this much like one of 
 def home_everyday(spoken_at: float | None) -> bool:
     """What harms nobody (cozy, a light on, normal heat) he does for anyone who says his name, without asking who (as they
     wished, 2027-01-01). With the Apple TV on, the voice has to be at least a bit like one of the crew's: shows say things, too."""
+    if spoken_at is not None and spoken_at == _answer_turn:
+        return True              # (he asked, and they said yes, much louder than the show)
     if spoken_at is None or spoken_at >= _call_until:
         return False
     s = who.asker.current()
@@ -3063,7 +3067,7 @@ async def converse(question: str, ended_at: float | None = None, heard_at: float
     spoken_at: when the turn that asked began, so he can tell whose voice it was.
     hello: to someone who just came into view; anything you say goes first (_question_first)."""
     global awake_until, _hello_reply, _search_next, _search_who, _search_other, _search_refused, _doubts, _answered_at
-    global _again_at, _reply_until
+    global _again_at, _reply_until, _asked_until
     _search_next, _search_who, _search_other, _search_refused = None, None, False, False
     sleeps = times_put_to_sleep
     computer.controller.new_turn(question)
@@ -3165,8 +3169,10 @@ async def converse(question: str, ended_at: float | None = None, heard_at: float
         return True
     if reply.text:
         eyes.last_said = reply.text
-        if spoken_at is not None and not _over_show and may_ask_on() and re.search(r"(?:\?|\bquestion[.!]?)\W*$", reply.text):
-            _reply_until = max(_reply_until, time.time() + ASKED_S)     # (he asked: what they say next is the answer)
+        if spoken_at is not None and may_ask_on() and _ASKS_BACK.search(reply.text):
+            _asked_until = time.time() + ASKED_S    # (he asked: what they say next is the answer)
+            if not _over_show:
+                _reply_until = max(_reply_until, _asked_until)
         if spoken_at is not None:
             near = memory.context.in_view
             opener.talked(time.time(), asked_by or (near[0] if len(near) == 1 else ""))
@@ -4006,6 +4012,12 @@ def _dropped_as_faraway(item: tuple, woke: bool) -> bool:
 
 _replies = 0         # answers in a row that only counted because they came right after his
 ASKED_S = 15.0       # s that what they say next answers a question of his
+ANSWER_S = 2.5       # with the Apple TV on only something this short does ("yes") ...
+ANSWER_ROOM = 2.0    # ... and this much louder than the room was: a show says "yes" too
+# "You want cozy mode, question?" "Say yes, I search now."
+_ASKS_BACK = re.compile(r"(?:\?|\bquestion[.!]?)\W*$|(?:^|[.!?,:]\s*)(?:say|tell me) (?:yes|no|which|when|what|how)\b[^.!?]*[.!?]*\s*$", re.IGNORECASE)
+_asked_until = 0.0   # until then he waits for the answer to what he asked
+_answer_turn = -1.0  # the turn that only counted as that, with a show on
 _reply_until = 0.0   # what someone begins to say until then answers what he just said
 _in_talk = False     # what he's answering was said to him, by a sign that holds when he sees: see lives_here()
 _guessing = False    # he's answering something that only counted for that reason: his answer doesn't buy another
@@ -4094,6 +4106,8 @@ def _meant_over_show(norm: str, started_at: float, ended_at: float, level: float
         return f"{'' if g.score >= voices.SURE else 'maybe '}a voice from the home, over the TV"
     if turned >= 3 and turned >= 0.6 * looks and level >= 1.2 * room and _doubts < 2:
         return "facing him, over the TV"
+    if started_at < _asked_until and ended_at - started_at <= ANSWER_S and level >= max(0.5 * _caller_level, ANSWER_ROOM * room):
+        return "a reply to his question, over the TV"
     if recent and faces and level >= max(0.6 * _caller_level, 2 * room) and _doubts < 1:
         return "a reply, over the TV"
     return ""
@@ -4253,6 +4267,7 @@ def put_right(question: str) -> str:
 
 async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
     global awake_until, _called_at, _music_down_until, _guessing, _in_talk, _checking_until, _checks, _doubts, _unsure, _weak_at, _replies
+    global _answer_turn, _asked_until
     global _last_said
     _guessing = _in_talk = _unsure = False
     text, started_at, ended_at, heard_at, level = item
@@ -4350,6 +4365,8 @@ async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
         print(f"  (without his name: {why}; {_view_log(started_at, ended_at)})")
         _guessing = why.startswith("a reply")
         _replies = _replies + 1 if _guessing else 0
+        if why.startswith("a reply to his question"):
+            _answer_turn, _asked_until = started_at, 0.0         # (one answer to a question)
         _doubts = _doubts + 1 if why.startswith(("a reply", "facing")) else 0
         # (the Apple TV isn't the only thing that talks: the same without it)
         _unsure = why.startswith(("a reply", "facing", "maybe", "he can't see")) and not _surely_home(started_at)
