@@ -252,10 +252,11 @@ class Finder:
                         seen.append(self._avoid)
                     if self._side:
                         first = self.toward(self._side)
-                    guess = None
+                    guess, guessed = None, False
                     if self._avoid is None and not self._side and not self._near:
                         guess = self._best_guess(first)
                         if first is None or self.hot() and not self._asked:       # (hot: one place only)
+                            guessed = guess is not None
                             first, guess = guess or first, None
                     self._start = first[0] if first is not None else t.motion["pan"].head
                     if self._avoid is not None or self._side or not (t.view.faces and began - t.view.at < 1.0):   # no one in view (or no picture yet, just
@@ -312,7 +313,7 @@ class Finder:
                     self.blind = t.view.seq == first_seq
                     why = ("where he began" if self._for or not (self._bodies or first) else
                            "where a body was" if self._bodies else
-                           "where he last saw someone, or someone is most likely")
+                           "the likeliest place" if guessed else "where he last saw someone")
                     back = start if self._for else self._bodies[0] if self._bodies else first or start
                     if back is first and first is not None:
                         back = first[0], max(first[1], config.FIND_TILT)     # (he has looked lower down)
