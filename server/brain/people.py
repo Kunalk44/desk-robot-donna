@@ -60,7 +60,8 @@ SFACE = ("face_recognition_sface_2021dec.onnx",
          "face_recognition_sface_2021dec.onnx",
          "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79")
 # AdaFace (IR-101, trained on WebFace4M; its code is MIT, its training pictures are for research: use it at home, don't sell
-# it), here converted to ONNX. Much better than SFace at faces turned to the side and in dim light. Measured 2027-01-01 on
+# it). Its authors give it out for PyTorch only; this copy is converted to ONNX, and its weights are the authors' own
+# (compared with minchul/cvlface_adaface_ir101_webface4m, 2027-01-01). Much better than SFace at faces turned to the side and in dim light. Measured 2027-01-01 on
 # public photos (CPLFW, 400 people), made small (80 pixels), dim and grainy, three stills each, known from front photos only:
 # side-on 74% recognized, SFace 33%; from the front 85% and 63%; 1 stranger in 400 comparisons taken for someone, for both.
 STRONG = ("adaface_ir101_webface4m.onnx",
@@ -228,7 +229,7 @@ class Strong:
                 import onnxruntime as ort
                 opts = ort.SessionOptions()
                 opts.intra_op_num_threads = 2    # leave the rest of the computer to the speech models
-                Strong._loaded = ort.InferenceSession(str(ensure_model(STRONG)), opts, providers=["CPUExecutionProvider"])
+                Strong._loaded = ort.InferenceSession(str(MODELS / STRONG[0]), opts, providers=["CPUExecutionProvider"])
         self._input = Strong._loaded.get_inputs()[0].name
 
     def feature(self, face) -> np.ndarray:
@@ -237,11 +238,14 @@ class Strong:
 
 
 def best_model():
-    """The stronger model, or SFace if it's turned off (FACE_MODEL=sface) or can't be had."""
+    """The stronger model if it's there, else SFace, also if it's turned off (FACE_MODEL=sface). It's never downloaded by
+    itself: `python -m brain.people download` gets it, and he uses it from his next start."""
     import cv2
     sface = cv2.FaceRecognizerSF.create(str(ensure_model()), "")
     if config.FACE_MODEL != "sface" and not Strong.missing:
         try:
+            if not (MODELS / STRONG[0]).exists():
+                raise FileNotFoundError("not downloaded: python -m brain.people download")
             return Strong(sface)
         except Exception as e:
             Strong.missing = True        # until the next start: every part of him must use the same one
@@ -301,7 +305,7 @@ class Faces:
         """The faces in a sharp still: each one's row, and the face itself cut out upright (112x112). In dim light a big
         picture is mostly grain, and the detector then misses faces that are plainly there: it looks at the picture
         softened, once at half the size (big faces) and once at full size with more contrast. The second one also finds
-        faces seen from the side, if it may be less sure of them (80 pixels, as grainy as in the living room 2027-01-01:
+        faces seen from the side, if it may be less sure of them (with the stronger model only, which isn't fooled; 80 pixels, as grainy as in the living room 2027-01-01:
         92% of them instead of 31%). A row's last number says how sure: below FACE_SURE it may be no face at all, and
         only counts if it's the face of someone he knows. The cutout is softened too, or the grain is what gets compared."""
         cv2 = self.cv2
@@ -309,7 +313,7 @@ class Faces:
         rows = [np.concatenate([r[:14] * 2, r[14:]]) for r in self.detect(small)]
         soft = cv2.GaussianBlur(img, (0, 0), 1.5)
         for r in sorted(self.detect(cv2.LUT(soft, np.clip((np.arange(256) - soft.mean()) * 2.0 + 110, 0, 255).astype(np.uint8)),
-                                    FACE_MAYBE), key=lambda r: -r[14]):
+                                    FACE_MAYBE if self.strong else FACE_SURE), key=lambda r: -r[14]):
             x, y = r[0] + r[2] / 2, r[1] + r[3] / 2
             if not any(abs(x - o[0] - o[2] / 2) < 0.5 * max(o[2], r[2]) and abs(y - o[1] - o[3] / 2) < 0.5 * max(o[3], r[3])
                        for o in rows):
@@ -899,6 +903,8 @@ def _cli(argv: list[str]) -> None:
                   + ("  (add a few more)" if c < 3 else ""))
         for photo in g.skipped:
             print(f"  no clear face found in {photo.relative_to(SERVER)} (it's ignored)")
+    elif cmd == "download":
+        print(f"{ensure_model(STRONG).relative_to(SERVER)} is there: he uses it from his next start")
     elif cmd == "add" and len(args) >= 2:
         folder = _folder(args[0])
         folder.mkdir(parents=True, exist_ok=True)

@@ -1235,10 +1235,12 @@ Then each question goes to the model with a note like "Faces your camera
 recognizes right now: Sandra, Alex's wife", the Live tab shows names under
 the faces, and when someone he knows shows up after half an hour away, he
 says hello by name (only while awake and not busy). Recognition runs on this
-computer (OpenCV's YuNet finds faces, AdaFace tells whose they are; about 300 MB
-downloaded once, for use at home: AdaFace learned from pictures meant for
-research); only names go to the model. `FACE_MODEL=sface` goes back to the small
-model he used before. `FACE_RECOGNITION=off` in `server/.env` turns it off.
+computer (OpenCV's YuNet finds faces, SFace tells whose they are; about 37 MB
+downloaded once); only names go to the model. With AdaFace instead he knows
+people from the side and in dim light far better: `python -m brain.people
+download` gets it (260 MB from Hugging Face; for use at home, as it learned from
+pictures meant for research), and he uses it from his next start.
+`FACE_MODEL=sface` turns it off again. `FACE_RECOGNITION=off` in `server/.env` turns it off.
 It can be wrong, especially with siblings, in dim light or side-on: more
 photos help.
 

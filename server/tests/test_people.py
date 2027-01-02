@@ -195,6 +195,17 @@ class StrongTests(unittest.TestCase):
         self.assertEqual(float(f.alike(me[None], 0 * me)[0]), people.CAN_NOT_TELL)
         self.assertFalse(people.nobody(people.CAN_NOT_TELL, 200, True))
 
+    def test_without_the_file_the_small_one_and_no_download(self):
+        import cv2
+        small = object()
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(people, "MODELS", Path(d)), \
+                mock.patch.object(people, "ensure_model", return_value="x") as get, \
+                mock.patch.object(people.Strong, "missing", False), \
+                mock.patch.object(cv2.FaceRecognizerSF, "create", return_value=small):
+            self.assertIs(people.best_model(), small)
+            self.assertTrue(people.Strong.missing)          # every part of him then uses the same one until the next start
+            get.assert_called_once_with()
+
     def test_no_example_from_what_is_no_clear_face(self):
         cutout = np.full((112, 112, 3), 100, np.uint8)
         clear, unclear = [20.0, 0.0], [0.0, people.LEGIBLE - 1]
