@@ -52,7 +52,7 @@ import websockets
 from . import appletv, arrival, bodies, catchphrases, computer, config, days, decisions, devices, drawing, faces, home, \
     interrupt, mouth, music, neck, online, people, personality, pictionary, settings, updates, weather
 from . import focus as focus_mode
-from . import clips, habits, knowing, learning, memory, study
+from . import clips, context, habits, knowing, learning, memory, study
 from . import voices, who
 from . import watch as watch_mode
 from .body import Body
@@ -4607,6 +4607,9 @@ async def main() -> None:
         memory.ability.forgot_person = forgot_person
     if learning.ENABLED:
         learning.load()
+        context.load()      # the picture of the home right now (context.py): what searches taught him about places
+        # (the Apple TV as it was last asked: never a new question from here, that can take seconds)
+        context.sources["tv"] = lambda: (getattr(appletv.controller, "_awake", None) or (0, None))[1]
     if study.ENABLED:
         study.study.load()
         print(f"nightly study: {len(study.study.lessons)} lessons, {len(study.study.heard_as)} misheard words")
