@@ -49,11 +49,12 @@ import time
 import numpy as np
 import websockets
 
-from . import appletv, arrival, bodies, catchphrases, computer, config, days, decisions, devices, directions, drawing, faces, home, \
+from . import appletv, arrival, bodies, catchphrases, computer, config, days, decisions, devices, drawing, faces, home, \
     interrupt, mouth, music, neck, online, people, personality, pictionary, settings, updates, weather
 from . import focus as focus_mode
 from . import clips, habits, knowing, learning, memory, study
 from . import voices, who
+from . import directions
 from . import watch as watch_mode
 from .body import Body
 from .dance import Dancer, length as dance_length
@@ -623,6 +624,28 @@ async def follow_direction(d: directions.Direction) -> None:
     print(f"(told to turn: {d.way} {'left' if sign < 0 and d.way != 'tilt' else 'right' if sign > 0 and d.way != 'tilt' else ''}"
           f" {d.how}: pan {tracker.pan:.0f} to {pan:.0f}" + ("" if tilt is None else f", tilt {tracker.tilt:.0f} to {tilt:.0f}") + ")")
     _telling = asyncio.create_task(_turn_as_told(mine, pan, tilt, d.way == "behind"))
+
+
+async def asked_to_turn(question: str, woke: bool) -> bool:
+    """Was that where to turn, or on which side of him they are (directions.py)? Then he does it."""
+    told_where = directions.parse(question)
+    lost = finder is not None and time.time() - finder.failed_at < OTHER_S       # (he looked for them in vain just now)
+    if told_where is not None and told_where.way == "behind" and (
+            lost or re.match(r"(?:hey |rocky |please )*(?:no|wrong|not (?:me|there))\b", normalize(question))):
+        told_where = None                    # "no, turn around": that's the other side, below
+    elif told_where is not None and told_where.bare and not (
+            time.time() - _told_at < TOLD_S or (told_where.sign and (lost or re.search(r"\b(?:to|on) your ", normalize(question))))):
+        told_where = None                    # "right", "a bit more": only right after another one
+    if told_where is not None:
+        if woke:
+            await wake_up()
+        await send_to_robot({"type": "emotion", "name": "curious"})
+        if told_where.way == "search" or (lost and told_where.bare and told_where.sign and told_where.way == "side"):
+            start_search(side=told_where.sign)
+        else:
+            await follow_direction(told_where)
+        return True
+    return False
 
 
 async def _turn_as_told(mine: int, pan: float, tilt: float | None, behind: bool) -> None:
@@ -4559,6 +4582,8 @@ async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
         await converse(f"({config.HUMAN_NAME} asked you to stop watching for {event}, so you have stopped. Say so in "
                        "one short line, in character. Use no abilities.)", interruptible=False)
         return
+    if await asked_to_turn(question, woke):
+        return
     if any(p in norm for p in config.FACE_TALKER_ON_PHRASES) and not any(p in norm for p in config.TRACK_OFF_PHRASES):
         if woke:
             await wake_up()
@@ -4582,23 +4607,6 @@ async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
         tracker.last_spot = None
         print(f"(told that there's a TV at pan {pan:.0f}, tilt {tilt:.0f}: nobody on it counts)")
         start_search()
-        return
-    told_where = directions.parse(question)
-    lost = finder is not None and time.time() - finder.failed_at < OTHER_S       # (he looked for them in vain just now)
-    if told_where is not None and told_where.way == "behind" and (
-            lost or re.match(r"(?:hey |rocky |please )*(?:no|wrong|not (?:me|there))\b", normalize(question))):
-        told_where = None                    # "no, turn around": that's the other side, below
-    elif told_where is not None and told_where.bare and not (
-            time.time() - _told_at < TOLD_S or (told_where.sign and (lost or re.search(r"\b(?:to|on) your ", normalize(question))))):
-        told_where = None                    # "right", "a bit more": only right after another one
-    if told_where is not None:
-        if woke:
-            await wake_up()
-        await send_to_robot({"type": "emotion", "name": "curious"})
-        if told_where.way == "search" or (lost and told_where.bare and told_where.sign and told_where.way == "side"):
-            start_search(side=told_where.sign)
-        else:
-            await follow_direction(told_where)
         return
     if re.fullmatch(config.FIND_OTHER, normalize(question)) or (
             finder is not None and time.time() - finder.ended_at < OTHER_S
