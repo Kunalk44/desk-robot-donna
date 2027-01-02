@@ -4,7 +4,8 @@ He plays your Sonos Favorites by name: whatever you saved in the Sonos app, like
 speaker straight over your WiFi (the SoCo library) and the speaker fetches the music with the account it's already
 signed in to, so there is no key here and nothing to log in to.
 
-Any other song, artist, album or playlist goes through anysong.py, once someone has signed in to Sonos there. A
+Any other song, artist, album or playlist goes through anysong.py, once someone has signed in to Sonos there. For a
+mood, a style or several artists at once he makes his own mix (dj.py), which "more upbeat" or "play this next" change. A
 Spotify developer key isn't a way to do it: Spotify's developer policy (III.3) doesn't allow those for voice control or
 assistants.
 
@@ -23,7 +24,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import anysong
+from . import anysong, dj
 
 TIMEOUT_S = 4.0
 FIND_S = 3.0           # how long to listen for speakers
@@ -34,7 +35,7 @@ STEP = 6               # "louder" / "quieter", of 100
 MAX_VOLUME = 60        # the loudest he sets it, however it's asked: anyone (or a TV) can talk to him
 HUSH = 0.3             # while someone talks to him, the music goes down to this share of its volume...
 HUSH_MIN = 5           # ...but not below this, of 100
-ACTIONS = ("play", "resume", "pause", "next", "previous", "louder", "quieter", "volume")
+ACTIONS = ("play", "change", "play_next", "resume", "pause", "next", "previous", "louder", "quieter", "volume")
 # Computer abilities that would also play music (on this computer): not offered while he has the Sonos.
 INSTEAD_OF = {"play_music", "now_playing", "media"}
 QUICK = {"music"}      # done once it succeeds and he has said his line
@@ -89,8 +90,10 @@ def pick(asked: str, names: list[str], people: list[str] | None = None) -> str |
 
 
 class Sonos:
-    def __init__(self, discover=None, hush_file: Path | None = None, any_song: anysong.AnySong | None = None) -> None:
+    def __init__(self, discover=None, hush_file: Path | None = None, any_song: anysong.AnySong | None = None,
+                 picker: dj.DJ | None = None) -> None:
         self.any_song = any_song or anysong.service
+        self.mix = dj.Program(lambda: self._ask(self._now), self._begin, picker)
         self._discover = discover or _discover      # () -> speakers. Tests swap it.
         self.lock = threading.RLock()
         self._speaker = None
@@ -131,12 +134,20 @@ class Sonos:
         if action not in ACTIONS:
             raise NotDone(f"action must be one of {', '.join(ACTIONS)}")
         self.used_at = time.monotonic()
-        if action == "play" and self._beyond_favorites(args):
-            try:
-                return self._play_any(args)
-            finally:
-                self.used_at = time.monotonic()      # (it takes a few seconds)
-        return self._ask(lambda s: self._do(s, action, args))
+        try:
+            if action in ("change", "play_next") or (action == "play" and self._beyond_favorites(args)):
+                return self._told(lambda: self._play_any(action, args))
+            if action in ("next", "previous") and self.mix.on():
+                return self._told(lambda: self._skip(action))
+            if action == "play" and str(args.get("name") or "").strip():
+                self.mix.end()
+            if action in ("play", "resume", "pause"):
+                with self.mix.turn:        # not while the next song of a mix is being started
+                    self.mix.hold(action == "pause")
+                    return self._ask(lambda s: self._do(s, action, args))
+            return self._ask(lambda s: self._do(s, action, args))
+        finally:
+            self.used_at = time.monotonic()      # (it can take a few seconds)
 
     def _beyond_favorites(self, args: dict) -> bool:
         """Whether to look for it in all of the music: he named a kind of thing, or no favorite fits."""
@@ -147,35 +158,79 @@ class Sonos:
             return True
         return self._ask(lambda s: self._named(s, name[:80]) or "") == ""
 
-    def _play_any(self, args: dict) -> str:
+    def _play_any(self, action: str, args: dict) -> str:
+        if not self.any_song.ready():
+            raise NotDone("that needs the Sonos sign-in on the computer. Until then you can only play their favorites")
         kind = str(args.get("kind") or "")
-        name, artist = (re.sub(r"\s+", " ", re.sub(r"[\x00-\x1f\x7f]", " ", str(args.get(k) or ""))).strip()[:120]
-                        for k in ("name", "artist"))
-        before = self._ask(self._ready_to_start)
-        try:       # without the lock: it takes a few seconds, and the volume has to go back up meanwhile
-            self.any_song.play(name, kind if kind in anysong.KINDS else "song, artist, album or playlist", artist,
-                               room=before["room"])
+        name, artist = (re.sub(r"\s+", " ", re.sub(r"[\x00-\x1f\x7f]", " ", str(args.get(k) or ""))).strip()[:n]
+                        for k, n in (("name", 300), ("artist", 120)))
+        if not name:
+            raise NotDone("say in name what they want")
+        mixed = action == "change" or kind == "mix"
+        if mixed and artist and artist.casefold() not in name.casefold():
+            name += f" ({artist})"
+        kind = kind if kind in anysong.KINDS else "song, artist, album or playlist"
+        if action == "play_next" or (action == "change" and args.get("keep") is True):
+            if not self._ask(self._now)["on"]:
+                raise NotDone("no music is on. Play it instead")
+            if mixed:
+                return f"This song plays on. After it comes: {self.mix.turn_into(name)}."
+            self.mix.play_next({"name": name, "artist": artist, "kind": kind})
+            return f"{name} comes after this song."
+        self._ask(self._ready_to_start)
+        if mixed:
+            now = self.mix.start(name, change=action == "change")
+            return f"{self._playing(now)} It's the start of your own mix: {self.mix.title()}."
+        self.mix.end()
+        now = self._begin(name, kind, artist)
+        return "Sonos says it started, but the speaker still shows the same song." if now["same"] else self._playing(now)
+
+    def _skip(self, action: str) -> str:
+        now = self.mix.skip() if action == "next" else self.mix.back()
+        if now is None:
+            raise NotDone("there is no song before this one in your mix")
+        return self._playing(now)
+
+    @staticmethod
+    def _playing(now: dict) -> str:
+        return "Playing" + (f" {now['title']}" if now["title"] else "") + " on the Sonos."
+
+    @staticmethod
+    def _told(do) -> str:
+        """Do it; what goes wrong is put into words for the model that talks to them."""
+        try:
+            return do()
+        except NotDone:
+            raise
         except anysong.SignedOut as e:
             raise NotDone(f"{e}. Until then you can only play their favorites. Say that, short") from e
         except anysong.Failed as e:
             raise NotDone(f"that didn't work: {e}. Say so in a few plain words") from e
+        except dj.NoIdea as e:
+            raise NotDone("you couldn't think of songs for that. Say so and ask for an artist or a style") from e
         except Exception as e:       # the language model's service, or a surprise: the details are for the log
             print(f"(anysong: {type(e).__name__}: {e})")
             raise NotDone("something went wrong while looking for it. Say that") from e
+
+    def _begin(self, name: str, kind: str, artist: str, stop=None) -> dict:
+        """Start it through Sonos, and what the speaker then shows ("same": still the song from before)."""
+        before = self._ask(lambda s: {"room": s.player_name, **self._now(s)})
+        # without the lock: it takes a few seconds, and the volume has to go back up meanwhile
+        self.any_song.play(name, kind, artist, room=before["room"], stop=stop)
         end = time.monotonic() + START_S
         while True:       # what the speaker itself says counts, not what the cloud says
             now = self._ask(self._now)
             if now["on"] and (not before["on"] or now["track"] != before["track"]):
-                return "Playing" + (f" {now['title']}" if now["title"] else "") + " on the Sonos."
+                return {**now, "same": False}
             if time.monotonic() > end:
                 break
             time.sleep(0.4)
         if now["on"]:
-            return "Sonos says it started, but the speaker still shows the same song."
-        raise NotDone("Sonos said yes, but no music came on. Say that")
+            return {**now, "same": True}
+        raise anysong.Failed("Sonos said yes, but no music came on")
 
-    def _ready_to_start(self, s) -> dict:
-        """The speaker's name and what's on, with the volume brought down to the limit first."""
+    def _ready_to_start(self, s) -> None:
+        """The volume is brought down to the limit before they hear something new."""
         if self._hushed:
             for kept in self._hushed.values():
                 kept[0] = min(kept[0], MAX_VOLUME)
@@ -183,14 +238,13 @@ class Sonos:
         for m in self._together(s):
             if int(m.volume) > MAX_VOLUME:
                 m.volume = MAX_VOLUME
-        return {"room": s.player_name, **self._now(s)}
 
     @staticmethod
     def _now(s) -> dict:
         t = s.get_current_track_info()
         title, artist = str(t.get("title") or "")[:100], str(t.get("artist") or "")[:100]
         return {"on": s.get_current_transport_info().get("current_transport_state") == "PLAYING",
-                "track": (t.get("uri"), title, artist),
+                "track": (t.get("uri"), title, artist), "left": _left(t),
                 "title": f"\"{title}\"" + (f" by {artist}" if artist else "") if title else ""}
 
     def playing(self, args: dict) -> str:
@@ -209,11 +263,15 @@ class Sonos:
                 if volume is not None or int(m.volume) > MAX_VOLUME:
                     m.volume = MAX_VOLUME if volume is None else min(volume, MAX_VOLUME)
             return self._play(s, asked)
+        if not self.is_playing():
+            self.mix.end()
         return self._ask(go)
 
     def pause_if_playing(self) -> bool:
         """Pause it; whether anything was on. Looks for the speaker if it hasn't been found yet, and raises NotDone
         when it can't be told."""
+        self.mix.end()
+
         def go(s) -> bool:
             if not self._on(s):
                 return False
@@ -446,7 +504,18 @@ class Sonos:
         title, artist = str(t.get("title") or "")[:100], str(t.get("artist") or "")[:100]
         if not title or state == "STOPPED":
             return "Nothing is playing on the Sonos."
-        return f"{'Paused' if state == 'PAUSED_PLAYBACK' else 'Playing'}: \"{title}\"" + (f" by {artist}." if artist else ".")
+        return f"{'Paused' if state == 'PAUSED_PLAYBACK' else 'Playing'}: \"{title}\"" + (f" by {artist}." if artist else ".") + (
+            f" After it: {self.mix.coming()}." if self.mix.coming() else "")
+
+
+def _left(t: dict) -> float | None:
+    """Seconds until the song that's on ends; None when the speaker doesn't say (a station)."""
+    try:
+        at, whole = (sum(int(n) * k for n, k in zip(t[key].split(":"), (3600, 60, 1), strict=True))
+                     for key in ("position", "duration"))
+    except (KeyError, ValueError, AttributeError):
+        return None
+    return float(whole - at) if whole > 0 else None
 
 
 def _discover() -> list:
@@ -473,10 +542,14 @@ def tools(c: Sonos = controller) -> list[dict]:
             "description": "Play and control music on the Sonos speaker in the room. Use it whenever someone asks for "
                            "music, to pause, skip, or make the music louder or quieter. You can do this yourself: it "
                            "needs no computer and no switch. Anyone in the room may ask. " + (
-                               "You can play anything: any song, artist, album or playlist. Pass on what they asked for "
+                               "You can play anything: any song, artist, album or playlist, and your own mix for a mood, a "
+                               "style or several artists (kind mix). Pass on what they asked for "
                                "and its kind, spelled the way it's really written, with the artist only if they said "
                                "one or you are sure. If they mean one of their favorites (\"our playlist\" is the one "
-                               "with their own names in it), kind is favorite. "
+                               "with their own names in it), kind is favorite. When they want what's on to be different "
+                               "(\"more upbeat\", \"older\", \"less singing\", \"no more of this one\", \"more like this\"), "
+                               "use change, not a new play. For a mood you don't need to ask back: pick, and they can "
+                               "change it. "
                                if everything else
                                "You can only play their saved favorites: pick the one that fits what they ask (\"some "
                                "jazz\"; \"our playlist\" is the one with their own names in it, if there is one). If none "
@@ -484,11 +557,19 @@ def tools(c: Sonos = controller) -> list[dict]:
                            + have + " \"Louder\" while music plays means the music, not your voice. Say one short line "
                            "as you call it.",
             "parameters": {"type": "object", "properties": {
-                "action": {"type": "string", "enum": list(ACTIONS)},
+                "action": {"type": "string", "enum": [
+                    a for a in ACTIONS if everything or a not in ("change", "play_next")]},
                 "name": {"type": "string", "description": "with play: " + (
-                    "what to play" if everything else "the favorite's name") + "; leave out to carry on"},
-                **({"kind": {"type": "string", "enum": ["favorite", *anysong.KINDS], "description": "with play and a name"},
-                    "artist": {"type": "string", "description": "with a song or album: who it's by"}} if everything else {}),
+                    "what to play" if everything else "the favorite's name") + "; leave out to carry on" + (
+                        ". For a mix: everything they said about it, in their words (mood, artists, language, years, "
+                        "tempo, what not), plus what you know for sure that they like. With change: only what should be "
+                        "different. With play_next: the song, album or artist that comes after this one"
+                        if everything else "")},
+                **({"kind": {"type": "string", "enum": ["favorite", "mix", *anysong.KINDS], "description": "with play or "
+                             "play_next, and a name"},
+                    "artist": {"type": "string", "description": "with a song or album: who it's by"},
+                    "keep": {"type": "boolean", "description": "with change: true if they like the song that's on "
+                             "(\"more like this\"): it plays to its end first"}} if everything else {}),
                 "level": {"type": "number", "description": "with volume: 0-100"}}, "required": ["action"]}}},
         {"type": "function", "function": {
             "name": "music_playing",

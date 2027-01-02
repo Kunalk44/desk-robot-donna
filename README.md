@@ -519,6 +519,17 @@ Spotify developer key is not used:
 [Spotify's developer policy](https://developer.spotify.com/policy) doesn't
 allow those for voice control.
 
+**His own mix.** With the same sign-in he also takes a wish: "something mellow
+for a rainy evening", "a mix of Sade and Amy Winehouse", "nineties dance, no
+rap". The language model picks the songs (`brain/dj.py`), and he starts them one
+after the other. Then steer it: "more upbeat", "less singing", "next, no more of
+this one", "more like this" (the song that's on plays to its end), "play Mr. Blue
+Sky next", "what's playing?" (he also says what comes after). It goes on until
+you put on something else, for up to four hours after your last request. Sonos
+can't be told which songs come next, so he asks for each one shortly before the
+last one ends: expect a short gap, or a second cut off the end, and no more new
+songs if the server stops. The mix is not written down anywhere.
+
 **Music when you come home.** An iPhone shortcut can start a favorite. In
 `server/`, run `python -m brain.arrival token`: it puts a secret token in
 `server/.env`, copies it for you (it is never shown) and prints the address.
