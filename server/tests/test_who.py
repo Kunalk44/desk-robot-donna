@@ -228,7 +228,7 @@ class LearningTests(Case):
         for k in range(people.EXAMPLES_KEEP + 3):
             self.p.gallery.learn("Ann", mix(FACE["Ann"], 0.5, 20 + k))
         self.assertEqual(self.p.gallery.kinds.count("learned"), people.EXAMPLES_KEEP)
-        kept = people.Gallery._read_learned(people.PEOPLE_DIR / "Ann")
+        kept = people.Gallery(None)._read_learned(people.PEOPLE_DIR / "Ann")
         self.assertEqual(kept.shape, (people.EXAMPLES_KEEP, 128))
         np.testing.assert_allclose(kept[-1], mix(FACE["Ann"], 0.5, 20 + people.EXAMPLES_KEEP + 2))
 

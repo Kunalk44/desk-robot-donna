@@ -191,6 +191,59 @@ class PlaceTests(Base):
         self.assertEqual(self.answer((10, None), (30, None)), [1, 1])
 
 
+class BodyTests(Base):
+    """2027-01-01: side-on on the sofa, looking at a laptop or the TV, there's often no face to be found."""
+    SOFA = closer.Body(left=-5.0, right=35.0, top=5.0, bottom=-40.0)
+
+    def sit(self, *bodies, seconds):
+        for _ in range(int(seconds * 5)):
+            if self.c.wants_bodies([], self.now):
+                self.c.bodies(list(bodies), self.now)
+            self.see()
+
+    def test_turned_away_they_are_still_there(self):
+        self.see(face(10), seconds=1)
+        self.answer((10, "Alex"))
+        self.sit(self.SOFA, seconds=closer.CARRY_S)
+        self.assertEqual(self.c.names(self.now), ["Alex"])
+        self.assertEqual(self.see(face(12)), [None])                   # a face again, after a long while: he looks again
+        self.sit(seconds=closer.GONE_S + 1)
+        self.assertEqual(self.c.names(self.now), [])
+
+    def test_not_for_ever(self):
+        self.see(face(10), seconds=1)
+        self.answer((10, "Alex"))
+        self.sit(self.SOFA, seconds=closer.BODY_CARRY_S + 2)
+        self.assertEqual(self.c.names(self.now), [])
+
+    def test_gone_with_their_body(self):
+        self.see(face(10), seconds=1)
+        self.answer((10, "Alex"))
+        self.sit(closer.Body(60, 80, 5, -40), seconds=closer.GONE_S + 1)       # someone else, elsewhere
+        self.assertEqual(self.c.names(self.now), [])
+
+    def test_two_bodies_there_are_nobody_s(self):
+        self.see(face(10), seconds=1)
+        self.answer((10, "Alex"))
+        self.sit(self.SOFA, closer.Body(5, 40, 6, -40), seconds=closer.GONE_S + 1)
+        self.assertEqual(self.c.names(self.now), [])
+
+    def test_a_body_without_a_face_gets_a_few_looks(self):
+        for _ in range(300):
+            n = len(self.asked)
+            self.sit(self.SOFA, seconds=1)
+            if len(self.asked) > n:
+                self.answer()                                          # no face in it either
+        self.assertIn(len(self.asked), (4, 5), self.asked)             # ever fewer, over five minutes
+        self.answer((-1, "Alex"))                                      # the head wasn't where he guessed
+        self.sit(self.SOFA, seconds=10)
+        self.assertEqual((self.c.names(self.now), len(self.c.spots)), (["Alex"], 1))
+
+    def test_not_while_asleep(self):
+        self.ok = False
+        self.assertFalse(self.c.wants_bodies([], self.now))
+
+
 class FakePeople:
     """Stands in for people.recognizer: the still has one face right of the middle, and it's Alex."""
     enabled = ready = True
@@ -204,7 +257,7 @@ class FakePeople:
         row[4:10] = [0, 0, 40, 0, 20, 20]       # square on
         return [(row, np.zeros((112, 112, 3), np.uint8))]
 
-    def whose(self, cutouts):
+    def whose(self, cutouts, facing=True):
         return "Alex", 0.55, 0.1, np.zeros(128, np.float32)
 
     def still(self, faces, total, now):

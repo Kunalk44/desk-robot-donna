@@ -1233,10 +1233,17 @@ Then each question goes to the model with a note like "Faces your camera
 recognizes right now: Sandra, Alex's wife", the Live tab shows names under
 the faces, and when someone he knows shows up after half an hour away, he
 says hello by name (only while awake and not busy). Recognition runs on this
-computer (OpenCV's YuNet and SFace models, about 37 MB downloaded once); only
-names go to the model. `FACE_RECOGNITION=off` in `server/.env` turns it off.
+computer (OpenCV's YuNet finds faces, AdaFace tells whose they are; about 300 MB
+downloaded once, for use at home: AdaFace learned from pictures meant for
+research); only names go to the model. `FACE_MODEL=sface` goes back to the small
+model he used before. `FACE_RECOGNITION=off` in `server/.env` turns it off.
 It can be wrong, especially with siblings, in dim light or side-on: more
 photos help.
+
+He knows people from the side too, from ordinary photos of their face. From the
+sofa that takes a sharp picture or a few, which he asks his camera for by
+himself. Someone he has recognized and who then turns away completely keeps
+their name for up to five minutes, as long as they stay where they are.
 
 ### By voice
 
