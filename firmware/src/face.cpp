@@ -10,7 +10,7 @@ constexpr int SCREEN_H = 64;
 
 const char* kEmotionNames[] = {
     "neutral", "happy", "sad", "angry", "surprised", "sleepy", "thinking",
-    "curious", "skeptical", "excited", "love", "confused",
+    "curious", "skeptical", "excited", "love", "confused", "amazed", "laughing", "playful", "proud", "worried",
 };
 static_assert(sizeof(kEmotionNames) / sizeof(kEmotionNames[0]) == static_cast<int>(Emotion::COUNT), "emotion names");
 
@@ -22,10 +22,19 @@ const FxName kFx[] = {
     {"blush", FX_BLUSH}, {"tear", FX_TEAR},         {"dots", FX_DOTS},       {"pop", FX_POP},
     {"steam", FX_STEAM}, {"shake", FX_SHAKE},       {"hearts", FX_HEARTS},   {"question", FX_QUESTION},
     {"sparkle", FX_SPARKLE}, {"bounce", FX_BOUNCE}, {"wobble", FX_WOBBLE},
+    {"stars", FX_STARS}, {"sweat", FX_SWEAT},       {"grin", FX_GRIN},
 };
 
 // Small pictures, a row per string ('#' = lit). The dashboard has the same ones.
-const char* const kBang[] = {"###", "###", "###", "###", "###", "###", "###", "...", "###", "###"};
+// "!": he's listening. 5 x 16 pixels, about 2 x 7 mm on his screen.
+const char* const kBang[] = {".###.", "#####", "#####", "#####", "#####", "#####", ".###.", ".###.", ".###.", ".###.", ".....", ".....",
+                             ".###.", "#####", "#####", ".###."};
+const char* const kStar[] = {"......#......", "......#......", ".....###.....", ".....###.....",
+                             "#############", ".###########.", "..#########..", "...#######...",
+                             "...#######...",
+  "..#########..", "..####.####..", ".###.....###.", ".#.........#."};
+constexpr int BANG_X = 120, BANG_Y = 4;
+constexpr uint32_t LISTENING_STALE_MS = 5000;
 const char* const kQuestion[] = {".#####.", "##...##", "##...##", ".....##", "....##.", "...##..",
                                  "..##...", "..##...", ".......", "..##...", "..##..."};
 const char* const kHeart[] = {".##.##.", "#######", "#######", ".#####.", "..###..", "...#..."};
@@ -82,6 +91,14 @@ void rockyPack(FacePack& p) {
   L[(int)E::Love] = both(eye(36, 34, 14, 14, 0, 0, 0, 12), FX_HEARTS | FX_BLUSH, 0.2f);
   L[(int)E::Confused] = both(eye(32, 36, 13, 12, -5), FX_QUESTION | FX_WOBBLE);
   L[(int)E::Confused].r = eye(28, 24, 10, 10, 4, 0, 0, 0, 0, 4);
+  L[(int)E::Amazed] = both(eye(40, 44, 20, 20), FX_STARS | FX_SPARKLE | FX_POP, 0.3f);
+  L[(int)E::Laughing] = both(eye(36, 30, 15, 12, 0, 0, 0, 19, 0, -6), FX_GRIN | FX_BOUNCE | FX_BLUSH, 0.25f);
+  L[(int)E::Playful] = both(eye(36, 38, 13, 13, 0, 0, 0, 0, 0, -4), FX_GRIN, 0.2f);
+  L[(int)E::Playful].r = eye(36, 22, 11, 10, 0, 0, 0, 15, 0, 0);
+  L[(int)E::Proud] = both(eye(38, 34, 12, 12, 0, 0, 12, 9, 0, -4), FX_GRIN | FX_SPARKLE, 0.15f);
+  L[(int)E::Worried] = both(eye(32, 34, 13, 14, -12), FX_SWEAT, 0.12f, 0, 2);
+  for (E e : {E::Happy, E::Excited, E::Love, E::Amazed, E::Laughing, E::Playful, E::Proud}) L[(int)e].smile = 3;
+  for (E e : {E::Sad, E::Angry, E::Worried}) L[(int)e].smile = -3;
   p.asleep = eye(30, 3, 1, 1);
 }
 
@@ -281,6 +298,23 @@ void Face::lookToward(float x, float y, uint32_t holdMs) {
   nextPupilMs_ = nextSaccadeMs_ = millis() + holdMs;
 }
 
+void Face::setListening(bool on, bool hears) {
+  listening_ = on;
+  hears_ = on && hears;
+  listeningMs_ = millis();
+}
+
+bool Face::listeningShown(uint32_t nowMs) const {
+  return listening_ && !asleep_ && !talking_ && static_cast<int32_t>(nowMs - listeningMs_) < static_cast<int32_t>(LISTENING_STALE_MS);
+}
+
+void Face::drawListening(uint32_t nowMs) {
+  if (!listeningShown(nowMs)) return;
+  int y = BANG_Y + (hears_ ? static_cast<int>(floorf(fabsf(sinf(nowMs * 0.009f)) * 5)) : 0);   // it hops while you talk
+  rect(BANG_X - 2, 0, 9, BANG_Y + 23, 0);   // dark around it, so it stands out beside a big eye
+  glyph(kBang, 16, BANG_X, y);
+}
+
 void Face::setTalking(bool on, float level) {
   talking_ = on;
   mouthLevel_ = constrain(level, 0.0f, 1.0f);
@@ -468,10 +502,19 @@ void Face::disc(int cx, int cy, int r) {
       if (i * i + j * j <= r * r + r) dot(cx + i, cy + j, 1);
 }
 
-void Face::glyph(const char* const* rows, int n, int x, int y) {
+// An open mouth, flat on top and round below (or the other way up): centered on cx, from y down.
+void Face::smileBox(int cx, int y, int w, int h, bool frown, uint8_t c) {
+  for (int j = 0; j < h; ++j) {
+    float t = (j + 0.5f) / h;
+    int half = static_cast<int>(floorf(w * 0.5f * sqrtf(1 - t * t) + 0.5f));
+    rect(cx - half, frown ? y + h - 1 - j : y + j, half * 2, 1, c);
+  }
+}
+
+void Face::glyph(const char* const* rows, int n, int x, int y, uint8_t c) {
   for (int j = 0; j < n; ++j)
     for (int i = 0; rows[j][i]; ++i)
-      if (rows[j][i] == '#') dot(x + i, y + j, 1);
+      if (rows[j][i] == '#') dot(x + i, y + j, c);
 }
 
 namespace {
@@ -538,7 +581,8 @@ void Face::drawEye(const EyeShape& e, float cx, float cy, int inner, float hScal
   }
   // Pupil: a dark disc (lit in outline packs) with a small highlight, somewhere in the part of the eye that shows,
   // so lids and cheeks cover it like real ones. It also leans the way the whole eye is glancing.
-  if (pack_.glint && h > 12 && !sleepLook()) {
+  bool stars = pack_.looks[static_cast<int>(shown())].fx & FX_STARS;
+  if ((pack_.glint || stars) && h > 12 && !sleepLook()) {
     float r = constrain(g.w * 0.14f, 3.0f, 6.0f);   // ~10 px across on a 34 px eye
     int top = -1, bot = -1;
     for (int y = y0; y < y1; ++y) {
@@ -547,7 +591,7 @@ void Face::drawEye(const EyeShape& e, float cx, float cy, int inner, float hScal
         bot = y;
       }
     }
-    if (top < 0) return;
+    if (top < 0 || (g.cheek > 0.5f && bot - top + 1 < g.w * 0.33f)) return;   // squeezed shut from below: laughing, a wink
     float vcy = (top + bot + 1) * 0.5f;
     int left = -1, right = -1;
     for (int x = x0; x < x1; ++x) {
@@ -562,6 +606,10 @@ void Face::drawEye(const EyeShape& e, float cx, float cy, int inner, float hScal
     float px = constrain(pupilX_ + gazeX_ / 12.0f, -1.0f, 1.0f), py = constrain(pupilY_ + gazeY_ / 8.0f, -1.0f, 1.0f);
     float pcx = vcx + px * roomX, pcy = vcy + py * roomY;
     uint8_t ink = pack_.outline ? 1 : 0;
+    if (stars) {
+      glyph(kStar, 13, static_cast<int>(floorf(pcx)) - 6, static_cast<int>(floorf(pcy)) - 6, ink);
+      return;
+    }
     int ri = static_cast<int>(ceilf(r));
     for (int y = static_cast<int>(floorf(pcy)) - ri; y <= static_cast<int>(floorf(pcy)) + ri; ++y) {
       for (int x = static_cast<int>(floorf(pcx)) - ri; x <= static_cast<int>(floorf(pcx)) + ri; ++x) {
@@ -584,8 +632,14 @@ void Face::drawMouth(int cx, int cy, int eyeBottom) {
     int mw = 20 + static_cast<int>(floorf(mouth_ * 8));
     int my = my0 + 4;
     if (my + mh > SCREEN_H - 1) my = SCREEN_H - 1 - mh;
+    if (fabsf(smile_) >= 1 && mh > 3) {   // it smiles or frowns while he talks
+      smileBox(cx, my, mw, mh, smile_ < 0, 1);
+      return;
+    }
     roundBox(cx - mw / 2, my, mw, mh, fminf(mh / 2, 4), 1);
     if (mh > 6) roundBox(cx - mw / 2 + 3, my + 2, mw - 6, mh - 4, 2, 0);  // a darker inside when it's wide open
+  } else if (pack_.mouth != 2 && (pack_.looks[static_cast<int>(shown())].fx & FX_GRIN)) {
+    smileBox(cx, min(my0 + 3, SCREEN_H - 9), 20, 8, false, 1);
   } else if (pack_.mouth == 1) {
     // Resting mouth: a short curve, smiling or frowning.
     const int mw = 14;
@@ -605,7 +659,17 @@ void Face::drawFlourishes(float leftOuter, float rightOuter, int eyeTop, int eye
   uint32_t since = millis() - emotionSinceMs_;
   int lo = static_cast<int>(floorf(leftOuter)), ro = static_cast<int>(floorf(rightOuter));
 
-  if ((fx & FX_POP) && since < 900) glyph(kBang, 10, 116, 4);
+  if ((fx & FX_POP) && since < 900) {
+    line(lo - 3, eyeTop + 7, lo - 7, eyeTop + 3);
+    line(lo - 5, eyeTop + 15, lo - 10, eyeTop + 14);
+    line(ro + 3, eyeTop + 7, ro + 7, eyeTop + 3);
+    line(ro + 5, eyeTop + 15, ro + 10, eyeTop + 14);
+  }
+  if (fx & FX_SWEAT) {
+    int sx = ro + 4, sy = eyeTop + 8 + static_cast<int>(since / 70 % 20);
+    disc(sx, sy, 2);
+    line(sx, sy - 5, sx, sy - 2);
+  }
   if (fx & FX_BLUSH) {
     for (int i = 0; i < 2; ++i) {  // two short slashes below the outer corner of each eye
       int lx = lo - 8 + i * 3, rx = ro + 3 + i * 3;
@@ -618,7 +682,8 @@ void Face::drawFlourishes(float leftOuter, float rightOuter, int eyeTop, int eye
     disc(tx, ty, 2);
     line(tx, ty - 5, tx, ty - 2);
   }
-  if (fx & FX_DOTS) {
+  bool listening = listeningShown(millis());   // the "!" has that corner then
+  if ((fx & FX_DOTS) && !listening) {
     for (int i = 0; i < thinkDots_; ++i) disc(SCREEN_W - 26 + i * 8, 9, 2);
   }
   if ((fx & FX_STEAM) && (frame_ / 6) % 2 == 0) {  // two short strokes above the outer corners
@@ -631,7 +696,7 @@ void Face::drawFlourishes(float leftOuter, float rightOuter, int eyeTop, int eye
       glyph(kHeart, 6, static_cast<int>(floorf(h.x)), static_cast<int>(floorf(h.y)));
     }
   }
-  if (fx & FX_QUESTION) glyph(kQuestion, 11, 112, 3 + static_cast<int>(floorf(sinf(frame_ * 0.15f) * 2)));
+  if ((fx & FX_QUESTION) && !listening) glyph(kQuestion, 11, 112, 3 + static_cast<int>(floorf(sinf(frame_ * 0.15f) * 2)));
   if (fx & FX_SPARKLE) {
     bool a = (frame_ / 5) % 2 == 0;
     int pts[4] = {a ? lo - 6 : lo - 5, a ? eyeTop + 3 : eyeBottom - 5, a ? ro + 6 : ro + 5, a ? eyeBottom - 4 : eyeTop + 2};
@@ -670,6 +735,7 @@ void Face::render() {
   float cy = SCREEN_H / 2 + pack_.y + gazeY_ + bob;
   if (talking_) cy -= 2;  // make room for the mouth
   float gx = gazeX_ + jitterX_ + sway;
+  if (listeningShown(millis())) gx = fminf(gx, 0.0f);   // leave the "!" its corner
 
   // Height scale: emotion-change overshoot, idle squint, dream twitch.
   float hScale = 1.0f + pop_ * look.pop;
@@ -699,6 +765,7 @@ void Face::render() {
     if (!still_) drawFlourishes(leftOuter, rightOuter, eyeTop, eyeBottom);
     drawMouth(SCREEN_W / 2 + static_cast<int>(floorf(gazeX_ * 0.5f)), static_cast<int>(floorf(cy)), eyeBottom);
   }
+  drawListening(millis());
   u8g2_.setDrawColor(1);
   u8g2_.sendBuffer();
 }

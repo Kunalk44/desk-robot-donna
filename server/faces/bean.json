@@ -168,6 +168,80 @@
         "wobble"
       ],
       "smile": -2
+    },
+    "amazed": {
+      "w": 26,
+      "h": 28,
+      "rt": 13,
+      "rb": 13,
+      "fx": [
+        "stars",
+        "sparkle",
+        "pop"
+      ],
+      "pop": 0.3,
+      "smile": 4
+    },
+    "laughing": {
+      "w": 22,
+      "h": 22,
+      "rt": 11,
+      "rb": 8,
+      "cheek": 15,
+      "fx": [
+        "grin",
+        "bounce",
+        "blush"
+      ],
+      "pop": 0.25,
+      "smile": 4
+    },
+    "playful": {
+      "w": 20,
+      "h": 24,
+      "rt": 10,
+      "rb": 10,
+      "right": {
+        "w": 20,
+        "h": 14,
+        "rt": 7,
+        "rb": 6,
+        "cheek": 9
+      },
+      "fx": [
+        "grin"
+      ],
+      "pop": 0.2,
+      "smile": 4
+    },
+    "proud": {
+      "w": 22,
+      "h": 22,
+      "rt": 9,
+      "rb": 9,
+      "lid": 8,
+      "cheek": 5,
+      "fx": [
+        "grin",
+        "sparkle"
+      ],
+      "pop": 0.15,
+      "smile": 4
+    },
+    "worried": {
+      "w": 18,
+      "h": 22,
+      "rt": 9,
+      "rb": 9,
+      "st": -8,
+      "gaze": [
+        0,
+        2
+      ],
+      "fx": [
+        "sweat"
+      ],
+      "smile": -3
     }
   }
 }

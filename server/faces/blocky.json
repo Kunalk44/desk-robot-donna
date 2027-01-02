@@ -26,7 +26,8 @@
       "h": 40,
       "rt": 10,
       "rb": 10,
-      "cheek": 22
+      "cheek": 22,
+      "smile": 3
     },
     "sad": {
       "w": 38,
@@ -37,7 +38,8 @@
       "lid": 2,
       "fx": [
         "tear"
-      ]
+      ],
+      "smile": -3
     },
     "angry": {
       "w": 40,
@@ -47,7 +49,8 @@
       "st": 14,
       "fx": [
         "shake"
-      ]
+      ],
+      "smile": -3
     },
     "surprised": {
       "w": 44,
@@ -125,7 +128,8 @@
         "sparkle",
         "bounce"
       ],
-      "pop": 0.25
+      "pop": 0.25,
+      "smile": 3
     },
     "love": {
       "w": 42,
@@ -136,7 +140,8 @@
       "fx": [
         "hearts"
       ],
-      "pop": 0.2
+      "pop": 0.2,
+      "smile": 3
     },
     "confused": {
       "w": 38,
@@ -156,6 +161,81 @@
         "question",
         "wobble"
       ]
+    },
+    "amazed": {
+      "w": 44,
+      "h": 48,
+      "rt": 14,
+      "rb": 14,
+      "fx": [
+        "stars",
+        "pop"
+      ],
+      "pop": 0.3,
+      "smile": 3
+    },
+    "laughing": {
+      "w": 42,
+      "h": 32,
+      "rt": 10,
+      "rb": 8,
+      "cheek": 20,
+      "dy": -6,
+      "fx": [
+        "grin",
+        "bounce"
+      ],
+      "pop": 0.25,
+      "smile": 3
+    },
+    "playful": {
+      "w": 42,
+      "h": 40,
+      "rt": 8,
+      "rb": 8,
+      "dy": -3,
+      "right": {
+        "w": 42,
+        "h": 22,
+        "rt": 8,
+        "rb": 6,
+        "cheek": 14,
+        "dy": 0
+      },
+      "fx": [
+        "grin"
+      ],
+      "pop": 0.2,
+      "smile": 3
+    },
+    "proud": {
+      "w": 42,
+      "h": 38,
+      "rt": 8,
+      "rb": 8,
+      "lid": 14,
+      "cheek": 10,
+      "dy": -3,
+      "fx": [
+        "grin"
+      ],
+      "pop": 0.15,
+      "smile": 3
+    },
+    "worried": {
+      "w": 36,
+      "h": 38,
+      "rt": 8,
+      "rb": 8,
+      "st": -14,
+      "gaze": [
+        0,
+        2
+      ],
+      "fx": [
+        "sweat"
+      ],
+      "smile": -3
     }
   }
 }

@@ -1345,7 +1345,8 @@ const FaceKit = (() => {
   const EYE_DEF = { w: 34, h: 34, rt: 12, rb: 12, st: 0, sb: 0, lid: 0, cheek: 0, dx: 0, dy: 0 };
   const LIMITS = { w: [4, 120], h: [2, 64], rt: [0, 32], rb: [0, 32], st: [-30, 30], sb: [-30, 30],
                    lid: [0, 40], cheek: [0, 40], dx: [-30, 30], dy: [-30, 30] };
-  const BANG = ["###", "###", "###", "###", "###", "###", "###", "...", "###", "###"];
+  const BANG = [".###.", "#####", "#####", "#####", "#####", "#####", ".###.", ".###.", ".###.", ".###.", ".....", ".....", ".###.", "#####", "#####", ".###."];   // "!": he's listening
+  const STAR = ["......#......", "......#......", ".....###.....", ".....###.....", "#############", ".###########.", "..#########..", "...#######...", "...#######...", "..#########..", "..####.####..", ".###.....###.", ".#.........#."];
   const QUESTION = [".#####.", "##...##", "##...##", ".....##", "....##.", "...##..", "..##...", "..##...", ".......", "..##...", "..##..."];
   const HEART = [".##.##.", "#######", "#######", ".#####.", "..###..", "...#..."];
   const clamp = (x, lo, hi) => x < lo ? lo : x > hi ? hi : x;       // as Arduino's constrain()
@@ -1415,6 +1416,7 @@ const FaceKit = (() => {
       this.pack = pack; this.buf = new Uint8Array(W * H);
       this.emotion = null; this.idle = true; this.still = false; this.asleep = false;
       this.talking = false; this.mouthLevel = 0; this.mouth = 0;
+      this.listening = false; this.hears = false;   // the "!" (Face::setListening; no timeout here)
       this.blink = 0; this.blinkClosing = false;
       this.gazeX = 0; this.gazeY = 0; this.gtx = 0; this.gty = 0;
       this.pupilX = 0; this.pupilY = 0; this.ptx = 0; this.pty = 0; this.nextPupil = now + rnd(300, 1500);
@@ -1575,7 +1577,19 @@ const FaceKit = (() => {
       }
     }
     disc(cx, cy, r) { for (let j = -r; j <= r; ++j) for (let i = -r; i <= r; ++i) if (i * i + j * j <= r * r + r) this.dot(cx + i, cy + j, 1); }
-    glyph(rows, x, y) { rows.forEach((row, j) => { for (let i = 0; i < row.length; ++i) if (row[i] === "#") this.dot(x + i, y + j, 1); }); }
+    glyph(rows, x, y, c = 1) { rows.forEach((row, j) => { for (let i = 0; i < row.length; ++i) if (row[i] === "#") this.dot(x + i, y + j, c); }); }
+    smileBox(cx, y, w, h, frown, c) {   // an open mouth, flat on top and round below, or the other way up
+      for (let j = 0; j < h; ++j) {
+        const t = (j + 0.5) / h, half = fl(w * 0.5 * Math.sqrt(1 - t * t) + 0.5);
+        this.rect(cx - half, frown ? y + h - 1 - j : y + j, half * 2, 1, c);
+      }
+    }
+    get listeningShown() { return this.listening && !this.asleep && !this.talking; }
+    drawListening(now) {
+      if (!this.listeningShown) return;
+      this.rect(118, 0, 9, 27, 0);
+      this.glyph(BANG, 120, 4 + (this.hears ? fl(Math.abs(Math.sin(now * 0.009)) * 5) : 0));
+    }
 
     drawEye(e, cx, cy, inner, hScale) {
       const P = this.pack, w = e.w;
@@ -1592,14 +1606,14 @@ const FaceKit = (() => {
         if (on && P.outline) on = !(inEye(g, px - 2, py) && inEye(g, px + 2, py) && inEye(g, px, py - 2) && inEye(g, px, py + 2));
         if (on) this.dot(x, y, 1);
       }
-      if (P.glint && h > 12 && !this.asleep) this.drawPupil(g, x0, x1, y0, y1);
+      if ((P.glint || P.looks[this.emotion].fx.has("stars")) && h > 12 && !this.asleep) this.drawPupil(g, x0, x1, y0, y1);
     }
     // Pupil: a dark disc (lit in outline packs) with a highlight, in the part of the eye that shows (Face::drawEye).
     drawPupil(g, x0, x1, y0, y1) {
       const P = this.pack, r = clamp(g.w * 0.14, 3, 6);
       let top = -1, bot = -1;
       for (let y = y0; y < y1; ++y) if (inEye(g, g.cx, y + 0.5)) { if (top < 0) top = y; bot = y; }
-      if (top < 0) return;
+      if (top < 0 || (g.cheek > 0.5 && bot - top + 1 < g.w * 0.33)) return;   // squeezed shut: laughing, a wink
       const vcy = (top + bot + 1) * 0.5;
       let left = -1, right = -1;
       for (let x = x0; x < x1; ++x) if (inEye(g, x + 0.5, vcy)) { if (left < 0) left = x; right = x; }
@@ -1608,6 +1622,7 @@ const FaceKit = (() => {
       const roomX = Math.max(0, (right - left + 1) * 0.5 - r - 2), roomY = Math.max(0, (bot - top + 1) * 0.5 - r - 1.5);
       const px = clamp(this.pupilX + this.gazeX / 12, -1, 1), py = clamp(this.pupilY + this.gazeY / 8, -1, 1);
       const pcx = vcx + px * roomX, pcy = vcy + py * roomY, ink = P.outline ? 1 : 0, ri = Math.ceil(r);
+      if (P.looks[this.emotion].fx.has("stars")) { this.glyph(STAR, fl(pcx) - 6, fl(pcy) - 6, ink); return; }
       for (let y = fl(pcy) - ri; y <= fl(pcy) + ri; ++y) for (let x = fl(pcx) - ri; x <= fl(pcx) + ri; ++x) {
         const dx = x + 0.5 - pcx, dy = y + 0.5 - pcy;
         if (dx * dx + dy * dy <= r * r && inEye(g, x + 0.5, y + 0.5)) this.dot(x, y, ink);
@@ -1623,8 +1638,11 @@ const FaceKit = (() => {
         const mh = 2 + fl(this.mouth * 9), mw = 20 + fl(this.mouth * 8);
         let my = my0 + 4;
         if (my + mh > H - 1) my = H - 1 - mh;
+        if (Math.abs(this.smile) >= 1 && mh > 3) { this.smileBox(cx, my, mw, mh, this.smile < 0, 1); return; }
         this.roundBox(cx - Math.trunc(mw / 2), my, mw, mh, Math.min(Math.trunc(mh / 2), 4), 1);
         if (mh > 6) this.roundBox(cx - Math.trunc(mw / 2) + 3, my + 2, mw - 6, mh - 4, 2, 0);
+      } else if (P.mouth !== 2 && P.looks[this.emotion].fx.has("grin")) {
+        this.smileBox(cx, Math.min(my0 + 3, H - 9), 20, 8, false, 1);
       } else if (P.mouth === 1) {
         const mw = 14, my = Math.min(my0 + 6, H - 4);
         for (let i = 0; i <= mw; ++i) {
@@ -1636,7 +1654,14 @@ const FaceKit = (() => {
     drawFlourishes(leftOuter, rightOuter, eyeTop, eyeBottom, now) {
       const fx = this.pack.looks[this.emotion].fx, since = now - this.since;
       const lo = fl(leftOuter), ro = fl(rightOuter);
-      if (fx.has("pop") && since < 900) this.glyph(BANG, 116, 4);
+      if (fx.has("pop") && since < 900) {
+        this.line(lo - 3, eyeTop + 7, lo - 7, eyeTop + 3); this.line(lo - 5, eyeTop + 15, lo - 10, eyeTop + 14);
+        this.line(ro + 3, eyeTop + 7, ro + 7, eyeTop + 3); this.line(ro + 5, eyeTop + 15, ro + 10, eyeTop + 14);
+      }
+      if (fx.has("sweat")) {
+        const sx = ro + 4, sy = eyeTop + 8 + fl(Math.max(0, since) / 70) % 20;
+        this.disc(sx, sy, 2); this.line(sx, sy - 5, sx, sy - 2);
+      }
       if (fx.has("blush")) for (let i = 0; i < 2; ++i) {
         const lx = lo - 8 + i * 3, rx = ro + 3 + i * 3;
         this.line(lx, eyeBottom + 1, lx + 3, eyeBottom - 3); this.line(rx, eyeBottom + 1, rx + 3, eyeBottom - 3);
@@ -1645,7 +1670,7 @@ const FaceKit = (() => {
         const tx = ro - 3, ty = eyeBottom + fl(this.tearY);
         this.disc(tx, ty, 2); this.line(tx, ty - 5, tx, ty - 2);
       }
-      if (fx.has("dots")) for (let i = 0; i < this.thinkDots; ++i) this.disc(W - 26 + i * 8, 9, 2);
+      if (fx.has("dots") && !this.listeningShown) for (let i = 0; i < this.thinkDots; ++i) this.disc(W - 26 + i * 8, 9, 2);
       if (fx.has("steam") && fl(this.frame / 6) % 2 === 0) {
         this.line(lo - 4, eyeTop - 4, lo - 2, eyeTop - 9); this.line(ro + 4, eyeTop - 4, ro + 2, eyeTop - 9);
       }
@@ -1653,7 +1678,7 @@ const FaceKit = (() => {
         if (!h.alive || (h.age > 0.8 && this.frame % 2 === 0)) continue;
         this.glyph(HEART, fl(h.x), fl(h.y));
       }
-      if (fx.has("question")) this.glyph(QUESTION, 112, 3 + fl(Math.sin(this.frame * 0.15) * 2));
+      if (fx.has("question") && !this.listeningShown) this.glyph(QUESTION, 112, 3 + fl(Math.sin(this.frame * 0.15) * 2));
       if (fx.has("sparkle")) {
         const a = fl(this.frame / 5) % 2 === 0;
         const pts = [a ? lo - 6 : lo - 5, a ? eyeTop + 3 : eyeBottom - 5, a ? ro + 6 : ro + 5, a ? eyeBottom - 4 : eyeTop + 2];
@@ -1681,7 +1706,8 @@ const FaceKit = (() => {
       const sway = (lively && look.fx.has("wobble")) ? Math.sin(this.frame * 0.08) * 3 : 0;
       let cy = H / 2 + P.y + this.gazeY + bob;
       if (this.talking) cy -= 2;
-      const gx = this.gazeX + this.jitter + sway;
+      let gx = this.gazeX + this.jitter + sway;
+      if (this.listeningShown) gx = Math.min(gx, 0);   // leave the "!" its corner
       let hScale = 1 + this.pop * look.pop;
       hScale *= 1 - this.squint * 0.4;
       if (this.asleep) hScale += this.twitch * 2.5;
@@ -1701,6 +1727,7 @@ const FaceKit = (() => {
         if (!this.still) this.drawFlourishes(leftOuter, rightOuter, eyeTop, eyeBottom, now);
         this.drawMouth(W / 2 + fl(this.gazeX * 0.5), fl(cy));
       }
+      this.drawListening(now);
       return this.buf;
     }
   }
@@ -1734,7 +1761,8 @@ const FaceKit = (() => {
     $("saytext").placeholder = "Words for " + name + "…";
   }
   let EMOTIONS = ["neutral", "happy", "sad", "angry", "surprised", "sleepy", "thinking",
-                  "curious", "skeptical", "excited", "love", "confused"];   // replaced by the brain's list
+                  "curious", "skeptical", "excited", "love", "confused", "amazed", "laughing", "playful", "proud",
+                  "worried"];   // replaced by the brain's list
   const TUNES = [
     { sec: "listening", key: "VAD_THRESHOLD",    name: "Hears speech above",   help: "lower = more sensitive",       min: 0.1, max: 0.95, step: 0.05 },
     { sec: "listening", key: "TURN_THRESHOLD",   name: "Sure you're finished", help: "raise if he cuts you off",     min: 0.1, max: 0.95, step: 0.05 },
@@ -1908,6 +1936,7 @@ const FaceKit = (() => {
     if (s.emotion && live.pack?.looks[s.emotion]) { live.emotion = s.emotion; sim.setEmotion(s.emotion); }
     sim.setAsleep(!on || !s.awake);
     sim.talking = on && !!s.speaking;
+    sim.listening = on && !!s.listening_mark; sim.hears = s.listening_mark === "hears";
   }
   // ── the conversation, word by word: his words appear as his voice says them (status.speech gives his sentences
   //    and where each sits in the audio; the words of a sentence are spread over it by their length), yours type
@@ -2755,7 +2784,8 @@ const FaceKit = (() => {
     ["pop", "Pop when it arrives", 0, 0.6, 0.02], ["smile", "Resting mouth (frown − / smile +)", -6, 6, 0.5],
   ];
   const FX_LABELS = { blush: "Blush", tear: "Tear", dots: "Thinking dots", pop: "“!”", steam: "Steam", shake: "Shake",
-                      hearts: "Hearts", question: "“?”", sparkle: "Sparkles", bounce: "Bounce", wobble: "Sway" };
+                      hearts: "Hearts", question: "“?”", sparkle: "Sparkles", bounce: "Bounce", wobble: "Sway",
+                      stars: "Star eyes", sweat: "Sweat drop", grin: "Grin" };
   const fstate = { list: [], active: "rocky", emotions: [], fxNames: [], sel: null, emo: "neutral",
                    draft: null, dirty: false, eyeMode: "both", previewed: false, loaded: false };
   const sims = [];   // [{canvas, sim}] drawn while the Faces tab shows
