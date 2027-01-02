@@ -196,6 +196,7 @@
            background: repeating-radial-gradient(circle at 50% 50%, transparent 0 38px, rgba(242,180,92,.06) 38px 39px), var(--void); }
   .nocam::before { content: ""; width: 44px; height: 44px; border-radius: 50%; border: 2px solid rgba(242,180,92,.25); border-top-color: var(--amber);
                    animation: spin 1.4s linear infinite; }
+  .nocam.resting::before { animation: none; border-color: rgba(242,180,92,.25); }
   @keyframes spin { to { rotate: 1turn; } }
   .viewport.dark .nocam { display: flex; }
   .viewport.dark img { visibility: hidden; }
@@ -355,6 +356,191 @@
   .charform .lines { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
   .charform .lines label { display: grid; gap: 4px; font: 12px var(--body); color: var(--muted); }
   .hint.warn { color: var(--astro); }
+
+  /* ── memory and browser pages ───────────────────────────────────────── */
+  .page > * + * { margin-top: 18px; }
+  .twocol { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(320px, 1fr); gap: 18px; align-items: start; }
+  @media (max-width: 900px) { .twocol { grid-template-columns: minmax(0, 1fr); } }
+  .twocol > .stack { min-width: 0; }
+  /* the page's numbers, in one plate */
+  .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); padding: 0; margin-bottom: 0; }
+  .page > .stats:first-child { margin-top: 0; }
+  .stats > div { padding: 15px 20px 14px; box-shadow: -1px 0 0 var(--line), 0 -1px 0 var(--line); min-width: 0; }
+  .stats dd { margin: 3px 0 0; font: 500 25px/1.15 var(--display); color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .stats dd.hot { color: var(--amber); text-shadow: 0 0 18px var(--amber-glow); }
+  .stats dd + dd { margin-top: 3px; font: 12px var(--body); color: var(--muted); }
+  .empty { margin: 4px 0; color: var(--muted); }
+  /* the small round delete */
+  button.x { flex: none; width: 26px; height: 26px; padding: 0; background: none; clip-path: none; border-radius: 50%; color: var(--muted);
+             font: 17px/26px var(--body); text-align: center; opacity: .65; }
+  button.x::before { display: none; }
+  button.x:hover, button.x:focus-visible { opacity: 1; color: var(--astro); background: rgba(255,74,61,.12); }
+  button.x:focus-visible { outline: 2px solid var(--amber); }
+  .kind { display: inline-block; font: 600 10px/1.5 var(--display); letter-spacing: .14em; text-transform: uppercase; color: var(--muted);
+          border: 1px solid var(--line-strong); border-radius: 3px; padding: 1px 6px; white-space: nowrap; }
+  .kind.lit { color: var(--amber); border-color: rgba(242,180,92,.5); }
+  .filters { display: flex; gap: 8px 10px; flex-wrap: wrap; align-items: center; margin-bottom: 10px; }
+  .filters .choices { gap: 6px; }
+  .chip { --bg: var(--well); font: 12px var(--body); letter-spacing: 0; border-radius: 999px; clip-path: none; padding: 5px 12px;
+          background: var(--well); border: 1px solid var(--line-strong); color: var(--muted); }
+  .chip::before { display: none; }
+  .chip:hover { color: var(--ink); border-color: var(--amber); }
+  .chip[aria-pressed=true] { color: var(--ink); border-color: rgba(242,180,92,.6); background: var(--amber-dim); }
+  .chip:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
+
+  /* the star chart: him in the middle, people on rings by how lately they talked, a dot for each note */
+  .starchart { position: relative; aspect-ratio: 16 / 10.4; overflow: hidden; border: 1px solid var(--line-strong); border-radius: 4px;
+               background: radial-gradient(ellipse 60% 60% at 50% 50%, rgba(242,180,92,.1), transparent 70%), rgba(6,8,13,.72); }
+  .starchart svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .starchart ellipse { fill: none; stroke: rgba(236,230,217,.15); vector-effect: non-scaling-stroke; }
+  .starchart ellipse.far { stroke-dasharray: 3 6; }
+  .ringname { position: absolute; translate: -50% -50%; padding: 0 7px; font: 10px var(--mono); color: var(--muted); background: #0b0e15; white-space: nowrap; }
+  .star { position: absolute; translate: -50% -22px; display: grid; justify-items: center; gap: 1px; padding: 0 6px; min-width: 76px; background: none; clip-path: none;
+          letter-spacing: 0; color: var(--ink); }
+  .star::before { display: none; }
+  .star:active { translate: -50% -22px; }
+  .star .sun { position: relative; display: grid; place-items: center; width: 44px; height: 44px; }
+  .star .sun::before { content: ""; width: var(--s, 14px); height: var(--s, 14px); border-radius: 50%; background: radial-gradient(circle, #fff 0 18%, #ffdca6 42%, var(--amber));
+                       box-shadow: 0 0 14px 2px var(--amber-glow), 0 0 34px 6px rgba(242,180,92,.16); transition: scale .2s; }
+  .star.unmet .sun::before { background: none; border: 1.5px dashed var(--muted); box-shadow: none; }
+  .star:hover .sun::before { scale: 1.2; }
+  .star .orbit { position: absolute; inset: 0; animation: spin 50s linear infinite; }
+  .star .orbit i { position: absolute; left: 50%; top: 50%; width: 3px; height: 3px; margin: -1.5px; border-radius: 50%; background: #cdd8ff;
+                   transform: rotate(var(--a)) translateX(var(--d)); }
+  .star b { font: 600 13px/1.3 var(--body); }
+  .star small { font: 11px/1.3 var(--mono); color: var(--muted); white-space: nowrap; }
+  .star[aria-pressed=true] .sun { border-radius: 50%; box-shadow: 0 0 0 1.5px var(--amber); }
+  .star[aria-pressed=true] b { color: var(--amber); }
+  .star:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; border-radius: 8px; }
+  .star.home { translate: -50% -50%; min-width: 0; padding: 0; }
+  .star.home:active { translate: -50% -50%; }
+  .star.home .sun { width: 74px; height: 42px; border-radius: 10px; background: var(--well); border: 1px solid rgba(242,180,92,.5); display: flex; gap: 10px;
+                    align-items: center; justify-content: center; box-shadow: 0 0 30px rgba(242,180,92,.25); }
+  .star.home[aria-pressed=true] .sun { border-radius: 10px; }
+  .star.home .sun::before { display: none; }
+  .star.home .sun i { width: 15px; height: 17px; border-radius: 6px; background: var(--amber); }
+
+  @media (max-width: 640px) { .starchart { aspect-ratio: 1 / 1.15; } .star { min-width: 0; padding: 0; } .star small, .ringname { display: none; } .star b { font-size: 12px; } }
+
+  /* who it is about */
+  .who-head { display: flex; gap: 14px; align-items: baseline; flex-wrap: wrap; }
+  .who-head h3 { margin: 0; font: 600 24px/1.2 var(--display); letter-spacing: .04em; }
+  .who-head span { color: var(--muted); }
+  .facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 16px; margin: 14px 0 4px; }
+  .facts dd { margin: 1px 0 0; }
+  .facts dd.no { color: var(--muted); }
+  .group { margin: 16px 0 0; font: 600 10px var(--display); letter-spacing: .2em; text-transform: uppercase; color: var(--muted); }
+  .lines-list { list-style: none; margin: 4px 0 0; padding: 0; }
+  .lines-list > li { display: flex; gap: 8px; align-items: flex-start; justify-content: space-between; padding: 6px 0; overflow-wrap: anywhere; }
+  .lines-list > li + li { border-top: 1px solid var(--line); }
+  .lines-list > li > span { min-width: 0; padding-top: 2px; }
+  .lines-list .from { color: var(--muted); }
+  .dossier-foot { margin-top: 16px; }
+
+  /* routines on one day's clock */
+  .dayclock { --name: minmax(150px, 250px); }
+  .dayclock .r { display: grid; grid-template-columns: var(--name) minmax(0, 1fr) 128px auto; gap: 16px; align-items: center; padding: 7px 0; }
+  .dayclock .r + .r { border-top: 1px solid var(--line); }
+  .dayclock .hours { padding: 0 0 4px; }
+  .dayclock .hours > div { position: relative; height: 16px; font: 11px var(--mono); color: var(--muted); }
+  .dayclock .hours div span { position: absolute; translate: -50% 0; white-space: nowrap; }
+  .dayclock .hours div span:first-child { translate: 0 0; } .dayclock .hours div span:last-child { translate: -100% 0; }
+  .track { position: relative; height: 24px; background: linear-gradient(90deg, var(--line-strong) 1px, transparent 1px) 0 0 / 25% 100%, rgba(9,12,19,.6);
+           border-right: 1px solid var(--line-strong); }
+  .track i { position: absolute; top: 50%; width: 12px; height: 12px; translate: -50% -50%; rotate: 45deg; background: var(--amber); box-shadow: 0 0 12px var(--amber-glow); }
+  .track em { position: absolute; top: 50%; translate: 0 -50%; font: 12px var(--mono); color: var(--ink); white-space: nowrap; }
+  .dayclock small { display: block; font: 12px var(--body); color: var(--muted); }
+  @media (max-width: 760px) { .dayclock .r { grid-template-columns: minmax(0, 1fr) auto; } .dayclock .track { grid-column: 1 / -1; grid-row: 2; }
+    .dayclock .hours { display: none; } .dayclock .often { display: none; } }
+
+  /* the journal */
+  .journal h3 { margin: 16px 0 2px; font: 600 12px var(--body); color: var(--amber); }
+  .journal ul { list-style: none; margin: 0; padding: 0 0 0 18px; border-left: 1px solid var(--line-strong); }
+  .journal li { position: relative; display: grid; grid-template-columns: 92px minmax(0, 1fr) 26px; gap: 12px; align-items: start; padding: 9px 0; }
+  .journal li::before { content: ""; position: absolute; left: -21.5px; top: 17px; width: 6px; height: 6px; border-radius: 50%; background: var(--muted); }
+  .journal li.talk::before { background: var(--amber); box-shadow: 0 0 8px var(--amber-glow); }
+  .journal li + li { border-top: 1px solid var(--line); }
+  .journal p { margin: 0; overflow-wrap: anywhere; }
+  .journal .meta { font-size: 12px; color: var(--muted); }
+  .journal .kind { justify-self: start; margin-top: 2px; }
+  .journal .secret { color: var(--muted); font-style: italic; }
+  @media (max-width: 640px) { .journal li { grid-template-columns: minmax(0, 1fr) 26px; } .journal li .kind { grid-column: 1 / -1; } }
+  .more { margin-top: 12px; }
+
+  /* how his days went: one meter a day */
+  .days { display: grid; grid-template-columns: auto minmax(40px, 1fr) auto; gap: 8px 12px; align-items: center; margin: 0 0 4px; }
+  .days .d { font: 12px var(--mono); color: var(--muted); }
+  .days .bar { height: 8px; border-radius: 0 4px 4px 0; background: var(--line-strong); }
+  .days .bar i { display: block; height: 100%; border-radius: 0 4px 4px 0; background: var(--amber); }
+  .days .n { font-size: 12px; }
+
+  /* ── browser ────────────────────────────────────────────────────────── */
+  .address { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .address .bar { flex: 1 1 340px; display: flex; align-items: center; gap: 10px; min-width: 0; padding: 0 6px 0 16px; border: 1px solid var(--line-strong);
+                  border-radius: 999px; background: var(--well); transition: border-color .15s, box-shadow .15s; }
+  .address .bar:focus-within { border-color: var(--amber); box-shadow: 0 0 0 3px rgba(242,180,92,.14), 0 0 14px rgba(242,180,92,.12); }
+  .address .bar::before { content: ""; flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+  .address.ready .bar::before { background: var(--amber); box-shadow: 0 0 10px var(--amber); }
+  .address.busy .bar::before { animation: blink 1s infinite; }
+  .address input[type=text] { border: 0; background: none; box-shadow: none; padding: 12px 0; min-width: 0; font-size: 15px; }
+  .address + .row { margin-top: 12px; gap: 10px 18px; }
+  .screen { border: 1px solid var(--line-strong); border-radius: 6px; background: rgba(6,8,13,.78); overflow: hidden; }
+  .screen > header { display: flex; align-items: center; gap: 12px; padding: 10px 16px; border-bottom: 1px solid var(--line-strong); background: rgba(17,24,38,.85);
+                     font: 12px var(--mono); color: var(--muted); }
+  .screen > header .dots { display: flex; gap: 6px; } .screen > header .dots i { width: 9px; height: 9px; rotate: 45deg; background: var(--line-strong); }
+  .screen.busy > header .dots i { background: var(--amber); animation: blink 1.2s infinite; } .screen.busy > header .dots i:nth-child(2) { animation-delay: .2s; }
+  .screen.busy > header .dots i:nth-child(3) { animation-delay: .4s; }
+  .screen > header > span:last-child { margin-left: auto; white-space: nowrap; }
+  .screen .body { padding: 22px 24px 24px; min-height: 300px; }
+  .screen h3 { margin: 0 0 14px; font: 400 14px/1.5 var(--body); color: var(--muted); overflow-wrap: anywhere; }
+  .answer { margin: 0; padding-left: 16px; border-left: 2px solid var(--amber); font: 19px/1.5 var(--body); text-wrap: pretty; overflow-wrap: anywhere; }
+  .answer.none { border-color: var(--line-strong); color: var(--muted); }
+  .screen .group { margin: 24px 0 8px; }
+  .compare { display: grid; margin: 0; }
+  .compare > div { display: grid; grid-template-columns: minmax(120px, 190px) minmax(0, 1fr); gap: 4px 18px; padding: 10px 0; border-top: 1px solid var(--line); }
+  .compare dt { font-weight: 600; overflow-wrap: anywhere; } .compare dd { margin: 0; color: #b9c0cc; overflow-wrap: anywhere; }
+  .screen p.plain { margin: 8px 0; color: #b9c0cc; }
+  .caveat { margin: 14px 0 0; padding: 10px 14px; border: 1px solid rgba(242,180,92,.35); border-radius: 3px; background: rgba(242,180,92,.06); }
+  @media (max-width: 640px) { .compare > div { grid-template-columns: 1fr; } .screen .body { padding: 18px 16px; } }
+  .sources { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 8px; }
+  .sources a { display: grid; grid-template-columns: 30px minmax(0, 1fr); gap: 0 11px; align-items: center; padding: 9px 11px; color: var(--ink); text-decoration: none;
+               background: var(--panel-2); border: 1px solid var(--line-strong); border-radius: 4px; transition: border-color .15s; }
+  .sources a:hover { border-color: var(--amber); }
+  .sources a::before { content: attr(data-letter); grid-row: 1 / 3; display: grid; place-items: center; height: 30px; border-radius: 4px; background: var(--amber-dim);
+                       color: var(--amber); font: 600 14px var(--display); text-transform: uppercase; }
+  .sources b, .sources small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .sources b { font-weight: 600; font-size: 13px; }
+  .sources small { color: var(--muted); font-size: 12px; }
+  .trail { list-style: none; margin: 0; padding: 0 0 0 20px; border-left: 1px solid rgba(242,180,92,.4); }
+  .trail li { position: relative; padding: 5px 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+  .trail li b { color: var(--ink); font-weight: 600; margin-right: 8px; }
+  .trailbox { position: relative; } .trail li::before { content: "›"; margin-right: 9px; color: var(--amber); }
+  .radar { width: 84px; height: 84px; margin: 14px auto 22px; border-radius: 50%; border: 1px solid rgba(242,180,92,.4);
+           background: conic-gradient(from 0deg, transparent 65%, rgba(242,180,92,.5)), repeating-radial-gradient(circle, transparent 0 13px, rgba(242,180,92,.18) 13px 14px);
+           animation: spin 2.4s linear infinite; }
+  .past { list-style: none; margin: 0; padding: 0; max-height: 470px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
+  .past li { display: flex; align-items: center; gap: 4px; }
+  .past li + li { border-top: 1px solid var(--line); }
+  .past .open { flex: 1; min-width: 0; display: block; padding: 10px 10px 10px 12px; text-align: left; background: none; clip-path: none; border-left: 2px solid transparent;
+                font: 14px/1.4 var(--body); letter-spacing: 0; }
+  .past .open::before { display: none; }
+  .past .open:hover { background: rgba(255,255,255,.03); }
+  .past .open[aria-current=true] { border-left-color: var(--amber); background: var(--amber-dim); }
+  .past .open:focus-visible { outline: 2px solid var(--amber); outline-offset: -2px; }
+  .past .open span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+  .past .open small { display: block; margin-top: 2px; font: 12px var(--body); color: var(--muted); }
+  /* what it cost, a column a day */
+  .spend { position: relative; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); height: 96px; border-bottom: 1px solid var(--line-strong); }
+  .spend button { position: relative; padding: 0; background: none; clip-path: none; min-width: 0; }
+  .spend button::before { display: none; }
+  .spend button i { position: absolute; left: 50%; bottom: 0; width: min(16px, 70%); translate: -50% 0; border-radius: 4px 4px 0 0; background: var(--amber); }
+  .spend button:hover, .spend button:focus-visible { background: rgba(255,255,255,.05); }
+  .spend button span { position: absolute; left: 50%; translate: -50% 0; font: 11px var(--body); letter-spacing: 0; color: var(--ink); }
+  .spendx { display: flex; justify-content: space-between; margin: 5px 0 0; font-size: 12px; color: var(--muted); }
+  .spendsay { min-height: 1.5em; margin: 8px 0 0; font-size: 13px; }
+  .rules { list-style: none; margin: 0; padding: 0; display: grid; gap: 7px; }
+  .rules li { display: grid; grid-template-columns: 16px 1fr; gap: 8px; } .rules li::before { content: "✓"; color: var(--amber); } .rules li.no::before { content: "×"; color: var(--muted); }
+  /* a light on the Browser tab while he's looking something up */
+  #t-browser.busy::after { content: ""; display: inline-block; width: 6px; height: 6px; margin-left: 8px; border-radius: 50%; background: currentColor; animation: blink 1s infinite; vertical-align: 1px; }
 
   /* ── log ────────────────────────────────────────────────────────────── */
   .log { position: relative; height: min(62vh, 640px); overflow: auto; margin: 0; padding: 14px 16px; border: 1px solid var(--line); border-radius: 4px;
@@ -575,6 +761,8 @@
   <nav class="tabs" role="tablist" aria-label="dashboard">
     <span class="tabglow" id="tabglow" aria-hidden="true"></span>
     <button type="button" role="tab" id="t-live" aria-controls="p-live" aria-selected="true">Live</button>
+    <button type="button" role="tab" id="t-memory" aria-controls="p-memory" aria-selected="false" tabindex="-1">Memory</button>
+    <button type="button" role="tab" id="t-browser" aria-controls="p-browser" aria-selected="false" tabindex="-1">Browser</button>
     <button type="button" role="tab" id="t-settings" aria-controls="p-settings" aria-selected="false" tabindex="-1">Settings</button>
     <button type="button" role="tab" id="t-chars" aria-controls="p-chars" aria-selected="false" tabindex="-1">Personalities</button>
     <button type="button" role="tab" id="t-faces" aria-controls="p-faces" aria-selected="false" tabindex="-1">Faces</button>
@@ -601,7 +789,7 @@
           <div class="gauge pan" aria-hidden="true"><i id="pangauge"></i></div>
           <div class="gauge tilt" aria-hidden="true"><i id="tiltgauge"></i></div>
           <div class="readout"><span id="rpan">pan —</span><span id="rtilt">tilt —</span><span id="rtrack" class="off">not tracking</span></div>
-          <div class="nocam">No picture yet.<br>The robot's camera streams once it connects.</div>
+          <div class="nocam" id="nocam">No picture yet. The robot's camera streams once it connects.</div>
         </div>
         <div class="card" style="margin-top:16px">
           <h2 class="label"><span><span data-robot-name>{name}</span> hears</span><span class="sonar-state" id="hearstate">—</span></h2>
@@ -667,36 +855,6 @@
           </div>
           <p class="hint" id="hellonote"></p>
         </div>
-        <div class="card" id="studycard" hidden>
-          <h2 class="label"><span>What he learned</span><span class="sonar-state" id="studystate">—</span></h2>
-          <ul class="results" id="studyreports" aria-live="polite"></ul>
-          <h3 class="label">Lessons for himself</h3>
-          <ul class="results" id="studylist" aria-live="polite"></ul>
-          <p class="hint">Each night he looks back at his day: how often he woke by mistake, was corrected, or was asked
-            the same thing twice. From the exchanges that went wrong he writes lessons for himself, and they go into how
-            he answers. Those exchanges are deleted once studied. He never changes a setting himself: suggestions are
-            only listed here. Delete any lesson you disagree with.</p>
-        </div>
-        <div class="card" id="memcard" hidden>
-          <h2 class="label"><span>Long memory</span><span class="sonar-state" id="memstate">—</span></h2>
-          <h3 class="label">People</h3>
-          <ul class="results" id="mempeople" aria-live="polite"></ul>
-          <h3 class="label">Routines he has noticed</h3>
-          <ul class="results" id="memroutines" aria-live="polite"></ul>
-          <h3 class="label">Notes and talks</h3>
-          <ul class="results" id="memlist" aria-live="polite"></ul>
-          <p class="hint">Notes and conversation summaries, kept only on this computer. Private ones show only whose they
-            are; only their person hears them. Deleting a person deletes their profile and memories (a guest's voice,
-            and the face pictures he took, too); face photos you added stay in server/people/. Delete anything here; by voice: "forget that", "what do you know about me?"</p>
-        </div>
-        <div class="card" id="onlinecard" hidden>
-          <h2 class="label"><span>Looked up online</span><span class="sonar-state" id="onlinestate">—</span></h2>
-          <p id="onlinetask" class="hint"></p>
-          <p id="onlinesay" aria-live="polite"></p>
-          <p id="onlinemore" class="hint" style="white-space:pre-line"></p>
-          <ul class="results" id="onlinelinks"></ul>
-          <p class="hint">Ask "<span data-robot-name>{name}</span>, look up …". His browser has no accounts: he can't log in, order, book or send anything.</p>
-        </div>
         <div class="card">
           <h2 class="label"><span>Focus</span><span class="sonar-state" id="focusstate">—</span></h2>
           <div class="row">
@@ -711,6 +869,122 @@
           <p class="hint focusquiet"><strong>During a session <span data-robot-name>{name}</span> won't answer anything you say</strong>, so you can talk to people or to yourself. He only speaks up about your phone. To end early: End session, or say "hey <span data-robot-name>{name}</span>, stop focus".</p>
         </div>
       </aside>
+    </div>
+  </section>
+
+  <!-- ══ MEMORY ═══════════════════════════════════════════════════════ -->
+  <section role="tabpanel" id="p-memory" aria-labelledby="t-memory" class="page" hidden>
+    <p class="notice" id="memoff" hidden></p>
+    <div class="page" id="membody" hidden>
+      <dl class="card stats" id="memstats"></dl>
+
+      <div class="twocol">
+        <div class="card">
+          <h2 class="label"><span>The people he knows</span><span class="sub">pick one</span></h2>
+          <div class="starchart" id="starchart"></div>
+          <p class="hint">The closer to the middle, the more recently they talked. Small dots are things he remembers about them; <span data-robot-name>{name}</span> in the middle is everything about your home.</p>
+        </div>
+        <div class="card" id="dossier" aria-live="polite"></div>
+      </div>
+
+      <div class="card" id="routinecard" hidden>
+        <h2 class="label"><span>Routines he noticed</span><span class="sub" id="routinenote"></span></h2>
+        <div class="dayclock" id="routines"></div>
+      </div>
+
+      <div class="twocol">
+        <div class="card">
+          <h2 class="label"><span>Journal</span><span class="sub" id="journalnote"></span></h2>
+          <div class="filters">
+            <div class="choices" id="journalkinds" role="group" aria-label="what to show"></div>
+            <label for="journalq" class="visually-hidden">Search what he remembers</label>
+            <input type="search" id="journalq" placeholder="Search…" autocomplete="off">
+          </div>
+          <div class="journal" id="journal"></div>
+          <button type="button" class="more" id="journalmore" hidden>Show more</button>
+        </div>
+        <div class="stack">
+          <div class="card" id="studycard" hidden>
+            <h2 class="label"><span>What he learned</span><span class="sub" id="studystate"></span></h2>
+            <div id="studydays"></div>
+            <h3 class="group">Lessons for himself</h3>
+            <ul class="lines-list" id="studylist"></ul>
+            <div id="studysuggest"></div>
+            <div id="learnbox" hidden><h3 class="group">Trained overnight</h3><ul class="lines-list" id="learnlist"></ul></div>
+            <p class="hint">Each night he looks back at the exchanges that went wrong, writes lessons from them, then deletes the exchanges. He never changes a setting himself.</p>
+          </div>
+          <div class="card" id="clipscard" hidden>
+            <h2 class="label"><span>Sound clips</span><span class="sub" id="clipsstate"></span></h2>
+            <ul class="lines-list" id="clipslist"></ul>
+            <div class="row" style="margin-top:12px"><button type="button" class="astro" id="clipsall">Delete all clips</button></div>
+            <p class="hint">Short recordings of the people who live here talking to him, to train his hearing. Never guests or the TV.</p>
+          </div>
+          <div class="card">
+            <h2 class="label"><span>Yours to delete</span></h2>
+            <ul class="rules">
+              <li>Everything here is kept only on this computer</li>
+              <li>Private notes show whose they are, never what they say</li>
+              <li>By voice: “forget that”, or “what do you know about me?”</li>
+              <li class="no">No health, money, passwords or TV talk</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ══ BROWSER ══════════════════════════════════════════════════════ -->
+  <section role="tabpanel" id="p-browser" aria-labelledby="t-browser" class="page" hidden>
+    <p class="notice" id="weboff" hidden></p>
+    <div class="page" id="webbody" hidden>
+      <div class="card">
+        <form class="address" id="lookform">
+          <div class="bar"><label for="looktask" class="visually-hidden">What should he look up?</label>
+            <input type="text" id="looktask" maxlength="600" autocomplete="off" placeholder="What should he look up?"></div>
+          <button type="submit" class="primary" id="lookbtn">Look it up</button>
+          <button type="button" class="astro" id="lookstop" hidden>Stop looking</button>
+        </form>
+        <div class="row">
+          <div class="choices" role="radiogroup" aria-label="how he looks">
+            <label><input type="radio" name="lookhow" value="search" checked> Quick search (seconds, a few cents)</label>
+            <label id="lookbrowse"><input type="radio" name="lookhow" value="browser"> <span>Use his browser (minutes, up to <span id="looklimit">$0.50</span>)</span></label>
+          </div>
+          <label class="check"><input type="checkbox" id="lookaloud"> Say the answer out loud</label>
+        </div>
+      </div>
+      <dl class="card stats" id="webstats"></dl>
+      <div class="twocol">
+        <div class="stack">
+        <div class="screen" id="screen">
+          <header><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span><span id="screenkind"></span><span id="screenmeta"></span></header>
+          <div class="body" id="screenbody" aria-live="polite"></div>
+        </div>
+          <div class="grid2" style="margin-top:18px">
+          <div class="card">
+            <h2 class="label"><span>What it cost</span><span class="sub">last 14 days</span></h2>
+            <div id="spendbox"></div>
+          </div>
+          <div class="card">
+            <h2 class="label"><span>House rules</span></h2>
+            <ul class="rules">
+              <li>Searches, opens pages, uses a site's filters, compares</li>
+              <li><span>Ask out loud: “<span data-robot-name>{name}</span>, look up …”</span></li>
+              <li class="no">No accounts: he can't log in, order, book or send</li>
+              <li class="no">A web page can't make him do anything at home</li>
+            </ul>
+          </div>
+          </div>
+        </div>
+        <div class="stack">
+          <div class="card">
+            <h2 class="label"><span>Lookups</span><span class="sub" id="pastnote"></span></h2>
+            <div class="filters"><label for="pastq" class="visually-hidden">Search past lookups</label>
+              <input type="search" id="pastq" placeholder="Search past lookups…" autocomplete="off"></div>
+            <ul class="past" id="past"></ul>
+            <button type="button" class="astro more" id="pastclear" hidden>Clear the history</button>
+          </div>
+        </div>
+      </div>
     </div>
   </section>
 
@@ -783,7 +1057,7 @@
           <div class="set"><label class="check"><input type="checkbox" name="rocky.openers" aria-describedby="ophint"> Starts a conversation when you look at him</label>
             <p class="hint" id="ophint">After about 2 seconds, at most every 10 minutes, less often if nobody answers, and not within 5 minutes of a talk with him, unless it's to go on with that talk. Not while people are talking or music plays, not in the night hours, and not for an hour after "be quiet". Needs "Notice faces and waves".</p>
             <label class="check"><input type="checkbox" name="rocky.openers_asleep" aria-describedby="oahint"> Also while he sleeps</label>
-            <p class="hint" id="oahint">His camera comes on for a few seconds, about 5 times a minute, so he can take up to 15 seconds to notice you. It warms him up; he stops by himself at 70 °C.</p></div>
+            <p class="hint" id="oahint">His camera comes on for a few seconds, about 5 times a minute, so he can take up to 15 seconds to notice you. It warms him up; he stops by himself at 158 °F.</p></div>
           <div class="set"><label class="check"><input type="checkbox" name="vision.face_talker" aria-describedby="fthint"> Turn to whoever talks to him</label>
             <p class="hint" id="fthint">Spoken to with no one he knows in view, he looks round until he finds a face he recognizes, then stays on it. "Rocky, stop following me" turns it off; "look at us when we talk" turns it on.</p></div>
           <fieldset class="set"><legend class="k">Camera stream</legend>
@@ -1482,6 +1756,8 @@ const FaceKit = (() => {
     if (focus) tab.focus();
     placeTabGlow();
     store.set("rocky-tab", tab.id);
+    if (tab.id === "t-memory") renderMemory(status);
+    if (tab.id === "t-browser") renderOnline(status);
     if (tab.id === "t-settings") loadSettings();
     if (tab.id === "t-chars") loadChars();
     if (tab.id === "t-faces") loadFaces();
@@ -1618,7 +1894,7 @@ const FaceKit = (() => {
       words.heard = s.last_heard || ""; words.heardAt = performance.now();
     }
   }
-  const split = t => t.split(/\s+/).filter(Boolean);
+  const split = t => (t || "").split(/\s+/).filter(Boolean);
   function upto(text, frac) {   // the words of `text` reached `frac` of the way through saying it
     const ws = split(text), total = text.length || 1;
     let used = 0, n = 0;
@@ -1700,7 +1976,7 @@ const FaceKit = (() => {
     status.first_hello?.armed ? "Called off" : NAME + " is watching");
   $("hellotry").onclick = () => act("first_hello", { do: "practice" }, "Practicing");
   function renderHello(h) {
-    $("hellocard").hidden = !h;
+    $("hellocard").hidden = !h || (h.done && !h.armed);   // done: no need for it any more
     if (!h) return;
     const st = $("hellostate");
     st.textContent = h.armed ? mmss(h.left_s) + " left" : h.done ? "done" : "not yet";
@@ -1711,108 +1987,336 @@ const FaceKit = (() => {
       : (h.stopped ? `Stopped watching: ${h.stopped}. ` : "") + `One special greeting for ${h.name}, once. Practicing doesn't use it up.`;
   }
 
-  // ── long memory ────────────────────────────────────────────────────────
-  let memShown = ""; let memPeopleShown = "";
-  let memRoutinesShown = "";
-  function renderRoutines(h) {
-    const ul = $("memroutines");
-    if (!h || !h.on) { ul.replaceChildren(); memRoutinesShown = ""; return; }
-    const key = h.routines.map(r => r.key).join("|");
-    if (key === memRoutinesShown) return;
-    memRoutinesShown = key;
-    ul.replaceChildren(...h.routines.map(r => {
-      const li = document.createElement("li"), span = document.createElement("span"), b = document.createElement("button");
-      span.textContent = r.text; b.type = "button"; b.textContent = "Don't offer";
-      b.onclick = () => act("memory", { routine: r.key }, "He won't bring that up");
-      li.append(span, " ", b); return li;
-    }));
-    if (!h.routines.length) {
-      const li = document.createElement("li");
-      li.textContent = "Nothing yet: it takes the same thing at about the same time on 3 different days (" + h.logged + " things logged).";
-      ul.append(li);
-    }
+  // ── the Memory and Browser pages ───────────────────────────────────────
+  function el(tag, cls, ...kids) {   // text goes in as text, never as HTML: some of it comes from the web
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    e.append(...kids.filter(k => k != null && k !== ""));
+    return e;
   }
+  function button(cls, text, onclick, label) {
+    const b = el("button", cls, text); b.type = "button"; b.onclick = onclick;
+    if (label) { b.setAttribute("aria-label", label); b.title = label; }
+    return b;
+  }
+  const pressed = (b, on) => { b.setAttribute("aria-pressed", !!on); return b; };
+  const count = (n, one, many) => n + " " + (n === 1 ? one : many || one + "s");
+  const dateOf = t => new Date(t * 1000);
+  const clockOf = t => dateOf(t).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  function daysAgo(t) { const a = dateOf(t), b = new Date(); a.setHours(0, 0, 0, 0); b.setHours(0, 0, 0, 0); return Math.round((b - a) / 86400000); }
+  function dayName(t) {
+    const n = daysAgo(t), d = dateOf(t);
+    return n === 0 ? "Today" : n === 1 ? "Yesterday" : d.toLocaleDateString([], { weekday: "short", month: "short", day: "numeric",
+      ...(n < 300 ? {} : { year: "numeric" }) });
+  }
+  const inText = t => dayName(t).replace(/^(Today|Yesterday)$/, w => w.toLowerCase());
+  const money = usd => "$" + (usd || 0).toFixed(2);
+  const stat = (k, v, sub, hot) => el("div", "", el("dt", "k", k), el("dd", hot ? "hot" : "", v), el("dd", "", sub));
+  const onPage = id => !$(id).hidden;
+  // redraws a part only when what it shows changed, so hover, focus and scrolling stay put
+  const drawn = {};
+  function redraw(part, data, draw) { const key = JSON.stringify(data) + new Date().getDate(); if (drawn[part] !== key) { drawn[part] = key; draw(); } }
 
-  function renderMemory(m) {
-    $("memcard").hidden = !m || !m.on;
-    if (!m || !m.on) return;
-    const items = [...m.notes.map(n => ({ id: n.id, at: n.confirmed || n.created,
-                     text: (n.kind === "lesson" ? "Lesson, " : "") + (n.about === "household" ? "Household" : n.about)
-                           + (n.private ? ": a private note" : ": " + n.text) })),
-                   ...m.summaries.map(x => ({ id: x.id, at: x.at,
-                     text: new Date(x.at * 1000).toLocaleDateString() + " talk with " + ((x.people || []).join(", ") || "someone")
-                           + (x.private ? ": private" : ": " + x.text) }))].sort((a, b) => b.at - a.at);
-    $("memstate").textContent = (m.mode === "full" ? "full: " : "only when asked: ") + m.notes.length + " notes"
-      + (m.mode === "full" || m.summaries.length ? ", " + m.summaries.length + " talks" : "");
-    const day = t => t ? new Date(t * 1000).toLocaleDateString() : "";
-    const ppl = (m.people || []).map(p => {
-      const mine = m.notes.filter(n => n.about.toLowerCase() === p.name.toLowerCase());
-      const likes = mine.filter(n => n.kind === "like" && !n.private).map(n => n.text);
-      const follow = mine.filter(n => n.kind === "follow_up" && !n.private).map(n => n.text);
-      const hidden = mine.filter(n => n.private).length;
-      return { name: p.name, kind: p.kind, text: [
-        p.name + (p.relation ? " (" + p.relation + ")" : "") + (p.kind === "guest" ? ", guest" : ""),
-        p.kind === "owner" ? "built Rocky" : p.first_met ? "met " + day(p.first_met) : "not met yet",
-        p.last_talked ? "last talked " + day(p.last_talked) : "",
-        likes.length ? "likes: " + likes.join("; ") : "",
-        follow.length ? "follow up: " + follow.join("; ") : "",
-        mine.length - likes.length - follow.length - hidden > 0 ? (mine.length - likes.length - follow.length - hidden) + " other notes" : "",
-        hidden ? hidden + " private" : "",
-        "face: " + (p.face_photos ? p.face_photos + " photos" : "no photos") + (p.face_learned ? " + learned" : ""),
-        "voice: " + (p.voice ? "known" : "not taught")].filter(Boolean).join(" · ") };
+  // ── memory ─────────────────────────────────────────────────────────────
+  const HOME = "household";
+  const KIND = { fact: "Fact", like: "Likes", follow_up: "Follow up", date: "Date", lesson: "Lesson", talk: "Talk" };
+  const mem = { who: null, kind: "all", q: "", shown: 12 };
+  const same = (a, b) => (a || "").toLowerCase() === (b || "").toLowerCase();
+  const monthDay = n => new Date(2000, n.month - 1, n.day).toLocaleDateString([], { month: "long", day: "numeric" });
+  const noteText = n => n.private ? "A private note" : n.text + (n.kind === "date" && n.month ? " (" + monthDay(n) + ")" : "");
+  const notesOn = (m, name) => m.notes.filter(n => same(n.about, name));
+  function forgetNote(id) { act("memory", { delete: id }, "Deleted"); }
+
+  function renderMemory(s) {
+    if (!onPage("p-memory")) return;
+    const m = s && s.memory, off = $("memoff");
+    $("membody").hidden = !m || !m.on; off.hidden = !!(m && m.on);
+    if (!m || !m.on) { off.textContent = m ? "His long memory is off: MEMORY=off in server/.env." : "He's offline. What he remembers shows here once the server runs."; return; }
+    const h = s.habits && s.habits.on ? s.habits : null, st = s.study && s.study.on ? s.study : null, people = m.people || [];
+    redraw("memstats", [people.length, people.filter(p => p.first_met).length, m.notes.length, m.summaries, m.mode, h && h.routines.length, h && h.logged, st && st.lessons.length, st && st.heard_as.length], () => {
+      const met = people.filter(p => p.first_met || p.kind === "owner").length, lessons = st ? st.lessons.length + st.heard_as.length : 0;
+      const last = m.summaries.length ? Math.max(...m.summaries.map(x => x.at)) : 0;
+      $("memstats").replaceChildren(
+        stat("People met", String(met), people.length > met ? count(people.length - met, "more to meet", "more to meet") : "everyone he knows of"),
+        stat("Notes", String(m.notes.length), m.mode === "full" ? "picked up as you talk" : "only what you ask him to keep"),
+        stat("Talks", String(m.summaries.length), last ? "latest " + inText(last) : "none yet"),
+        ...(h ? [stat("Routines", String(h.routines.length), "from " + count(h.logged, "thing") + " you asked")] : []),
+        ...(st ? [stat("Lessons", String(lessons), "from his own mistakes")] : []));
     });
-    const pkey = ppl.map(p => p.text).join("|");
-    if (pkey !== memPeopleShown) {
-      memPeopleShown = pkey;
-      $("mempeople").replaceChildren(...ppl.map(p => {
-        const li = document.createElement("li"), span = document.createElement("span"), b = document.createElement("button");
-        span.textContent = p.text; b.type = "button"; b.textContent = "Delete";
-        const keeps = p.kind === "guest" ? "Their voice, the pictures he took of them and what he learned of their face go too; photos you added stay."
-          : "Their voice and face stay. To delete a voice, they say: Hey Rocky, forget my voice.";
-        b.onclick = () => { if (confirm("Delete " + p.name + "'s profile and everything Rocky remembers about them?\n\n" + keeps))
-          act("memory", { person: p.name }, "Deleted " + p.name + "'s profile and memories"); };
-        li.append(span, " ", b); return li;
-      }));
-    }
-    const key = items.map(i => i.id).join();
-    if (key === memShown) return;   // only redraw when something changed
-    memShown = key;
-    const ul = $("memlist");
-    ul.replaceChildren(...items.map(i => {
-      const li = document.createElement("li"), span = document.createElement("span"), b = document.createElement("button");
-      span.textContent = i.text; b.type = "button"; b.textContent = "Delete";
-      b.onclick = () => act("memory", { delete: i.id }, "Deleted");
-      li.append(span, " ", b); return li;
-    }));
-    if (!items.length) { const li = document.createElement("li"); li.textContent = "Nothing remembered yet."; ul.append(li); }
+    if (mem.who !== HOME && !people.some(p => p.name === mem.who)) mem.who = (people.find(p => p.kind === "owner") || people[0] || { name: HOME }).name;
+    redraw("stars", [people, m.notes.map(n => n.about), mem.who], () => drawStars(m, people));
+    redraw("dossier", [people, m.notes, m.summaries, mem.who], () => drawDossier(m, people.find(p => p.name === mem.who)));
+    $("routinecard").hidden = !h;
+    if (h) redraw("routines", [h.routines, h.logged], () => drawRoutines(h));
+    redraw("journal", [m.notes, m.summaries, mem.kind, mem.q, mem.shown], () => drawJournal(m));
+    renderStudy(st); renderLearning(s.learning); renderClips(s.clips);
   }
 
-  // ── nightly study ──────────────────────────────────────────────────────
-  let studyShown = "";
-  function renderStudy(st) {
-    $("studycard").hidden = !st || !st.on;
-    if (!st || !st.on) return;
-    const items = [...st.lessons.map(x => ({ id: x.id, text: x.text })),
-                   ...st.heard_as.map(x => ({ id: x.id, text: "Hears \u201c" + x.heard + "\u201d, means \u201c" + x.meant + "\u201d" }))];
-    const reports = [...(st.reports || [])].reverse();
-    $("studystate").textContent = reports.length ? "last studied " + reports[0].date : "no day studied yet";
-    const key = items.map(i => i.id).join() + "|" + reports.map(r => r.date + r.at).join();
-    if (key === studyShown) return;
-    studyShown = key;
-    $("studyreports").replaceChildren(...reports.map(r => {
-      const li = document.createElement("li");
-      li.textContent = r.date + ": " + r.score + ((r.suggestions || []).length ? " Suggestions: " + r.suggestions.join(" ") : "");
-      return li;
-    }));
-    const ul = $("studylist");
-    ul.replaceChildren(...items.map(i => {
-      const li = document.createElement("li"), span = document.createElement("span"), b = document.createElement("button");
-      span.textContent = i.text; b.type = "button"; b.textContent = "Delete";
-      b.onclick = () => act("study", { delete: i.id }, "Deleted");
-      li.append(span, " ", b); return li;
-    }));
-    if (!items.length) { const li = document.createElement("li"); li.textContent = "No lessons yet."; ul.append(li); }
+  const RINGS = [["today", .19, -25], ["this week", .29, 155], ["longer ago", .385, 50], ["not met yet", .455, 22]];   // name, size, where its first star sits (degrees)
+  const ringOf = p => p.last_talked ? (daysAgo(p.last_talked) < 1 ? 0 : daysAgo(p.last_talked) < 7 ? 1 : 2) : p.first_met || p.kind === "owner" ? 2 : 3;
+  const SQUASH = .84;    // the rings lie a little flat, like the galaxy behind the page
+  function drawStars(m, people) {
+    const box = $("starchart"), had = box.contains(document.activeElement) ? document.activeElement.dataset.who : null;
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", "0 0 100 100"); svg.setAttribute("preserveAspectRatio", "none"); svg.setAttribute("aria-hidden", "true");
+    const names = [];
+    RINGS.forEach(([name, r], i) => {
+      const e = document.createElementNS(svg.namespaceURI, "ellipse");
+      for (const [k, v] of Object.entries({ cx: 50, cy: 50, rx: r * 100, ry: r * 100 * SQUASH })) e.setAttribute(k, v);
+      if (i === 3) e.setAttribute("class", "far");
+      svg.append(e);
+      const n = el("span", "ringname", name); n.style.left = "50%"; n.style.top = 50 - r * 100 * SQUASH + "%"; names.push(n);
+    });
+    const home = pressed(button("star home", el("span", "sun", el("i"), el("i")), () => pickWho(HOME), NAME + ": about your home"), mem.who === HOME);
+    home.style.left = home.style.top = "50%"; home.dataset.who = HOME;
+    const stars = people.map(p => {
+      const ring = ringOf(p), mates = people.filter(x => ringOf(x) === ring), [, r, at] = RINGS[ring];
+      const a = (at + 360 * mates.indexOf(p) / mates.length) * Math.PI / 180, n = notesOn(m, p.name).length;
+      const orbit = el("span", "orbit", ...Array.from({ length: Math.min(n, 16) }, (_, i) => {
+        const dot = el("i"); dot.style.setProperty("--a", i * 137.5 + "deg"); dot.style.setProperty("--d", 14 + (i % 3) * 3.5 + "px"); return dot; }));
+      const b = pressed(button("star" + (ring === 3 ? " unmet" : ""), el("span", "sun", orbit), () => pickWho(p.name)), mem.who === p.name);
+      b.append(el("b", "", p.name), el("small", "", p.kind === "guest" ? "guest" : p.relation || (p.kind === "owner" ? "built him" : "")));
+      b.style.left = 50 + Math.cos(a) * r * 100 + "%"; b.style.top = 50 + Math.sin(a) * r * 100 * SQUASH + "%";
+      b.style.setProperty("--s", 11 + Math.min(n, 10) * .7 + "px"); b.dataset.who = p.name;
+      b.title = `${p.name}: ${RINGS[ring][0]}, ${count(n, "note")}`;
+      return b;
+    });
+    box.replaceChildren(svg, ...names, home, ...stars);
+    if (had) [home, ...stars].find(b => b.dataset.who === had)?.focus();
   }
+  function pickWho(name) { mem.who = name; renderMemory(status); }
+
+  function noteLines(notes) {
+    return el("ul", "lines-list", ...notes.map(n => el("li", "", el("span", n.private ? "from" : "", noteText(n)), button("x", "×", () => forgetNote(n.id), "Delete this note"))));
+  }
+  function drawDossier(m, p) {
+    const notes = notesOn(m, p ? p.name : HOME).slice().reverse(), box = $("dossier"), out = [];
+    out.push(el("h2", "label", el("span", "", p ? "Profile" : "Your home")));
+    if (p) {
+      out.push(el("div", "who-head", el("h3", "", p.name), el("span", "", p.kind === "owner" ? "built " + NAME : p.kind === "guest" ? "guest" + (p.relation ? ", " + p.relation : "") : p.relation || "")));
+      const talks = m.summaries.filter(x => (x.people || []).some(n => same(n, p.name))).length;
+      const fact = (k, v, no) => el("div", "", el("dt", "k", k), el("dd", no ? "no" : "", v));
+      out.push(el("dl", "facts",
+        fact("Last talked", p.last_talked ? dayName(p.last_talked) : "not yet", !p.last_talked),
+        p.kind === "owner" ? fact("Talks he kept", String(talks), !talks) : fact("First met", p.first_met ? dayName(p.first_met) : "not yet", !p.first_met),
+        fact("Face", p.face_photos ? count(p.face_photos, "photo") + (p.face_learned ? ", still learning" : "") : p.face_learned ? "learned from seeing them" : "no photos yet", !p.face_photos && !p.face_learned),
+        fact("Voice", p.voice ? "knows it" : "not taught yet", !p.voice)));
+    } else out.push(el("div", "who-head", el("h3", "", "Everyone at home"), el("span", "", "things that aren't about one person")));
+    for (const [kind, title] of [["date", "Dates"], ["like", "Likes"], ["follow_up", "To pick up next time"], ["fact", "Good to know"], ["lesson", "How to treat them"]]) {
+      const some = notes.filter(n => !n.private && (KIND[n.kind] ? n.kind : "fact") === kind);
+      if (some.length) out.push(el("h3", "group", title), noteLines(some));
+    }
+    const secret = notes.filter(n => n.private);
+    if (secret.length) out.push(el("h3", "group", "Private, " + (p ? "only for " + p.name : "hidden here")), noteLines(secret));
+    if (!notes.length) out.push(el("p", "empty", !p ? "Nothing about your home yet." : ringOf(p) === 3 ? `He knows ${p.name} by name. The rest starts when they talk.` : `No notes about ${p.name} yet.`));
+    if (p) out.push(el("div", "dossier-foot", button("astro", "Delete " + p.name + "'s profile", () => {
+      const keeps = p.kind === "guest" ? "Their voice, the pictures he took of them and what he learned of their face go too; photos you added stay."
+        : "Their voice and face stay. To delete a voice, they say: Hey " + NAME + ", forget my voice.";
+      if (confirm("Delete " + p.name + "'s profile and everything " + NAME + " remembers about them?\n\n" + keeps))
+        act("memory", { person: p.name }, "Deleted " + p.name + "'s profile and memories");
+    })));
+    box.replaceChildren(...out);
+  }
+
+  const DOES = { home: "Home", apple_tv: "Apple TV", music: "Music", play_music: "Music", run_shortcut: "Shortcut", open_app: "Open", media: "Playback", weather: "Weather",
+    count_days: "Days until", focus_mode: "Focus", watch_for: "Watch for something", dance: "Dance", draw: "Drawing", search_web: "Web search", open_website: "Website",
+    computer_volume: "Volume", pictionary: "Pictionary" };
+  function routineName(what) {
+    if (what === "arrived") return "Shows up";
+    const [ability, ...rest] = what.split(": "), args = rest.join(": ").replace(/_/g, " ");
+    return (DOES[ability] || ability.replace(/_/g, " ")) + (args ? ": " + args : "");
+  }
+  function drawRoutines(h) {
+    $("routinenote").textContent = h.routines.length ? "at most one offer each, never done without you" : "";
+    if (!h.routines.length) {
+      $("routines").replaceChildren(el("p", "empty", `Nothing yet. It takes the same request at about the same time on 3 different days; he has logged ${count(h.logged, "request")} so far.`)); return; }
+    const hours = el("div", ""); ["midnight", "6 AM", "noon", "6 PM", "midnight"].forEach((t, i) => { const x = el("span", "", t); x.style.left = i * 25 + "%"; hours.append(x); });
+    const ghost = button("", "Don't offer", null); ghost.style.visibility = "hidden"; ghost.style.height = "0"; ghost.style.padding = "0 14px"; ghost.tabIndex = -1;
+    $("routines").replaceChildren(el("div", "r hours", el("span"), hours, el("span"), ghost),
+      ...h.routines.slice().sort((a, b) => a.minute - b.minute).map(r => {
+        const at = r.minute / 1440 * 100, mark = el("i"), when = el("em", "", new Date(2000, 0, 1, 0, Math.round(r.minute)).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }));
+        mark.style.left = at + "%"; if (at > 70) when.style.right = `calc(${100 - at}% + 14px)`; else when.style.left = `calc(${at}% + 14px)`;
+        const row = el("div", "r", el("div", "", routineName(r.what), el("small", "", (r.who || "Anyone") + ", " + (r.weekend ? "weekends" : "weekdays"))),
+          el("div", "track", mark, when), el("small", "often", `${r.days} of the last ${r.of} days`),
+          button("", "Don't offer", () => act("memory", { routine: r.key }, "He won't bring that up")));
+        row.title = r.text; return row;
+      }));
+  }
+
+  const JOURNAL = [["all", "All"], ["talk", "Talks"], ["fact", "Facts"], ["like", "Likes"], ["follow_up", "Follow-ups"], ["date", "Dates"], ["lesson", "Lessons"]];
+  function drawJournal(m) {
+    const all = [...m.notes.map(n => ({ id: n.id, at: n.confirmed || n.created, kind: KIND[n.kind] ? n.kind : "fact", who: same(n.about, HOME) ? "Home" : n.about, text: noteText(n), secret: n.private })),
+                 ...m.summaries.map(x => ({ id: x.id, at: x.at, kind: "talk", who: (x.people || []).join(", ") || "someone", text: x.private ? "A private talk" : x.text, secret: x.private }))]
+      .sort((a, b) => b.at - a.at);
+    if (mem.kind !== "all" && !all.some(i => i.kind === mem.kind)) mem.kind = "all";
+    const kinds = $("journalkinds"), had = kinds.contains(document.activeElement);
+    kinds.replaceChildren(...JOURNAL.filter(([k]) => k === "all" || all.some(i => i.kind === k)).map(([k, name]) =>
+      pressed(button("chip", name, () => { mem.kind = k; mem.shown = 12; renderMemory(status); }), mem.kind === k)));
+    if (had) kinds.querySelector("[aria-pressed=true]")?.focus();
+    const q = mem.q.toLowerCase(), found = all.filter(i => (mem.kind === "all" || i.kind === mem.kind) && (!q || (i.text + " " + i.who).toLowerCase().includes(q)));
+    $("journalnote").textContent = found.length === all.length ? count(all.length, "entry", "entries") : `${found.length} of ${all.length}`;
+    const out = []; let day = "", ul;
+    for (const i of found.slice(0, mem.shown)) {
+      if (dayName(i.at) !== day) { day = dayName(i.at); ul = el("ul"); out.push(el("h3", "", day), ul); }
+      ul.append(el("li", i.kind === "talk" ? "talk" : "", el("span", "kind" + (i.kind === "talk" ? " lit" : ""), KIND[i.kind]),
+        el("div", "", el("p", i.secret ? "secret" : "", i.text), el("p", "meta", i.who + ", " + clockOf(i.at))), button("x", "×", () => forgetNote(i.id), "Delete this")));
+    }
+    if (!out.length) out.push(el("p", "empty", all.length ? "Nothing like that." : "Nothing remembered yet. Talk to him, or say “remember that…”."));
+    $("journal").replaceChildren(...out);
+    $("journalmore").hidden = found.length <= mem.shown;
+  }
+  $("journalq").oninput = ev => { mem.q = ev.target.value.trim(); mem.shown = 12; renderMemory(status); };
+  $("journalmore").onclick = () => { mem.shown += 20; renderMemory(status); };
+
+  function renderStudy(st) {
+    $("studycard").hidden = !st;
+    if (st) redraw("study", st, () => {
+      const reports = (st.reports || []).slice().reverse(), last = reports[0], days = [], most = Math.max(1, ...reports.map(r => (r.counts || {}).requests || 0));
+      const named = d => new Date(d + "T12:00").toLocaleDateString([], { month: "short", day: "numeric" });
+      $("studystate").textContent = last ? "last studied " + named(last.date) : "";
+      for (const r of reports) {
+        const c = r.counts || {}, asked = c.requests || 0, right = Math.max(0, asked - (c.corrections || 0) - (c.repeats || 0) - (c.not_understood || 0));
+        const bar = el("span", "bar"), fill = el("i"); bar.style.width = asked / most * 100 + "%"; fill.style.width = (asked ? right / asked * 100 : 0) + "%"; bar.append(fill);
+        const n = el("span", "n", asked ? `${right} of ${asked} right` : "no requests"); n.title = bar.title = r.score;
+        days.push(el("span", "d", named(r.date)), bar, n);
+      }
+      $("studydays").replaceChildren(...(days.length ? [el("div", "days", ...days), el("p", "hint", last.score)] : [el("p", "empty", "He hasn't studied a day yet. The first one is done tonight.")]));
+      const items = [...st.lessons.map(x => [x.id, el("span", "", x.text)]), ...st.heard_as.map(x => [x.id, el("span", "", `Hears “${x.heard}”, means “${x.meant}”`)])];
+      $("studylist").replaceChildren(...items.map(([id, span]) => el("li", "", span, button("x", "×", () => act("study", { delete: id }, "Deleted"), "Delete this lesson"))));
+      if (!items.length) $("studylist").append(el("li", "", el("span", "from", "No lessons yet.")));
+      const ideas = reports.flatMap(r => r.suggestions || []);
+      $("studysuggest").replaceChildren(...(ideas.length ? [el("h3", "group", "His suggestions for you"), el("ul", "lines-list", ...ideas.map(t => el("li", "", el("span", "", t))))] : []));
+    });
+  }
+  // (both from the learning version: nothing shows without it)
+  function renderLearning(l) {
+    $("learnbox").hidden = !l || !l.on;
+    if (l && l.on) redraw("learning", l.tasks, () => $("learnlist").replaceChildren(...(l.tasks || []).map(t => el("li", "", el("span", "", t.says || t.task + ": collecting examples, not trained yet.")))));
+  }
+  function renderClips(c) {
+    $("clipscard").hidden = !c || !c.on;
+    if (c && c.on) redraw("clips", c, () => {
+      const names = Object.keys(c.people || {}).sort();
+      $("clipsstate").textContent = `${c.mb} of ${c.max_mb} MB, kept ${c.keep_days} days`;
+      $("clipsall").hidden = !names.length;
+      $("clipslist").replaceChildren(...names.map(n => { const p = c.people[n];
+        return el("li", "", el("span", "", `${n}: ${count(p.clips, "clip")}, ${(p.seconds / 60).toFixed(1)} minutes`, p.corrected ? el("span", "from", `, ${p.corrected} with corrected words`) : ""),
+          button("x", "×", () => { if (confirm(`Delete all of ${n}'s sound clips?`)) act("clips", { delete: n }, `Deleted ${n}'s clips`); }, `Delete ${n}'s clips`)); }));
+      if (!names.length) $("clipslist").append(el("li", "", el("span", "from", "No clips kept yet.")));
+    });
+  }
+  $("clipsall").onclick = () => { if (confirm("Delete every sound clip " + NAME + " has kept?")) act("clips", { delete: "all" }, "Deleted all clips"); };
+
+  // ── browser ────────────────────────────────────────────────────────────
+  const web = { items: [], changed: null, asking: false, pick: null, q: "", jobAt: 0 };   // pick: the lookup on his screen (null = what he's doing now, or the newest)
+  async function loadLookups(o) {
+    if (o.changed === undefined) { web.items = o.last ? [{ id: "last", ...o.last }] : []; return; }   // a brain from before the history
+    if (web.asking || web.changed === o.changed) return;
+    web.asking = true;
+    const asked = o.changed;
+    try { const j = await post("/api/online", { do: "history" }); web.items = j.items; web.changed = j.changed; }
+    catch (e) { web.changed = asked; toast(e.message, true); }   // (not again and again)
+    finally { web.asking = false; }
+    renderOnline(status);
+  }
+  function renderOnline(s) {
+    const o = s && s.online, now = o && o.now;
+    $("t-browser").classList.toggle("busy", !!now);
+    if (!onPage("p-browser")) return;
+    $("webbody").hidden = !o; $("weboff").hidden = !!(o && o.on);
+    if (!o) { $("weboff").textContent = "He's offline. What he looked up shows here once the server runs."; return; }
+    if (!o.on) $("weboff").textContent = "Looking things up is off: it needs an Anthropic key and ONLINE=on in server/.env.";
+    loadLookups(o);
+    if (now && now.since !== web.jobAt) { web.jobAt = now.since; web.pick = null; }
+    const old = o.changed === undefined;
+    $("lookform").className = "address" + (o.on ? " ready" : "") + (now ? " busy" : "");
+    $("lookbtn").hidden = !!now; $("lookbtn").disabled = $("looktask").disabled = !o.on || old; $("lookstop").hidden = !now || old;
+    $("lookbrowse").hidden = !o.browser; if (o.limit_usd) $("looklimit").textContent = money(o.limit_usd);
+    const items = web.items, week = items.filter(i => daysAgo(i.at) < 7), month = items.filter(i => daysAgo(i.at) < 30);
+    redraw("webstats", [items.map(i => i.id), !!now, now && now.kind, o.on], () => {
+      const typical = kind => { const t = items.filter(i => i.kind === kind && !i.why && i.took).map(i => i.took).sort((a, b) => a - b); return t.length ? t[t.length >> 1] : 0; };
+      const quick = typical("search"), slow = typical("browser");
+      $("webstats").replaceChildren(
+        stat("Right now", now ? (now.kind === "browser" ? "Browsing" : "Searching") : o.on ? "Ready" : "Off", o.browser ? "search and his own browser" : "search only", now),
+        stat("This week", String(week.length), !week.length ? "no lookups" : week.some(i => i.why) ? week.filter(i => i.why).length + " came up empty" : "all answered"),
+        stat("Last 30 days", money(month.reduce((a, i) => a + (i.usd || 0), 0)), "about, on your Anthropic key"),
+        stat("Typical wait", quick || slow ? fmtTime(Math.round(quick || slow)) : "–", quick && slow ? "his browser: " + fmtTime(Math.round(slow)) : slow ? "in his browser" : "for a quick search"));
+    });
+    const pick = items.find(i => i.id === web.pick) || (now ? null : items[0]);
+    redraw("screen", [pick, pick ? 0 : now, o.on], () => drawScreen(pick, now));
+    if (!pick && now) $("screenmeta").textContent = fmtTime(Math.max(0, Math.round(Date.now() / 1000 - now.since)));
+    redraw("past", [items.map(i => i.id), web.q, pick && pick.id, now && now.task], () => drawPast(items, pick, now, old));
+    redraw("spend", items.map(i => i.id), () => drawSpend(items));
+  }
+  const site = u => { try { return new URL(u).hostname.replace(/^www\./, ""); } catch { return ""; } };
+  const pathOf = u => { try { const p = decodeURIComponent(new URL(u).pathname).replace(/\/$/, ""); return p.split("/").pop().replace(/[-_]+/g, " ").replace(/\.\w+$/, "") || "front page"; } catch { return "page"; } };
+  const trailList = trail => el("ol", "trail", ...trail.map(t => { const li = el("li", "", el("b", "", site(t.url)), t.title); li.title = t.url; return li; }));
+  function drawScreen(i, now) {
+    const box = $("screenbody"), out = [];
+    $("screen").classList.toggle("busy", !i && !!now);
+    $("screenkind").textContent = i ? (i.kind === "browser" ? "his browser" : "quick search") : now ? (now.kind === "browser" ? "in his browser" : "searching") : "nothing open";
+    $("screenmeta").textContent = i ? [dayName(i.at) + ", " + clockOf(i.at), i.took ? fmtTime(Math.round(i.took)) : "", i.usd != null ? "about " + money(i.usd) : ""].filter(Boolean).join("  ·  ") : "";
+    if (!i && !now) out.push(el("p", "answer none", "Nothing looked up yet. Type a question above, or ask him out loud."));
+    else if (!i) {
+      const radar = el("div", "radar"); radar.setAttribute("aria-hidden", "true");
+      out.push(el("h3", "", now.task), radar);
+      if ((now.trail || []).length) out.push(el("h4", "group", "Pages he opened"), trailList(now.trail));
+    } else {
+      out.push(el("h3", "", i.task));
+      if (i.why) out.push(el("p", "answer none", "He found nothing: " + i.why + "."));
+      else out.push(el("p", "answer", i.say));
+      // what belongs under it: "Name: what about it" makes a row, what he couldn't check stands apart
+      const rows = [], plain = [], caveats = [];
+      for (const line of (i.details || "").split("\n").map(l => l.trim()).filter(l => l && !/^(sources?|pages?):?$/i.test(l))) {
+        const m = line.match(/^([^:.]{2,60}):\s+(.+)$/);
+        if (/^(not checked|not confirmed|unchecked|(i )?could(n't| not) )/i.test(line)) caveats.push(line);
+        else if (m) rows.push(m); else plain.push(line);
+      }
+      if (rows.length) out.push(el("h4", "group", rows.length > 1 ? "Side by side" : "More about it"), el("dl", "compare", ...rows.map(m => el("div", "", el("dt", "", m[1]), el("dd", "", m[2])))));
+      out.push(...plain.map(t => el("p", "plain", t)), ...caveats.map(t => el("p", "caveat", t)));
+      const links = (i.links || []).filter(u => /^https?:\/\//.test(u) && site(u));
+      if (links.length) out.push(el("h4", "group", "Where it came from"), el("ul", "sources", ...links.map(u => {
+        const a = el("a", "", el("b", "", site(u)), el("small", "", pathOf(u)));
+        a.href = u; a.target = "_blank"; a.rel = "noopener noreferrer"; a.title = u; a.dataset.letter = site(u)[0]; return el("li", "", a); })));
+      if ((i.trail || []).length) out.push(el("h4", "group", "Pages he opened"), trailList(i.trail));
+    }
+    box.replaceChildren(...out);
+  }
+  function drawPast(items, pick, now, old) {
+    const q = web.q.toLowerCase(), found = items.filter(i => !q || [i.task, i.say, i.details].join(" ").toLowerCase().includes(q)), box = $("past"), top = box.scrollTop;
+    const row = (on, title, sub, go, del) => { const b = button("open", el("span", "", title), go); b.append(el("small", "", sub)); b.setAttribute("aria-current", !!on); return el("li", "", b, del); };
+    $("pastnote").textContent = found.length === items.length ? "" : `${found.length} of ${items.length}`;
+    box.replaceChildren(...(now && !q ? [row(!pick, now.task, "looking now…", () => { web.pick = null; renderOnline(status); })] : []),
+      ...found.map(i => row(pick && pick.id === i.id, i.task, [dayName(i.at) + ", " + clockOf(i.at), i.why ? "nothing found" : i.kind === "browser" ? "his browser" : "search"].join("  ·  "),
+        () => { web.pick = i.id; renderOnline(status); }, old ? null : button("x", "×", () => act("online", { do: "delete", id: i.id }, "Deleted"), "Delete this lookup"))));
+    if (!box.children.length) box.append(el("li", "", el("p", "empty", items.length ? "Nothing like that." : "No lookups yet.")));
+    box.scrollTop = top;
+    $("pastclear").hidden = !items.length || old;
+  }
+  function drawSpend(items) {
+    const days = Array.from({ length: 14 }, (_, k) => { const mine = items.filter(i => daysAgo(i.at) === 13 - k), d = new Date(); d.setDate(d.getDate() - 13 + k);
+      return { name: d.toLocaleDateString([], { month: "short", day: "numeric" }), usd: mine.reduce((a, i) => a + (i.usd || 0), 0), n: mine.length }; });
+    const most = Math.max(...days.map(d => d.usd)), total = days.reduce((a, d) => a + d.usd, 0);
+    if (!total) { $("spendbox").replaceChildren(el("p", "empty", "Nothing in the last 14 days.")); return; }
+    const say = el("p", "spendsay"), rest = `${money(total)} in all, for ${count(days.reduce((a, d) => a + d.n, 0), "lookup")}`; say.textContent = rest;
+    const top = days.findIndex(d => d.usd === most);
+    const plot = el("div", "spend", ...days.map((d, k) => {
+      const words = `${d.name}: ${money(d.usd)}, ${count(d.n, "lookup")}`, b = button("", "", null, words), bar = el("i"); b.title = "";
+      bar.style.height = d.usd / most * 76 + "%"; if (d.usd) b.append(bar);
+      if (k === top) { const t = el("span", "", money(d.usd)); t.style.bottom = "calc(76% + 3px)"; b.append(t); }
+      b.onmouseenter = b.onfocus = () => { say.textContent = words; }; b.onmouseleave = b.onblur = () => { say.textContent = rest; };
+      return b; }));
+    $("spendbox").replaceChildren(plot, el("p", "spendx", el("span", "", days[0].name), el("span", "", "today")), say);
+  }
+  $("pastq").oninput = ev => { web.q = ev.target.value.trim(); renderOnline(status); };
+  $("pastclear").onclick = () => { if (confirm("Delete every lookup in the history?")) act("online", { do: "clear" }, "History cleared"); };
+  $("lookstop").onclick = () => act("online", { do: "stop" }, "Stopped");
+  $("lookform").onsubmit = async ev => {
+    ev.preventDefault();
+    const task = $("looktask").value.trim(); if (!task) { $("looktask").focus(); return; }
+    try { await post("/api/online", { do: "look", task, how: document.querySelector("[name=lookhow]:checked").value, aloud: $("lookaloud").checked }); $("looktask").value = ""; toast("He's looking"); }
+    catch (e) { toast(e.message, true); }
+  };
 
   // ── focus mode ─────────────────────────────────────────────────────────
   const mmss = s => Math.floor(s / 60) + ":" + String(Math.floor(s % 60)).padStart(2, "0");
@@ -1886,6 +2390,7 @@ const FaceKit = (() => {
   function showOffline() {
     $("link").textContent = "—"; $("state").textContent = server.running ? "—" : "server off"; $("fps").textContent = "—"; $("temp").textContent = "—"; $("mic").textContent = "—";
     $("link").className = $("fps").className = $("temp").className = "v";
+    renderMemory(null); renderOnline(null);
     $("mood").innerHTML = '<span class="off">' + (server.running ? "no word from the brain" : "server stopped") + "</span>";
     $("bezel").className = "bezel dozing";
     mirrorFace({});
@@ -1899,34 +2404,18 @@ const FaceKit = (() => {
     }
     setTimeout(tick, server.running && liveTab() && !document.hidden ? 200 : 1500);
   }
-  let onlineSeen;   // the answer already on the page
-  function renderOnline(o) {
-    $("onlinecard").hidden = !o || !(o.on || o.last);
-    if (!o) return;
-    $("onlinestate").textContent = o.now ? (o.now.kind === "browser" ? "in his browser…" : "searching…") : o.on ? "ready" : "off";
-    const a = o.last, key = a ? a.at : 0;
-    if (key === onlineSeen) return;
-    onlineSeen = key;
-    $("onlinetask").textContent = a ? `${new Date(a.at * 1000).toLocaleString()}: ${a.task} (about $${a.usd.toFixed(2)})` : "Nothing yet.";
-    $("onlinesay").textContent = a ? a.say : "";
-    $("onlinemore").textContent = a ? a.details : "";
-    $("onlinelinks").replaceChildren(...(a ? a.links : []).filter(u => /^https?:\/\//.test(u)).map(u => {
-      const li = document.createElement("li"), l = document.createElement("a");
-      l.href = u; l.textContent = u.replace(/^https?:\/\/(www\.)?/, "").slice(0, 70); l.target = "_blank"; l.rel = "noopener noreferrer";
-      li.append(l); return li;
-    }));
-  }
   let pcSeen;   // the last computer action already shown (undefined until the first status)
   function render(s) {
     status = s;
     const pc = s.computer?.last;
     if (pc && pcSeen !== undefined && pc[1] !== pcSeen) toast(`${NAME} on your computer: ${pc[0]}`);
     pcSeen = pc ? pc[1] : null;
-    renderFocus(s.focus); renderHello(s.first_hello); renderMemory(s.memory); renderOnline(s.online); renderRoutines(s.habits); renderStudy(s.study);
+    renderFocus(s.focus); renderHello(s.first_hello); renderMemory(s); renderOnline(s);
     const linked = !!s.robot, fresh = s.frame_age_s != null && s.frame_age_s < 3;
     $("link").textContent = linked ? "on WiFi" : "not connected"; $("link").className = "v" + (linked ? " good" : " warn");
-    $("fps").textContent = fresh ? s.fps + " fps" : "no signal"; $("fps").className = "v" + (fresh ? "" : " warn");
-    $("temp").textContent = s.temperature_c != null ? s.temperature_c.toFixed(1) + " °C" : "—";
+    const resting = linked && !s.awake;      // asleep, his camera is off: nothing wrong
+    $("fps").textContent = fresh ? s.fps + " fps" : resting ? "resting" : "no signal"; $("fps").className = "v" + (fresh || resting ? "" : " warn");
+    $("temp").textContent = s.temperature_c != null ? Math.round(s.temperature_c * 9 / 5 + 32) + " °F" : "—";
     $("temp").className = "v" + (s.temperature_c > 75 ? " warn" : "");
     $("state").textContent = s.speaking ? "speaking" : s.thinking ? "thinking" : s.awake ? "awake" : "asleep";
     $("mic").textContent = !s.listening ? "off" : s.deaf ? "stopped, restarting" : s.mic === "robot" ? "robot mic"
@@ -1935,7 +2424,10 @@ const FaceKit = (() => {
     $("mic").title = s.mic_errors ? `${s.mic_errors} listening errors since the start: see the log` : "";
     $("awakenote").textContent = s.awake ? "dozes off in " + Math.max(0, Math.round(s.awake_for)) + " s" : "asleep · say hey " + NAME;
     $("viewport").classList.toggle("dark", !fresh); $("viewport").classList.toggle("speaking", !!s.speaking);
-    $("framenote").textContent = fresh ? "" : "no fresh frame";
+    $("framenote").textContent = fresh ? "" : resting ? "off while he sleeps" : "no fresh frame";
+    $("nocam").classList.toggle("resting", resting);
+    const words = resting ? "He's asleep, so his camera is off." : linked ? "Waiting for his camera…" : "No picture yet. The robot's camera streams once it connects.";
+    if ($("nocam").textContent !== words) $("nocam").textContent = words;
     const pan = s.pan ?? 0, tilt = s.tilt ?? 0;
     $("tiltlock").hidden = !s.tilt_locked;
     $("tiltcheck").disabled = $("tiltfree").disabled = !!s.neck_busy || !linked;

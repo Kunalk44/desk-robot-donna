@@ -76,10 +76,10 @@ class BrightenTests(unittest.TestCase):
 
 
 class FaintNameTests(unittest.TestCase):
-    def doubt(self, text: str, plain: str, level: float = 0.004, source: str = "robot") -> bool:
+    def doubt(self, text: str, plain: str, level: float = 0.004, source: str = "robot", background: float = 0.002) -> bool:
         e = ears.Ears.__new__(ears.Ears)
         e.source, e._faint, e._named_in = source, None, 0.0
-        e._segmenter = SimpleNamespace(level=level, started_at=5.0)
+        e._segmenter = SimpleNamespace(level=level, background=background, started_at=5.0)
         e.transcriber = SimpleNamespace(glance=lambda sound, hint: plain)
         e._check_faint(text, np.zeros(RATE, np.float32))
         return e.name_in_doubt(5.0)
@@ -89,6 +89,13 @@ class FaintNameTests(unittest.TestCase):
         self.assertTrue(self.doubt("Hey Rocky.", "I don't know."))
         self.assertFalse(self.doubt("Rocky, what time is it?", "Rocky, what time is it?"))
         self.assertFalse(self.doubt("Rocky.", "K. Rocky"))
+
+    def test_a_soft_call_in_a_quiet_room(self) -> None:
+        self.assertFalse(self.doubt("Rocky.", "Right.", level=0.0064, background=0.0013))      # a real one, refused
+        self.assertTrue(self.doubt("Rocky.", "Right.", level=0.0064, background=0.003))
+        self.assertTrue(self.doubt("Rocky.", "Right.", level=0.0050, background=0.0008))       # the false ones
+        self.assertFalse(self.doubt("Rocky, can you look up something?", "Right."))            # (no hint has that in it)
+        self.assertTrue(self.doubt("Rocky, Sam, Alex.", "Right."))
 
     def test_louder_calls_and_other_sentences_are_left_alone(self) -> None:
         self.assertFalse(self.doubt("Rocky.", "Right.", level=0.012))

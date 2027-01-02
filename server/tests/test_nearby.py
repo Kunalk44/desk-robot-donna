@@ -4,6 +4,7 @@ once, without talking over the question. No microphone, robot or model."""
 import asyncio
 import threading
 import time
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
@@ -125,6 +126,33 @@ class ConversationTests(unittest.TestCase):
             return await main._next_heard()
         with mock.patch.object(main, "heard", None):
             self.assertEqual(asyncio.run(go())[0], "and ten times ten")
+
+    def test_going_on_after_a_pause_is_one_question(self):
+        """"Quiet air purifiers." A breath. "Under $200." Once he waited 6 s with the rest, and answered it by itself."""
+        for why, pause, loud, show, joined in (("a breath", 1.0, NEAR, False, True), ("with the Apple TV on too", 1.0, NEAR, True, True),
+                                               ("the TV itself, softer", 1.0, NEAR * 0.4, True, False)):
+            self.model.reset_mock()
+            self.model.side_effect = [False, True]
+
+            async def go():
+                main.heard = asyncio.Queue()
+                now = time.time()
+                main.heard.put_nowait(("No, under $200.", now + pause, now + 3, now + 3, loud))
+                await main._answer("quiet air purifiers", now, now, now - 2, True)
+            with self.subTest(why), mock.patch.object(main, "heard", None), mock.patch.object(main, "_over_show", show), \
+                    mock.patch.object(main, "_meant", lambda *a: ""), mock.patch.object(main, "_last_said", (time.time(), NEAR)), \
+                    mock.patch.object(main, "_dropped_as_faraway", lambda *a: False):
+                asyncio.run(go())
+                self.assertEqual(self.asked()[-1], "quiet air purifiers" + (" No, under $200." if joined else ""))
+
+    def test_he_waits_while_they_go_on(self):
+        e = Ears.__new__(Ears)
+        for why, turn, open_, want in (("went on, still talking", (11.0, 0.02), True, True), ("went on, done already", (11.0, 0.02), False, True),
+                                       ("the same sentence", (8.0, 0.02), False, False), ("much later", (14.0, 0.02), False, False),
+                                       ("a TV, softer", (11.0, 0.005), True, False)):
+            e._last_turn = turn if not open_ else (8.0, 0.02)
+            e._segmenter = SimpleNamespace(talking=open_, started_at=turn[0], levels=[turn[1]] * 9)
+            self.assertEqual(e.goes_on(10.0, 0.02), want, why)
 
     def test_off_or_on_the_computers_mic_everything_counts(self):
         with mock.patch.object(config, "NEARBY_LEVEL", 0.0):

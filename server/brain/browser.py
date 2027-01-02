@@ -10,6 +10,9 @@ after. What it can't do, whatever a page or the model says, is checked here and 
   - No uploads, no downloads, no scripts of the model's own.
   - It stops after ONLINE_BROWSER_S, ONLINE_BROWSER_STEPS or ONLINE_BROWSER_USD (config.py), and gives what it has.
 
+While someone has the dashboard's Browser page open, it shows this browser live: Chrome's own small pictures of the tab
+he's on (online.Live). Nobody watching: one picture a step, so it costs the computer next to nothing.
+
 Runs headless (no window); ONLINE_BROWSER_SHOW=on in server/.env shows it at work. It uses the Google Chrome on this
 computer, or else Playwright's own (`playwright install chromium`).
 """
@@ -36,6 +39,8 @@ from playwright.sync_api import sync_playwright
 from . import config, online
 
 VIEW = {"width": 1280, "height": 800}
+PICTURE = {"format": "jpeg", "quality": 50, "maxWidth": 960, "maxHeight": 600}
+PICTURE_S = 0.2          # at least this long between two
 READ_MAX = 30_000        # characters of a page in one look (the tool allows 50,000)
 _SCHEME = re.compile(r"[a-z][a-z0-9+.-]*:", re.I)
 
@@ -133,6 +138,11 @@ class Browser(BetaAbstractBrowserToolset20260801):
         self.changes: list = []
         self.count = 0
         self.context = context
+        self.live = online.Live()    # what the dashboard shows of it
+        self.films: dict[str, object] = {}       # tab -> the connection its pictures come over
+        self.asked_at = 0.0          # when Chrome was last told to send the next one
+        self.filmed = ""             # the tab whose pictures are on
+        self.owed: list = []         # pictures not answered yet: Chrome sends the next one only after that
         context.set_default_timeout(8000)
         context.route("**/*", self._guard)
         context.route_web_socket("**/*", self._guard_socket)
@@ -177,10 +187,15 @@ class Browser(BetaAbstractBrowserToolset20260801):
         tab = f"tab_{self.count}"
         self.tabs[tab], self.active = page, tab
         page.on("dialog", self._dialog)
+        with contextlib.suppress(PageError):
+            film = self.context.new_cdp_session(page)
+            film.on("Page.screencastFrame", lambda shot: self._shot(tab, page, film, shot))
+            self.films[tab] = film
         page.on("close", lambda _: self._closed(tab))
 
     def _closed(self, tab: str) -> None:
         self.tabs.pop(tab, None)
+        self.films.pop(tab, None)
         if self.active == tab:
             self.active = next(reversed(self.tabs), "")
 
@@ -225,12 +240,75 @@ class Browser(BetaAbstractBrowserToolset20260801):
             raise ToolError("It's the only tab: navigate it instead.")
         self._page(input.tab_id, check=False).close()
 
+    # ── for the dashboard ──
+
+    def _shot(self, tab: str, page, film, shot: dict) -> None:
+        if tab == self.active and page.url != "about:blank" and self.hosts(page.url):
+            self.live.picture = (self.live.picture[0] + 1, shot["data"])
+        self.owed.append((film, shot["sessionId"]))
+        if self.live.watched() and time.monotonic() - self.asked_at > PICTURE_S:
+            self._next_shot()
+
+    def _next_shot(self) -> None:
+        owed, self.owed, self.asked_at = self.owed, [], time.monotonic()
+        for film, number in owed:
+            with contextlib.suppress(PageError):
+                film.send("Page.screencastFrameAck", {"sessionId": number})
+
+    def _show(self) -> None:
+        """After a step: the page's name for the trail, and a picture of how it looks now."""
+        page = self.tabs.get(self.active)
+        if page is None:
+            return
+        with contextlib.suppress(PageError):
+            self.live.opened(page.url, page.title())
+            if self.filmed != self.active:
+                if self.filmed in self.films:
+                    self.films[self.filmed].send("Page.stopScreencast")
+                self.filmed = self.active
+                page.bring_to_front()
+                self.films[self.active].send("Page.startScreencast", PICTURE)
+                page.wait_for_timeout(60)        # (pictures only arrive while Playwright is at work)
+            self._next_shot()
+            if self.live.watched():
+                page.wait_for_timeout(120)
+
+    def _point(self, page, place=None, x: float = 0, y: float = 0) -> None:
+        """Where he's about to press, for the picture."""
+        with contextlib.suppress(PageError):
+            if place is not None:
+                place.scroll_into_view_if_needed(timeout=1000)
+                box = place.bounding_box(timeout=1000)
+                if box is None:
+                    return
+                x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+            self.live.at = (round(x / VIEW["width"], 4), round(y / VIEW["height"], 4))
+
+    def _say(self, name: str, input) -> None:
+        """What he's doing, in plain words."""
+        get = lambda key: str(getattr(input, key, None) or "")
+        url = get("url")
+        self.live.do({
+            "navigate": {"back": "Going back", "forward": "Going forward", "reload": "Loading the page again"}.get(
+                url, f"Opening {online.site_key(self._full(url))[0]}"),
+            "find": f"Looking on the page for “{get('query')}”",
+            "scroll": f"Scrolling {get('scroll_direction')}", "scroll_to": "Scrolling", "wait": "Waiting for the page",
+            "new_tab": "Opening a new tab", "switch_tab": "Going to another tab", "close_tab": "Closing a tab",
+            "screenshot": "Looking at the page", "read_page": "Reading the page", "get_page_text": "Reading the page",
+        }.get(name, ""))
+        if name not in ("scroll", "screenshot", "read_page", "get_page_text", "find", "type", "key", "wait"):
+            self.live.at = None
+
     # ── going and looking ──
 
     def execute(self, context, name, input):
         print(f"  browser: {name} {str({k: v for k, v in input.to_dict().items() if k != 'tab_id'})[:160]}")
+        self._say(name, input)
+        self._next_shot()
         try:
-            return super().execute(context, name, input)
+            result = super().execute(context, name, input)
+            self._show()
+            return result
         except PageError as e:
             why = str(e).splitlines()[0][:200]
             print(f"  browser: {name} failed: {why}")
@@ -247,12 +325,13 @@ class Browser(BetaAbstractBrowserToolset20260801):
         self._landed(page)
         return BetaBrowserNavigateResult(url=page.url, title=page.title(), status=answer.status if answer else None)
 
-    @staticmethod
-    def _settle(page) -> None:
+    def _settle(self, page) -> None:
         """A moment for what a page loads after it opens; not for the last advertisement."""
         with contextlib.suppress(PageError):
             page.wait_for_timeout(300)      # (a press takes a moment to set off)
             page.wait_for_load_state("domcontentloaded", timeout=8000)
+            if self.live.watched():
+                self._next_shot()
             page.wait_for_load_state("networkidle", timeout=1500)
 
     def screenshot(self, context, input):
@@ -335,19 +414,28 @@ class Browser(BetaAbstractBrowserToolset20260801):
             frame = inner
         raise ToolError("Refused: can't tell where that would be typed.")
 
+    def _pressing(self, about: dict) -> None:
+        words = " ".join((about["words"] or [about["called"].split(" | ")[0]])[0].split())
+        self.live.do(f"Pressing “{words[:60]}”" if words else "Pressing something on the page")
+
     def _click(self, input, **how) -> None:
         page = self._page(input.tab_id)
         keys = [{"ctrl": "Control", "cmd": "Meta", "meta": "Meta", "shift": "Shift", "alt": "Alt"}.get(k, k)
                 for k in (getattr(input, "modifiers", None) or "").lower().split("+") if k]
         if input.target.type == "ref":
             place = self._ref(page, input.target.ref)
-            self._may_press(place.evaluate(_ABOUT))
+            about = place.evaluate(_ABOUT)
+            self._may_press(about)
+            self._pressing(about)
+            self._point(page, place)
             place.click(modifiers=keys or None, **how)
         else:
             x, y = input.target.x, input.target.y
             about = self._at(page.main_frame, x, y)
             if about is not None:
                 self._may_press(about)
+                self._pressing(about)
+            self._point(page, x=x, y=y)
             page.mouse.click(x, y, **how)
         self._settle(page)
 
@@ -391,6 +479,7 @@ class Browser(BetaAbstractBrowserToolset20260801):
                 self._settle(page)
             if line:
                 self._may_type(self._focused(page))
+                self.live.do(f"Typing “{line[:60]}”")
                 page.keyboard.type(line[:500])
 
     def _press(self, page, key: str) -> None:
@@ -418,6 +507,8 @@ class Browser(BetaAbstractBrowserToolset20260801):
         place = self._ref(page, input.target.ref)
         about = place.evaluate(_ABOUT)
         self._may_type(about)
+        self.live.do("Setting a choice on the page" if isinstance(input.value, bool) else f"Filling in “{str(input.value)[:60]}”")
+        self._point(page, place)
         if isinstance(input.value, bool):
             place.set_checked(input.value)
         elif about["type"].startswith("select"):
@@ -450,14 +541,17 @@ def opened(hosts: Hosts | None = None, **launch):
             chrome.close()
 
 
-def run(task: str, stop: threading.Event, api=None, open_browser=opened) -> online.Found:
+def run(task: str, stop: threading.Event, live: online.Live | None = None, api=None, open_browser=opened) -> online.Found:
     """One task, until there's an answer or the limits are reached. Blocking, minutes."""
     import anthropic
     api = api or online.client(90.0)
     place = online.where()
     usd, end, answer = 0.0, time.monotonic() + config.ONLINE_BROWSER_S, None
+    live = live or online.Live()
     with open_browser() as browser:
+        browser.live = live
         runner = api.beta.messages.tool_runner(
+            stream=True,
             model=config.ONLINE_MODEL, max_tokens=8000, max_iterations=config.ONLINE_BROWSER_STEPS,
             system=TASK + online.SYSTEM, output_config={"effort": "low"}, cache_control={"type": "ephemeral"},
             tools=[browser, {"type": "web_search_20260318", "name": "web_search", "max_uses": 5,
@@ -466,7 +560,8 @@ def run(task: str, stop: threading.Event, api=None, open_browser=opened) -> onli
                     "max_content_tokens": 8000}],
             messages=[{"role": "user", "content": f"Now: {time.strftime('%A %Y-%m-%d %H:%M')}.\n\n{task}"}])
         try:
-            for message in runner:
+            for stream in runner:
+                message = live.follow(stream, stop)
                 usd += online.cost(message.usage)
                 answer = message
                 if stop.is_set():
