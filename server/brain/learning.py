@@ -443,17 +443,23 @@ def reaction(question: str | None, stopped: bool, gap: float | None) -> str:
     return "follow_up" if question and gap is not None and gap <= 60 else "silence"
 
 
+def lengths(usual: float) -> list[str]:
+    """The answer lengths he may try, in seconds to say: today's, and two shorter. Never longer."""
+    return sorted({str(max(2, round(usual * f))) for f in (0.45, 0.7, 1.0)}, key=int)
+
+
 class Length:
-    """How many sentences an answer may have at most, learned per person and kind of thing asked. Never more than
-    today's limit: the options are 1 up to that. An answer that was talked over or met with "too long" counts against
-    the length it had; one that met "go on" counts against it too (too short); anything else counts for it."""
+    """How long an answer may take to say at most, learned per person and kind of thing asked. Never longer than
+    today's setting: the options are that and two shorter ones (`lengths`). An answer that was talked over or met
+    with "too long" counts against the length it was given; one that met "go on" counts against it too (too short);
+    anything else counts for it."""
 
     NAME = "answer_length"
 
     def __init__(self, bandit: Bandit) -> None:
         self.bandit = bandit
         self.lock = threading.Lock()
-        self.next_up: tuple[str, int] | None = None     # (situation, today's limit) for the answer being thought up
+        self.next_up: tuple[str, float] | None = None   # (situation, today's seconds) for the answer being thought up
         self.chosen: tuple[str, str] | None = None      # (situation, option) of that answer
         self.waiting: tuple[str, str, float, bool] | None = None   # ... of the last answer given, when, talked over
 
@@ -461,20 +467,23 @@ class Length:
     def live(self) -> bool:
         return ENABLED and self.NAME in LIVE
 
-    def asked(self, who: str | None, what: str, usual: int) -> None:
+    def asked(self, who: str | None, what: str, usual: float) -> None:
         with self.lock:
-            self.next_up, self.chosen = (f"{(who or 'someone').lower()}|{what}", int(usual)), None
+            self.next_up, self.chosen = (f"{(who or 'someone').lower()}|{what}", float(usual)), None
 
-    def limit(self) -> int | None:
-        """For the answer being thought up (thinking.py asks once per answer). None: today's limit."""
+    def limit(self) -> float | None:
+        """For the answer being thought up (thinking.py asks once per answer), in seconds. None: today's setting."""
         with self.lock:
             up = self.next_up
-        if up is None or not self.live or up[1] < 2:
+        if up is None or not self.live:
             return None
-        pick = self.bandit.choose(up[0], [str(n) for n in range(1, up[1] + 1)], usual=str(up[1]))
+        options = lengths(up[1])
+        if len(options) < 2:
+            return None
+        pick = self.bandit.choose(up[0], options, usual=options[-1])
         with self.lock:
             self.chosen = (up[0], pick)
-        return int(pick)
+        return float(pick)
 
     def said(self, stopped: bool, now: float | None = None) -> None:
         """The answer is out (or was talked over)."""
@@ -535,7 +544,7 @@ FOR_HIM = ["pictures", "with_face", "turned", "turned_share", "level_over_room",
 
 for_him = Task("for_him", FOR_HIM)
 ask_today = Bandit("ask_today")          # knowing.py: is now a good moment for a get-to-know question?
-length = Length(Bandit(Length.NAME))     # how many sentences, per person and kind of thing asked
+length = Length(Bandit(Length.NAME))     # how long an answer may take to say, per person and kind of thing asked
 TASKS = [for_him]
 BANDITS = [ask_today, length.bandit]
 

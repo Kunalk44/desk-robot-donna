@@ -211,26 +211,27 @@ class AnswerLength(Base):
         self.addCleanup(p.stop)
 
     def answer(self, who, what, met, stopped=False, at=T0):
-        self.length.asked(who, what, 3)
+        self.length.asked(who, what, 9.0)
         n = self.length.limit()
         self.length.said(stopped, now=at)
         return n, self.length.then(met, now=at + 5)
 
     def test_never_longer_than_today_and_mostly_today_at_first(self):
         picks = [self.answer("Alex", "question", None)[0] for _ in range(60)]
-        self.assertEqual(set(picks) - {1, 2, 3}, set())
-        self.assertGreater(picks.count(3), 30)
+        self.assertEqual(set(picks) - {4.0, 6.0, 9.0}, set())
+        self.assertGreater(picks.count(9.0), 30)
+        self.assertEqual(learning.lengths(9.0), ["4", "6", "9"])
 
     def test_talked_over_and_too_long_teach_him_shorter_for_that_person_only(self):
         for i in range(120):
-            self.length.asked("Alex", "question", 3)
+            self.length.asked("Alex", "question", 9.0)
             n = self.length.limit()
-            self.length.said(stopped=(n == 3 and i % 2 == 0), now=T0)
-            self.length.then("okay that is too long" if n == 3 and i % 2 else "thanks", now=T0 + 5)
+            self.length.said(stopped=(n == 9 and i % 2 == 0), now=T0)
+            self.length.then("okay that is too long" if n == 9 and i % 2 else "thanks", now=T0 + 5)
         picks = [self.answer("Alex", "question", "thanks")[0] for _ in range(40)]
-        self.assertLess(picks.count(3), 6)
+        self.assertLess(picks.count(9.0), 6)
         others = [self.answer("Sandra", "question", "thanks")[0] for _ in range(40)]
-        self.assertGreater(others.count(3), 15)                     # nothing was learned about her
+        self.assertGreater(others.count(9.0), 15)                     # nothing was learned about her
 
     def test_go_on_counts_against_a_short_answer(self):
         self.assertEqual(self.answer("Alex", "chat", "tell me more")[1], "more")
@@ -248,9 +249,9 @@ class AnswerLength(Base):
 
     def test_not_live_or_off_today_s_limit_stands(self):
         with mock.patch.object(learning, "LIVE", set()):
-            self.length.asked("Alex", "question", 3)
+            self.length.asked("Alex", "question", 9.0)
             self.assertIsNone(self.length.limit())
-        self.length.asked("Alex", "question", 1)
+        self.length.asked("Alex", "question", 2)
         self.assertIsNone(self.length.limit())                      # nothing shorter to try
         self.assertIsNone(self.length.then("hello"))                # nothing was chosen: nothing to settle
         with self.assertRaises(ValueError):

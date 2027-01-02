@@ -1576,7 +1576,10 @@ async def send_face_pack() -> None:
 def wants_camera(question: str) -> bool:
     """Does the question sound like it's about what Rocky can see? (config.CAMERA_WORDS, as whole words)"""
     q = " " + normalize(question) + " "
-    return any(f" {w} " in q for w in config.CAMERA_WORDS)
+    words = config.CAMERA_WORDS
+    if online.looks_online(question):      # "look at three air purifiers under $200": the rest of it may still be about seeing
+        words = [w for w in words if w not in ("look at", "take a look", "have a look")]
+    return any(f" {w} " in q for w in words)
 
 
 # ── Speaking ─────────────────────────────────────────────────────────────────
@@ -3090,10 +3093,10 @@ async def converse(question: str, ended_at: float | None = None, heard_at: float
     if spoken_at is not None:               # what the last answer met with, and how long this one may be (learning.py)
         met = learning.length.then(question)
         study.day.then(learning.reaction(question, False, time.time() - _answered_at) if met is None else met)
-        learning.length.asked(asked_by, learning.kind(question, bool(clear_request(question))), config.REPLY_MAX_SENTENCES)
+        learning.length.asked(asked_by, learning.kind(question, bool(clear_request(question))), config.REPLY_SECONDS)
     memory.context.in_view = [n for n in people.recognizer.here() if not people.recognizer.hides(n)]
     notes = " ".join(n for n in (faces_note, voice_note, personality.language_note(question), notes,
-                                  devices.unclear(question)) if n)
+                                  devices.unclear(question), online.hint(question) if not camera_wanted else "") if n)
     if notes:
         print("  " + notes)
     if hello and _hello_off:
@@ -4561,7 +4564,7 @@ async def main() -> None:
         extra_prompt=lambda: first_hello.persona() + memory.store.prompt(memory.context) + knowing.ability.hint()
         + study.study.prompt() + habits.store.prompt(memory.context))
     if learning.ENABLED:
-        brain.sentence_limit = learning.length.limit     # how long an answer may be, learned (learning.py)
+        brain.seconds_limit = learning.length.limit      # how long an answer may take to say, learned (learning.py)
     tracker = Tracker(eyes, lambda p, t, on: loop.call_soon_threadsafe(head_moves.put_nowait, (p, t, on)))
     tracker.tilt_locked = current_settings["rocky"]["tilt_locked"]
     tracker.on_tilt_lock = lambda: asyncio.run_coroutine_threadsafe(tilt_lock(True), loop)
