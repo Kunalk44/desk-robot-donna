@@ -2758,7 +2758,7 @@ HOME_VOICE = 0.20        # and the voice must be at least this much like one of 
 def home_everyday(spoken_at: float | None) -> bool:
     """What harms nobody (cozy, a light on, normal heat) he does for anyone who says his name, without asking who (as they
     wished, 2027-01-01). With the Apple TV on, the voice has to be at least a bit like one of the crew's: shows say things, too."""
-    if spoken_at is not None and spoken_at == _answer_turn:
+    if spoken_at is not None and spoken_at in (_answer_turn, _corrected_turn):
         return True              # (he asked, and they said yes, much louder than the show)
     if spoken_at is None or spoken_at >= _call_until:
         return False
@@ -4253,6 +4253,7 @@ ANSWER_ROOM = 2.0    # ... and this much louder than the room was: a show says "
 # "You want cozy mode, question?" "Say yes, I search now."
 _ASKS_BACK = re.compile(r"(?:\?|\bquestion[.!]?)\W*$|(?:^|[.!?,:]\s*)(?:say|tell me) (?:yes|no|which|when|what|how)\b[^.!?]*[.!?]*\s*$", re.IGNORECASE)
 _asked_until = 0.0   # until then he waits for the answer to what he asked
+_corrected_turn = -1.0     # the turn that put right what he had heard: "no, I said lamp on"
 _answer_turn = -1.0  # the turn that only counted as that, with a show on
 _reply_until = 0.0   # what someone begins to say until then answers what he just said
 _in_talk = False     # what he's answering was said to him, by a sign that holds when he sees: see lives_here()
@@ -4504,7 +4505,7 @@ def put_right(question: str) -> str:
 async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
     global awake_until, _called_at, _music_down_until, _guessing, _in_talk, _checking_until, _checks, _doubts, _unsure, _weak_at, _replies
     global _answer_turn, _asked_until
-    global _last_said, _last_question
+    global _last_said, _last_question, _corrected_turn
     _guessing = _in_talk = _unsure = False
     text, started_at, ended_at, heard_at, level = item
     opener.sound(ended_at)   # people are talking, to him or not
@@ -4547,8 +4548,13 @@ async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
         await voice_lesson(normalize(text), started_at)
         return
     if phrase_lesson.active:
-        await phrase_heard(text)
-        return
+        if await look_at_tv(0.5) and not woke and level < GOES_ON_LEVEL * _caller_level:
+            print(f"(heard the TV, likely: {level:.4f} loud, the call was {_caller_level:.4f}. Not learned)")
+            return
+        if phrase_lesson.phrase == "good night" or not asks_sleep(question or text, woke):
+            await phrase_heard(text)
+            return
+        phrase_lesson.end()      # ("Rocky, go to sleep")
     if focus.active:
         # A focus session: he answers nothing (talk to people, or to yourself), only "hey Rocky, stop focus".
         if woke and any(p in normalize(question) for p in config.FOCUS_STOP_PHRASES):
@@ -4617,7 +4623,8 @@ async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
     await _question_first()
     print(f"{config.HUMAN_NAME}: {text}")
     if question and (meant := corrected(question, started_at)):
-        question = text = meant
+        question = text = put_right(meant)
+        _unsure, _corrected_turn = False, started_at
     if question:
         _last_question = question, started_at
     eyes.last_heard = text

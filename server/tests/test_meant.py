@@ -275,6 +275,33 @@ class MeantTests(Listening):
                         self.assertFalse(main.home_allowed(turn, "Yes."))       # ... everything off, no
                 self.now += 100
 
+    def test_no_i_said_lamp_on(self):
+        """The corrected words are the request itself, without his name too; what harms nobody needs no voice for it."""
+        self.hear("Hey Rocky, live on.")
+        self.now += 20
+        with mock.patch.object(main.phrases.phrases, "add"), mock.patch.object(main.clips.store, "correct"):
+            self.hear("No, I said lamp on.", face=True, turned=True)
+            self.assertEqual(self.answered[-1].lower().strip("."), "lamp on")
+            self.assertFalse(main._unsure)
+            self.assertTrue(main.home_everyday(main._corrected_turn))
+            self.assertFalse(main.home_everyday(main._corrected_turn + 1))
+
+    def test_a_phrase_lesson_ignores_the_tv_and_ends_with_sleep(self):
+        tries, lesson = [], main.phrases.Lesson()
+
+        async def heard(text):
+            tries.append(text)
+        with mock.patch.multiple(main, phrase_lesson=lesson, phrase_heard=heard, _caller_level=LEVEL * 3, _over_show=True,
+                                 look_at_tv=mock.AsyncMock(return_value=True)):
+            main.awake_until = self.now + 60
+            lesson.begin("cozy mode", "")
+            self.hear("Closing the door.")              # a third as loud as the call was
+            self.assertEqual((tries, lesson.active), ([], True))
+            self.hear("Rocky, cosy mowed.")
+            self.assertEqual(len(tries), 1)
+            self.hear("Rocky, go to sleep.")
+            self.assertEqual((len(tries), lesson.active, main.awake_until), (1, False, 0.0))
+
     def test_his_own_questions_do_not_keep_a_talk_between_others_going(self):
         """A question of his waits longer for its answer (converse, ASKED_S), but not for ever."""
         sure = mock.Mock(guess=main.voices.Guess("Alex", 0.6, True, True))
