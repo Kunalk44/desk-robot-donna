@@ -3461,7 +3461,7 @@ async def _console_command(action: str, payload: dict) -> dict:
         else:
             raise ValueError("do must be arm, cancel or practice")
     elif action == "memory":
-        # the dashboard's Memory card: {"delete": "<id>"} deletes one note or summary; {"person": "<name>"} a profile
+        # the dashboard's Memory page: {"delete": "<id>"} deletes one note or summary; {"person": "<name>"} a profile
         if payload.get("person"):
             return {"deleted": delete_person(str(payload["person"]))}
         if payload.get("routine"):   # {"routine": "<key>"}: he never brings that one up again
@@ -3469,6 +3469,8 @@ async def _console_command(action: str, payload: dict) -> dict:
             return {}
         if not memory.store.delete(str(payload.get("delete") or "")):
             raise ValueError("no such memory (deleted already?)")
+    elif action == "online":
+        return online.controller.page(payload)   # the dashboard's Browser page: history, look something up, stop, delete
     elif action == "study":
         # the dashboard's "What he learned" list: {"delete": "<id>"} deletes one lesson or misheard-words pair
         if not study.study.delete(str(payload.get("delete") or "")):
@@ -4514,6 +4516,7 @@ async def main() -> None:
     watcher.listening = lambda: ears is not None and ears.hearing
     watcher.aim = watch_aim
     watcher.react = watch_react
+    online.controller.load()
     online.controller.tell = lambda note: asyncio.run_coroutine_threadsafe(online_found(note), loop)
     perception.start()
     tracker.start()

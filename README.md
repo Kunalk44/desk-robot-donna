@@ -297,13 +297,23 @@ To have the dashboard there whenever you log in, run
 
 ### The dashboard
 
-<http://localhost:8766/> has five tabs, and only answers this computer:
+<http://localhost:8766/> has seven tabs, and only answers this computer:
 
 - **Live**: what Rocky sees and hears, the last exchange, and buttons for
   his head, face, sleep, words to say, and a focus session. **Start server**, **Restart** and
   **Stop** for the brain are in the header, on every tab. (If you started the
   brain yourself with `python -m brain.main`, the header shows it running but
   leaves Stop and Restart to that terminal.)
+- **Memory**: what he remembers. The people he knows on a star chart (closer
+  to the middle = talked more recently), each with a profile; the routines
+  he noticed on a day's clock; a journal of notes and talks to search; what
+  he learned from his mistakes. Everything can be deleted there. Private
+  notes only show whose they are.
+- **Browser**: what he looked up, with the answer, the comparison, the pages
+  it came from and about what it cost. Ask him something there (the answer
+  stays on the page unless you want it out loud), watch which pages he
+  opens, or stop him. The history is kept in `server/memory/lookups.json`,
+  the newest 200, never questions about health or money.
 - **Settings**: everything you would otherwise edit in a file, saved in
   `server/settings.json` (git-ignored) and applied straight away. The clock
   screen (12 or 24 hour, date order, time zone), the weather (search for
@@ -687,7 +697,7 @@ last answer, "stop looking" ends it.
   button that buys, books, signs up or sends, and can't open anything on
   your home network.
 
-The answer and its links are on the dashboard (Live, "Looked up online").
+The answer and its links are on the dashboard's Browser tab.
 Whatever a web page says, he only tells you: he uses none of his abilities
 in that reply. After "Rocky, sleep" he doesn't speak up with an answer.
 
