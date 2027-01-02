@@ -44,6 +44,7 @@ from .eyes import Eyes, upright
 from .people import FACE_SURE, FACING, nobody, nose_off
 from .screens import Screens
 from .walk import GONE_S, START_DEG, START_SPEED, STEP_S, STOP_SPEED, Walk
+from .neck_trials import Orders
 
 MODEL = Path(__file__).resolve().parent.parent / "models" / "face_detection_yunet_2023mar.onnx"
 TILT_PICTURES = 3    # this many pictures in a row, taken with the head at rest, have to show that it didn't tilt
@@ -70,6 +71,9 @@ JUDGE_MAX = 6        # ... out of this many at most: else it isn't known
 LAG_MAX_S = 4.0      # the picture still hasn't changed this long after a turn: it isn't late, the head didn't turn
 RESTS = (3.0, 8.0, config.NECK_REST_S)   # s to leave the neck alone after its 1st, 2nd, further failures in a row
 TRY_AGAIN_S = 10.0   # ... but someone who says his name gets a try once this much of a long rest is over
+
+
+TELL_DEG = 45.0           # turns this big get a line in the log, however they end
 
 
 def say(line: str) -> None:
@@ -262,6 +266,7 @@ class Tracker:
         self.last_seen = 0.0
         self.turned: deque[tuple] = deque(maxlen=400)   # pictures: when, any face, one turned to him, nose_off() of each
         self.enabled = config.TRACKING   # "follow me": the head is the tracker's until told otherwise
+        self.orders = Orders()   # what the neck was told, and what the robot says about it (main.py fills it in)
         self.attending = False   # keeps facing whoever is talking to him, between his own gestures (finder.py)
         self.who: str | None = None      # who it stays on (None: whoever is there)
         self.guess: str | None = None    # ... if he couldn't tell from their face: whose voice it was (finder.py)
@@ -787,11 +792,18 @@ class Tracker:
                 return True
         if len(mv.values) >= JUDGE_MAX:
             self._check = None                           # can't tell
+            self._tell(mv, "the pictures don't overlap, or don't tell")
         return None
+
+    def _tell(self, mv: Move, how: str) -> None:
+        """A big turn is over: for the log, so that those that fail can be compared with those that don't."""
+        if abs(mv.want - mv.was) >= TELL_DEG and not mv.walked:
+            say(f"neck: head {mv.was:.0f} to {mv.want:.0f}: {how}; {self.orders.tell(mv.at)}")
 
     def _turn_worked(self, mv: Move) -> None:
         self.unsure = None       # (the servo goes to an angle, not by one: now he's where he was sent)
         self.fails.clear()
+        self._tell(mv, "turned")
         side = self._jam[0]
         if side and max(side * mv.was, side * mv.want) >= neck.STUCK_FROM:
             self._jam = (0, 0.0, 0.0)
@@ -853,6 +865,7 @@ class Tracker:
         say(f"neck: sent from {mv.pan:.0f} to {self.pan:.0f} (head {mv.was:.0f} to {mv.want:.0f}), but the camera saw "
               f"it turn {real:.0f}" + (f"; the face was {face[0]:+.0f} deg across, {face[1]:+.0f} up" if face else "")
               + f". Failure {len(self.fails)}: resting it {rest:.0f} s")
+        self._tell(mv, self.orders.verdict(mv.at, mv.pan, self.pan + self.offset[0]))
         if len(self.fails) >= config.PAN_JAM_FAILS and abs(mv.was) >= config.PAN_JAM_FROM and mv.was * want < 0 \
                 and abs(real) < 0.4 * abs(want):
             side = 1 if mv.was > 0 else -1       # it doesn't come back from out there: not that far again for a while
