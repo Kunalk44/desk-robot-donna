@@ -14,7 +14,9 @@ Safety, because anyone (or any TV) near him can ask, and a web page can say anyt
   - What leaves this computer: the question as the model worded it, and your town and time zone, for "near me".
   - Limits an hour on both, and one at a time. "Rocky, sleep" drops a search; what a browser task finds after that
     waits until you ask for it.
-  - Every lookup is in the server log and on the dashboard, with its links and roughly what it cost.
+  - Every lookup is in the server log and on the dashboard's Browser page, with its links and roughly what it cost.
+    The page's history is kept beside his memory (server/memory/lookups.json, only on this computer) and can be
+    deleted there. With MEMORY=off, or about something private (memory.sensitive), it's gone with the next restart.
 
 It needs an Anthropic key: LLM_API_KEY if he thinks with Anthropic, else ANTHROPIC_API_KEY. Without one, or with
 ONLINE=off in server/.env, he says he can't look things up.
@@ -23,14 +25,18 @@ ONLINE=off in server/.env, he says he can't look things up.
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import re
 import threading
 import time
+import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from . import config
+from . import memory
 from . import spoken
 from . import weather
 
@@ -38,6 +44,10 @@ NOTE = "(From the web, "          # how a note with what was found begins (think
 KINDS = ("search", "browser")
 SAY_MAX = 250                     # characters of an answer that go to him: he says it in config.REPLY_SECONDS
 DETAILS_MAX = 1500                # ... and of what's under it, for the dashboard
+_PRICE = re.compile(r"[$€£₹]\s?\d[\d,.]*|\d[\d,.]*\s?(?:dollars|bucks|rupees|euros)", re.I)
+HISTORY_FILE = "lookups.json"
+HISTORY_MAX = 200                 # lookups kept for the dashboard; the oldest go first
+TRAIL_MAX = 30                    # pages of one browser task shown there
 _MARK = re.compile(r"^\s*(?:-{3,}|\*{3,})\s*$", re.M)
 # "Look at three quiet air purifiers under 200 dollars" ("look up", misheard): a thing to buy, find or compare, not one in
 # the room. Something they point at ("look at this", "at my shirt") is in the room, unless they say it's online.
@@ -112,7 +122,8 @@ class Job:
     task: str
     began: float = field(default_factory=time.time)
     stop: threading.Event = field(default_factory=threading.Event)
-    quiet: bool = False                              # he was sent to sleep: don't speak up with it
+    quiet: bool = False                              # don't speak up with it: he was sent to sleep, or the page asked
+    trail: list[dict] = field(default_factory=list)  # the pages his browser has opened: [{url, title}]
 
 
 def api_key() -> str:
@@ -231,7 +242,8 @@ def search(task: str, stop: threading.Event, api=None) -> Found:
 
 
 class Online:
-    def __init__(self, run: dict[str, Callable] | None = None, clock: Callable[[], float] = time.time) -> None:
+    def __init__(self, run: dict[str, Callable] | None = None, clock: Callable[[], float] = time.time,
+                 folder: Path | None = None) -> None:
         self.run = run or {"search": search, "browser": _browse}   # run[kind](task, stop) -> Found, or NotFound
         self.clock = clock
         self.tell: Callable[[str], None] = lambda note: None     # main.py: he says it (from any thread)
@@ -239,6 +251,9 @@ class Online:
         self.job: Job | None = None
         self.begun: dict[str, list[float]] = {k: [] for k in KINDS}
         self.last: dict | None = None        # the newest answer: for the dashboard, and "what did you find?"
+        self.folder = folder                 # where the history is kept (None: nowhere, it ends with this run)
+        self.history: list[dict] = []        # every lookup, oldest first
+        self.changed = 0                     # goes up with each change, so the page knows when to ask for it again
 
     # ── the ability (from the brain's worker thread) ──
 
@@ -257,6 +272,9 @@ class Online:
         task = " ".join(str(args.get("task") or "").split())[:600]
         if not task:
             return "Say what to look up: task.", None
+        return self._start(how, task)
+
+    def _start(self, how: str, task: str, quiet: bool = False) -> tuple:
         with self.lock:
             if self.job is not None:
                 return (f"Not started: you are still busy online with \"{self.job.task[:120]}\". Tell them, and that "
@@ -266,7 +284,7 @@ class Online:
             if len(self.begun[how]) >= config.ONLINE_AN_HOUR[how]:
                 return "Not started: that was a lot of looking up this hour. Say so; they can ask again later.", None
             self.begun[how].append(now)
-            self.job = job = Job(how, task, now)
+            self.job = job = Job(how, task, now, quiet=quiet)
         print(f"online: {how}: {task}")
         threading.Thread(target=self._go, args=(job,), daemon=True, name="online").start()
         return ("Under way. You'll be told what you found, and say it then. If you haven't said so yet, say in one short "
@@ -303,7 +321,84 @@ class Online:
     def status(self) -> dict:
         job = self.job
         return {"on": available(), "browser": can_browse(),
-                "now": {"kind": job.kind, "task": job.task, "since": job.began} if job else None, "last": self.last}
+                "now": {"kind": job.kind, "task": job.task, "since": job.began, "trail": list(job.trail)} if job else None,
+                "last": self.last, "changed": self.changed, "limit_usd": config.ONLINE_BROWSER_USD}
+
+    # ── the dashboard's Browser page ──
+
+    def page(self, payload: dict) -> dict:
+        """{"do": "history"} the lookups, newest first; "look" (task, how, aloud) starts one; "stop"; "delete" (id);
+        "clear". ValueError, with words for the page, when it can't."""
+        do = payload.get("do")
+        if do == "history":
+            with self.lock:
+                return {"items": self.history[::-1], "changed": self.changed}
+        if do == "look":
+            task = " ".join(str(payload.get("task") or "").split())[:600]
+            how = "browser" if payload.get("how") == "browser" else "search"
+            if not task:
+                raise ValueError("what should he look up?")
+            if not available() or (how == "browser" and not can_browse()):
+                raise ValueError("his browser is switched off" if available() else "looking things up is switched off")
+            if self.job is not None:
+                raise ValueError("he's still looking something up")
+            if len(self._start(how, task, quiet=not payload.get("aloud"))) < 3:
+                raise ValueError("that's as much as he looks up in an hour: try again later")
+        elif do == "stop":
+            self.stop()
+        elif do in ("delete", "clear"):
+            with self.lock:
+                gone = [h for h in self.history if do == "clear" or h["id"] == payload.get("id")]
+                if do == "delete" and not gone:
+                    raise ValueError("no such lookup (deleted already?)")
+                ids = {h["id"] for h in gone}
+                self.history = [h for h in self.history if h["id"] not in ids]
+                if self.last and self.last.get("id") in ids:
+                    self.last = None
+                self._save()
+        else:
+            raise ValueError("do must be history, look, stop, delete or clear")
+        return {}
+
+    def opened(self, url: str, title: str) -> None:
+        """His browser is on this page (browser.py): for the page's trail."""
+        job = self.job
+        if job is None or not url.startswith("http"):
+            return
+        if job.trail and job.trail[-1]["url"] == url:
+            job.trail[-1]["title"] = title[:120] or job.trail[-1]["title"]
+        elif len(job.trail) < TRAIL_MAX:
+            job.trail.append({"url": url[:500], "title": title[:120]})
+
+    def load(self) -> None:
+        """The history of earlier runs (at the start)."""
+        if self.folder is None:
+            return
+        try:
+            data = json.loads((self.folder / HISTORY_FILE).read_text())
+        except (OSError, ValueError):
+            return
+        with self.lock:
+            self.history = [h for h in data if isinstance(h, dict) and h.get("id") and h.get("task")
+                            and isinstance(h.get("at"), (int, float))][-HISTORY_MAX:] if isinstance(data, list) else []
+            self.changed += 1
+
+    def _remember(self, entry: dict) -> None:   # (with the lock held)
+        self.history = (self.history + [entry])[-HISTORY_MAX:]
+        self._save()
+
+    def _save(self) -> None:                    # (with the lock held)
+        self.changed += 1
+        if self.folder is None:
+            return
+        keep = [h for h in self.history if memory.ENABLED and not h.get("private")]
+        try:
+            self.folder.mkdir(parents=True, exist_ok=True)
+            tmp = self.folder / (HISTORY_FILE + ".part")
+            tmp.write_text(json.dumps(keep, indent=1, ensure_ascii=False))
+            tmp.replace(self.folder / HISTORY_FILE)
+        except OSError as e:
+            print(f"online: couldn't save the history: {type(e).__name__}")
 
     # ── the looking (its own thread) ──
 
@@ -321,9 +416,16 @@ class Online:
             if self.job is not job:
                 return               # stopped meanwhile
             self.job = None
+            entry = {"id": uuid.uuid4().hex[:8], "task": job.task, "kind": job.kind, "at": self.clock(), "took": round(took, 1),
+                     "trail": list(job.trail)}
             if found is not None:
-                self.last = {"task": job.task, "say": found.say, "details": found.details, "links": found.links, "at": self.clock(),
-                             "kind": job.kind, "usd": round(found.usd, 3)}
+                entry |= {"say": found.say, "details": found.details, "links": found.links, "usd": round(found.usd, 3)}
+                self.last = entry
+            else:
+                entry["why"] = why
+            if memory.sensitive(_PRICE.sub("", job.task)):   # ("under 200 dollars" is shopping, not their money)
+                entry["private"] = True      # not written down
+            self._remember(entry)
         print(f"online: {'found' if found else 'nothing: ' + why} ({took:.0f} s"
               + (f", about ${found.usd:.2f})" if found else ")"))
         if not job.quiet:
@@ -376,7 +478,7 @@ def tools() -> list[dict]:
         }, "required": ["how"]}}}]
 
 
-controller = Online()
+controller = Online(folder=memory.MEMORY_DIR)
 
 
 if __name__ == "__main__":   # try it: python -m brain.online "who won the world series"   (--browser: with the browser)

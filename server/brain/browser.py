@@ -230,7 +230,12 @@ class Browser(BetaAbstractBrowserToolset20260801):
     def execute(self, context, name, input):
         print(f"  browser: {name} {str({k: v for k, v in input.to_dict().items() if k != 'tab_id'})[:160]}")
         try:
-            return super().execute(context, name, input)
+            result = super().execute(context, name, input)
+            with contextlib.suppress(PageError):     # (only for the dashboard: it can't undo what worked)
+                page = self.tabs.get(self.active)
+                if page is not None:
+                    online.controller.opened(page.url, page.title())
+            return result
         except PageError as e:
             why = str(e).splitlines()[0][:200]
             print(f"  browser: {name} failed: {why}")
