@@ -395,7 +395,7 @@ own voice plays.
 A small "!" in the top right corner of his face says he's listening: what you
 say while it's there, he takes in, without his name. It hops while you talk,
 and goes out when he has your sentence, while he thinks or talks, and when he
-sleeps. No "!"? Say his name first. (Needs firmware 0.4.8.)
+sleeps. No "!"? Say his name first. (Needs firmware 0.4.9.)
 
 While he talks his head moves a little with how he feels: a happy bounce, a
 surprised pull-back, a sad droop, a curious lean, a confused look from side to

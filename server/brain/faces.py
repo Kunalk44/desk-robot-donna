@@ -36,7 +36,7 @@ DEFAULT_PACK = "rocky"
 # Must match firmware/src/face.cpp (kEmotionNames) and config.EMOTIONS.
 EMOTIONS = ["neutral", "happy", "sad", "angry", "surprised", "sleepy", "thinking",
             "curious", "skeptical", "excited", "love", "confused", "amazed", "laughing", "playful", "proud", "worried"]
-# What firmware before 0.4.8 shows instead of the faces it doesn't have yet.
+# What firmware before 0.4.9 shows instead of the faces it doesn't have yet.
 OLDER = {"amazed": "surprised", "laughing": "excited", "playful": "happy", "proud": "happy", "worried": "sad"}
 FX = ["blush", "tear", "dots", "pop", "steam", "shake", "hearts", "question", "sparkle", "bounce", "wobble",
       "stars", "sweat", "grin"]

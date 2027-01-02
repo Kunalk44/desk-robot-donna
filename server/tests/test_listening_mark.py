@@ -104,7 +104,7 @@ class MarkTests(unittest.TestCase):
     def test_sent_on_a_change_only_and_only_to_firmware_that_has_it(self):
         main._reply_until = self.now + 30
         main.music.controller.wanted = lambda: False
-        self.assertEqual(self.run_loop("0.4.8"), [{"type": "listening", "on": True, "hears": False}])
+        self.assertEqual(self.run_loop("0.4.9"), [{"type": "listening", "on": True, "hears": False}])
         self.assertEqual(self.run_loop("0.4.7"), [])
 
     def test_older_firmware_gets_a_face_it_knows(self):
@@ -112,7 +112,7 @@ class MarkTests(unittest.TestCase):
 
         async def send(raw):
             sent.append(json.loads(raw)["name"])
-        for fw in ("0.4.7", "0.4.8"):
+        for fw in ("0.4.7", "0.4.9"):
             with mock.patch.object(main, "robot_socket", SimpleNamespace(send=send)), mock.patch.object(main, "robot_fw", fw), \
                     mock.patch.object(main, "body", None), mock.patch.object(main, "current_emotion", "neutral"):
                 asyncio.run(main.send_to_robot({"type": "emotion", "name": "amazed"}))
