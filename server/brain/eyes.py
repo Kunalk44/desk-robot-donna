@@ -53,6 +53,18 @@ def rotate_jpeg(jpeg: bytes, deg: int, mirror: bool = False) -> bytes:
     return out.tobytes() if ok else jpeg
 
 
+def smaller(jpeg: bytes, most: int = 1024) -> bytes:
+    """A picture no bigger than that many pixels on its long side."""
+    import cv2
+    import numpy as np
+    img = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR) if jpeg else None
+    if img is None or max(img.shape[:2]) <= most:
+        return jpeg
+    k = most / max(img.shape[:2])
+    ok, out = cv2.imencode(".jpg", cv2.resize(img, None, fx=k, fy=k, interpolation=cv2.INTER_AREA), [cv2.IMWRITE_JPEG_QUALITY, 90])
+    return out.tobytes() if ok else jpeg
+
+
 def upright(jpeg: bytes) -> bytes:
     """A picture as it came from the robot, turned the way the head is built."""
     return rotate_jpeg(jpeg, config.CAMERA_ROTATE, config.CAMERA_MIRROR)

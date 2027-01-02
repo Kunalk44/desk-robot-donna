@@ -61,7 +61,7 @@ from .dance import Dancer, length as dance_length
 from .thinking import Interrupted, RobotBrain, from_us
 from .ears import BrightVAD, GOES_ON_LEVEL, GOES_ON_S, WEAK_NAME, Ears, addressed, almost_his_name, asks_quiet, asks_sleep, clear_request, clock, crowd_gate
 from .ears import like_his_name, normalize, strip_wake_word
-from .eyes import Eyes, rotate_jpeg, upright
+from .eyes import Eyes, rotate_jpeg, smaller, upright
 from . import closer, places
 from .finder import Finder
 from .places import Places
@@ -2257,9 +2257,11 @@ async def request_snapshot(force: bool = False) -> None:
         return
     snapshot_asked_at = time.time()
     snapshot_arrived.clear()
+    size = config.SNAPSHOT_SIZE
     if tracker is not None:
-        tracker.closer.spent(snapshot_asked_at)
-    await send_to_robot({"type": "snapshot", "size": config.SNAPSHOT_SIZE})
+        size = tracker.closer.size(snapshot_asked_at) or size      # (a face he can't place: let this one tell him)
+        tracker.closer.spent(snapshot_asked_at, size)
+    await send_to_robot({"type": "snapshot", "size": size})
 
 
 def on_snapshot(jpeg: bytes) -> None:
@@ -2270,6 +2272,8 @@ def on_snapshot(jpeg: bytes) -> None:
         tracker.closer.arrived(jpeg)       # who's in it (closer.py), whatever it was taken for
     if snapshot_asked_at <= snapshot[1]:
         return                             # nobody asked for one to show the model
+    if config.SNAPSHOT_SIZE != closer.SIZE:
+        jpeg = smaller(jpeg)               # (the model needs no more than it got before)
     snapshot = (rotate_jpeg(jpeg, config.CAMERA_ROTATE, config.CAMERA_MIRROR), time.time())
     snapshot_arrived.set()
 
@@ -2336,7 +2340,7 @@ async def best_picture(since: float | None = None, wait: float = 1.0) -> bytes |
         if snapshot[1] < since:
             if snapshot_asked_at < since:
                 await request_snapshot(force=True)
-            end = time.time() + wait
+            end = time.time() + wait + (0.5 if tracker is not None and tracker.closer.size(time.time()) else 0.0)  # (bigger)
             while snapshot[1] < since and time.time() < end:
                 try:
                     await asyncio.wait_for(snapshot_arrived.wait(), max(0.01, end - time.time()))

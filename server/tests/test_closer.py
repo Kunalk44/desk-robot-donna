@@ -52,6 +52,35 @@ class AskTests(Base):
         self.assertEqual(len(self.asked), 1)
         self.assertTrue(self.c.busy(self.now))
 
+    def test_when_he_is_warm(self):
+        self.c.budget = lambda: 0
+        self.see(face(10), seconds=5)
+        self.assertEqual(self.asked, [])
+        self.c.again(self.now)                       # someone calls him: one
+        self.see(face(10), seconds=15)
+        self.assertEqual(len(self.asked), 1)
+        self.c.again(self.now)                       # (none for a minute, called or not)
+        self.see(face(10), seconds=30)
+        self.assertEqual(len(self.asked), 1)
+        self.c.budget = lambda: 1                    # a little cooler: for faces, not for bodies without one
+        self.now += 100
+        for _ in range(10):
+            self.c.bodies([closer.Body(-40, -20, 10, -40)], self.now)
+            self.see(seconds=0.8)
+        self.assertEqual(len(self.asked), 1)
+        self.see(face(10), seconds=3)
+        self.assertEqual(len(self.asked), 2)
+
+    def test_a_picture_for_a_question_is_big_while_he_cannot_place_a_face(self):
+        self.assertIsNone(self.c.size(self.now))
+        self.see(face(10), seconds=0.2)
+        self.assertEqual(self.c.size(self.now), closer.SIZE)
+        self.c.spent(self.now, closer.SIZE)
+        self.c.arrived(b"x", self.now)
+        self.assertTrue(self.c.take()[2])            # it counts as a look at them
+        self.see(face(10, name="Alex"))
+        self.assertIsNone(self.c.size(self.now))
+
     def test_not_for_a_face_he_knows_or_a_big_one(self):
         self.see(face(10, name="Alex"), seconds=5)
         self.see(face(30, px=150), seconds=5)

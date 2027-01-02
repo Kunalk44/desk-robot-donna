@@ -9,7 +9,8 @@ follow get their name from that place, for as long as they stay there and he see
 A still pauses the stream for about a second and costs as much WiFi as ten small pictures, and it warms him, so there are
 only a few: two soon, then ever fewer while the answer stays "can't tell" (GAPS), also if the face is gone for a moment. The
 first few come sooner when the face turns toward him: the side of a face says little. main.py says how many a minute
-(budget()): fewer when he's warm, none when he's close to too warm. Stills taken for a question count too.
+(budget()): fewer when he's warm, and then not for bodies without a face; none when he's close to too warm, but for one when
+someone calls him. Stills taken for a question count too, and are as big as his own while there's a face he can't place (size()).
 
 Everything stays on this computer, and the stills aren't kept.
 """
@@ -33,6 +34,7 @@ FACING_S = 12.0         # ... but this soon when the face has turned toward him,
 FACING_TRIES = 4
 PER_MINUTE = 3
 CALLED_S = 30.0         # someone calls him: another look, if the last was longer ago than this
+CALL_S = 20.0           # too warm for stills: one within this long of being called, if there was none for a minute
 KEEP_S = 600.0          # how long he remembers having looked at a place in vain
 BIG_PX = 110            # a face this big in the small picture gains nothing from a still
 SAME_DEG = 5.0          # a face this close to where one was a moment ago is the same one ...
@@ -91,6 +93,8 @@ class Closer:
         self._past: list[Spot] = []     # faces that are gone, for how often he has looked there
         self._asked = 0.0           # a still is on its way since then (0: none is)
         self._asks: deque[float] = deque(maxlen=PER_MINUTE)
+        self._full = False          # the last one for a question was as big as his own
+        self._called = -1e9         # when someone last called him
         self._missed = 0            # stills in a row that never came
         self._smaller_until = 0.0
         self._still: tuple[bytes, float, bool] | None = None
@@ -101,9 +105,22 @@ class Closer:
         """How many stills the robot took in the last minute, whatever for (PER_MINUTE at most: it doesn't count further)."""
         return sum(now - t < 60.0 for t in list(self._asks))    # (a copy: two threads use it)
 
-    def spent(self, now: float) -> None:
+    def spent(self, now: float, size: str = "") -> None:
         """The robot was asked for a still, here or for a question (main.py): it counts in the budget."""
         self._asks.append(now)
+        self._full = size == SIZE
+
+    def left(self, now: float) -> int:
+        """How many more he may take this minute."""
+        most = self.budget()
+        if most <= 0 and 0.0 <= now - self._called < CALL_S:
+            most = 1
+        return most - self.lately(now)
+
+    def size(self, now: float) -> str | None:
+        """How big a still for a question should be, so that it also tells who's there: None if that's no matter."""
+        unsure = self.enabled and any(not s.name and now - s.seen < GONE_S for s in list(self.spots))
+        return SIZE if unsure and now >= self._smaller_until else None
 
     def spare(self, now: float) -> bool:
         """May he take one that may turn out not to be needed? Only if that leaves one this minute for a face he can't
@@ -117,8 +134,8 @@ class Closer:
     def arrived(self, jpeg: bytes, now: float | None = None) -> None:
         """A still came from the robot (called from main.py's thread). One he took for a question will do as well."""
         with self._lock:
-            self._still = jpeg, now or time.time(), self._asked > 0
-            self._asked, self._missed = 0.0, 0
+            self._still = jpeg, now or time.time(), self._asked > 0 or self._full
+            self._asked, self._missed, self._full = 0.0, 0, False
 
     def take(self) -> tuple[bytes, float, bool] | None:
         """The still that has come, if one has: the picture, when, and whether it's one he asked for here."""
@@ -128,7 +145,7 @@ class Closer:
 
     def again(self, now: float | None = None) -> None:
         """Someone's calling him: worth another look, however often it didn't tell before."""
-        now = now or time.time()
+        now = self._called = now or time.time()
         for s in self.spots + self._past:
             if not s.name and now - s.looked > CALLED_S:
                 s.tries = 0
@@ -208,11 +225,11 @@ class Closer:
             f.name = f.name or s.name
             if min(f.box[2:4]) < BIG_PX and self._due(s, facing, now):
                 wanted = True
-        for s in self.spots:            # a body without a face (bodies()): a still may show one
-            if now - s.held < GONE_S and now - s.face > 1.0 and self._due(s, False, now):
+        for s in self.spots:            # a body without a face (bodies()): a still may show one. Not when he's warm.
+            if self.budget() > 1 and now - s.held < GONE_S and now - s.face > 1.0 and self._due(s, False, now):
                 wanted = True
         if wanted and still and not self.busy(now) and self.allowed() and \
-                self.lately(now) < self.budget():
+                self.left(now) > 0:
             if self._asked:             # (the last one never came)
                 self._missed += 1
                 if self._missed >= 2:
