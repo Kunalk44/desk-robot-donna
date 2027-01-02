@@ -3020,9 +3020,25 @@ def keep_clip(spoken_at: float | None, asked_by: str | None, question: str) -> N
 
 def _ask_for_study(prompt: str) -> str:
     """One plain call for the nightly study session (study.py), to STUDY_MODEL if set (on a worker thread)."""
-    out = brain.client.chat.completions.create(model=config.STUDY_MODEL or config.MODEL, max_tokens=900,
-                                               extra_body=brain._extra, messages=[{"role": "user", "content": prompt}])
+    messages = [{"role": "user", "content": prompt}]
+    if config.STUDY_MODEL and config.STUDY_MODEL != config.MODEL:
+        # A stronger model thinks before it answers and can't be told not to: no "reasoning off" (some refuse it),
+        # and room for the thinking, which counts toward the limit. The day's words are gone once read, so if this
+        # model can't be reached, his everyday one studies the night instead.
+        try:
+            out = brain.client.chat.completions.create(model=config.STUDY_MODEL, max_tokens=STUDY_TOKENS,
+                                                       messages=messages, timeout=180)
+            if text := (out.choices[0].message.content or "").strip():
+                return text
+            print(f"(study: {config.STUDY_MODEL} gave no answer; asking the everyday model)")
+        except Exception as e:
+            print(f"(study: {config.STUDY_MODEL} couldn't be asked: {type(e).__name__}; asking the everyday model)")
+    out = brain.client.chat.completions.create(model=config.MODEL, max_tokens=1500,
+                                               extra_body=brain._extra, messages=messages)
     return out.choices[0].message.content or ""
+
+
+STUDY_TOKENS = 8000     # for STUDY_MODEL: its thinking and the answer together
 
 
 _trained_on = [""]      # the day his models were last trained
