@@ -2832,7 +2832,7 @@ def visitor_spoke(spoken_at: float | None, asked_by: str | None) -> bool:
     what they agreed to (memory `meet`). While there are visitors only what he's sure who said is kept, and what was said
     just before by nobody in particular goes, too."""
     global _visitors_until
-    if spoken_at is None or (asked_by and memory.store.may_keep(asked_by)):
+    if spoken_at is None or asked_by:        # (he knows a voice only from someone who wanted that)
         return False
     turn, s = voices.recognizer.turn(spoken_at, wait=0), who.asker.current()
     said = said_who(spoken_at, s) or (s.name if s is not None and s.started_at == spoken_at and s.how.startswith("said") else None)
