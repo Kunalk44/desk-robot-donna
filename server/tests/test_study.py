@@ -272,3 +272,83 @@ class TogetherTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FakePage:
+    """Memory's side of the "who I am" page, as agreed: select, add(kind="self", reason=...), revise."""
+    def __init__(self):
+        self.page = [{"id": "aa11", "text": "I like jazz on Sundays.", "about": "rocky", "kind": "self"}]
+        self.added, self.revised = [], []
+
+    def select(self, about=None, kind=None):
+        return [dict(n) for n in self.page if (about is None or n["about"] == about) and (kind is None or n["kind"] == kind)]
+
+    def add(self, text, about, source="told", kind="fact", reason=None, **_):
+        note = {"id": f"n{len(self.added)}", "text": text, "about": about, "kind": kind, "reason": reason}
+        self.added.append(note)
+        return "kept", note
+
+    def revise(self, note_id, text, reason):
+        self.revised.append((note_id, text, reason))
+        return {"id": note_id, "text": text}
+
+
+class WhoHeBecomes(unittest.TestCase):
+    def setUp(self):
+        self.page = FakePage()
+        for target, name, value in ((study, "SELF", True), (study.memory, "ROCKY", "rocky")):
+            p = mock.patch.object(target, name, value, create=True)
+            p.start()
+            self.addCleanup(p.stop)
+        for name in ("select", "add", "revise"):
+            p = mock.patch.object(study.memory.store, name, getattr(self.page, name), create=True)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_a_new_line_is_kept_with_where_it_came_from(self):
+        kept = study.grow([{"text": "I think the lamp looks best in amber.", "because": "they kept it amber all evening"}],
+                          "2027-01-01")
+        self.assertEqual(len(kept), 1)
+        self.assertEqual(self.page.added[0]["kind"], "self")
+        self.assertEqual(self.page.added[0]["about"], "rocky")
+        self.assertEqual(self.page.added[0]["reason"], "2027-01-01: they kept it amber all evening")
+
+    def test_at_most_two_a_night(self):
+        kept = study.grow([{"text": f"Opinion number {i} of mine.", "because": "today"} for i in range(5)], "2027-01-01")
+        self.assertEqual(len(kept), 2)
+
+    def test_a_changed_mind_revises_the_old_line(self):
+        kept = study.grow([{"text": "I like jazz any evening.", "because": "asked for on a Tuesday", "revises": "aa11"}],
+                          "2027-01-01")
+        self.assertEqual(self.page.revised, [("aa11", "I like jazz any evening.", "2027-01-01: asked for on a Tuesday")])
+        self.assertEqual(kept[0]["was"], "I like jazz on Sundays.")
+        self.assertEqual(self.page.added, [])
+
+    def test_an_unknown_id_changes_nothing(self):
+        self.assertEqual(study.grow([{"text": "Something else.", "because": "today", "revises": "zz99"}], "2027-01-01"), [])
+        self.assertEqual(self.page.added + self.page.revised, [])
+
+    def test_nothing_about_them_as_a_couple_or_a_side_between_them(self):
+        for text in ("I think Alex should listen to Sandra more.", "Their marriage is a happy one.",
+                     "Sandra was right about the heating.", "They argue about the TV."):
+            self.assertEqual(study.grow([{"text": text, "because": "today"}], "2027-01-01"), [], text)
+        self.assertEqual(self.page.added, [])
+
+    def test_nothing_without_a_source_or_twice(self):
+        self.assertEqual(study.grow([{"text": "I like rain."}], "2027-01-01"), [])
+        self.assertEqual(study.grow([{"text": "i like jazz on sundays", "because": "again"}], "2027-01-01"), [])
+
+    def test_off_or_no_page_in_memory_means_no_change(self):
+        with mock.patch.object(study, "SELF", False):
+            self.assertEqual(study.grow([{"text": "I like rain.", "because": "today"}], "2027-01-01"), [])
+        with mock.patch.object(study.memory, "ROCKY", None, create=True):
+            self.assertEqual(study.grow([{"text": "I like rain.", "because": "today"}], "2027-01-01"), [])
+            self.assertEqual(study.self_notes(), [])
+
+    def test_only_that_days_summaries_and_never_a_private_one(self):
+        day = datetime.datetime(2027, 1, 1, 20).timestamp()
+        rows = [{"text": "They played a quiz with him.", "at": day},
+                {"text": "A surprise is planned.", "at": day, "private": True},
+                {"text": "The day before.", "at": day - 86400}]
+        with mock.patch.object(study.memory.store, "summaries", rows):
+            self.assertEqual(study.happened("2027-01-01"), "- They played a quiz with him.")
