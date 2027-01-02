@@ -1652,7 +1652,7 @@ class LookAtMeTests(unittest.TestCase):
             Reply.text = text
             Reply.play = (lambda c: lambda self, *a: _played(c))(called)
             known = mock.Mock(enabled=True, ready=True, gallery=mock.Mock(names=["Alex", "Sam"]))
-            known.here.return_value, known.note.return_value = [], ""
+            known.around.return_value, known.note.return_value = [], ""
 
             async def _played(c):
                 if c:

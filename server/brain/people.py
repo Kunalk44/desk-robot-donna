@@ -95,6 +95,7 @@ FACE_MAYBE = 0.35        # ... and in a sharp still it may be one from here on: 
 FACE_CONTRAST = 45.0 # what a face in a sharp still is brought up to (well-lit photos have about that)
 LOOK_EVERY = 0.5     # s between looks at the camera to see who's there
 RECENT = 4.0         # s a sighting counts as "here now"
+JUST_S = 60.0        # ... and as "a moment ago"
 MIN_FACE_PX = 40     # smaller faces (far away) aren't worth guessing at
 
 # Learning as he goes (config.LEARN_FACES): a sighting becomes a new photo only when it's safe and useful.
@@ -551,6 +552,8 @@ class Recognizer:
         # (name, how alike, how alike to the next person he knows) per face (first_hello.py)
         self.hides: Callable[[str], bool] = lambda name: False   # who note() keeps quiet about (first_hello.py)
         self.placed: Callable[[], list[str]] = lambda: []     # who's still where a sharp still showed them (closer.py)
+        self.sides: Callable[[], dict[str, str]] = lambda: {}     # where in the picture each of them is (tracker.py)
+        self._with: set[str] = set()            # whom he recognized in the same look as those strangers
         self._last_look = 0.0
         self._leans: deque[tuple[float, str | None]] = deque(maxlen=50)     # faces he couldn't name: whom they're like
         self.looks: deque[Look] = deque(maxlen=900)  # a minute, also while he looks at every picture (finder.py)
@@ -619,7 +622,7 @@ class Recognizer:
         if self.on_look is not None and found:
             self.on_look(found, now)
         if strangers:
-            self.strangers, self.strangers_at = strangers, now
+            self.strangers, self.strangers_at, self._with = strangers, now, {f[0] for f in faces if f[0]}
 
     # ── sharp stills (closer.py; all on the tracker's thread) ──
     def sharp(self, img) -> list[tuple[np.ndarray, np.ndarray]]:
@@ -748,24 +751,36 @@ class Recognizer:
             print(f"face recognition: couldn't save what he learned of {name}'s face: {e}")
         return True
 
-    def note(self, now: float | None = None) -> str:
-        """For the model, with each question: whose faces the camera recognizes right now."""
+    def around(self, now: float | None = None) -> list[str]:
+        """Who's there: recognized just now, or still where he last recognized them."""
+        here = self.here(now)
+        return here + [n for n in self.placed() if n not in here]
+
+    def note(self, now: float | None = None, seeing: bool = False) -> str:
+        """For the model, with each question: whose faces the camera recognizes right now. seeing: the question is about
+        what he sees, and a picture comes with it."""
         if not (self.enabled and self.ready):
             return ""
         now = now or time.time()
         people = roster()
-        here = self.here(now)
-        placed = [n for n in self.placed() if n not in here]     # (one of the faces he can't tell in a small picture)
-        names = [describe(n, people) for n in here + placed if not self.hides(n)]
-        strangers = max(0, self.strangers - len(placed)) if now - self.strangers_at <= RECENT else 0
+        here = self.around(now)
+        sides = self.sides() if seeing else {}
+        known = [n for n in here if not self.hides(n)]
+        names = [describe(n, people) + (f", {sides[n]}" if n in sides else "") for n in known]
+        # A face he couldn't name may well be one of those he knows to be there: the same person is sure in one picture and
+        # not in the next.
+        strangers = max(0, self.strangers - sum(n not in self._with for n in here)) if now - self.strangers_at <= RECENT else 0
+        gone = [n for n, t in self.seen.items() if RECENT < now - t <= JUST_S and n not in here and not self.hides(n)]
+        just = f"Seen less than a minute ago, probably still near: {'; '.join(describe(n, people) for n in gone)}." if gone else ""
         if not names and not strangers:
-            return ""
+            return f"({just})" if just else ""
         parts = []
         if names:
             parts.append("; ".join(names))
         if strangers:
             parts.append(f"{'one person' if strangers == 1 else f'{strangers} people'} you don't recognize")
-        return f"(Faces your camera recognizes right now, may be wrong: {', and '.join(parts)}.)"
+        call = " Say these names when you tell what or who you see." if seeing and names else ""
+        return f"(Faces your camera recognizes right now, may be wrong: {', and '.join(parts)}.{call}{' ' + just if just else ''})"
 
     def learn_stills(self, name: str, jpegs: list[bytes], relation: str = "") -> tuple[int, str]:
         """Learn `name`'s face from sharp stills, because they asked: also from across the room and in dim light, where
