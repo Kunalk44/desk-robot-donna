@@ -342,6 +342,20 @@ CAMERA_FPS_ASLEEP = 0       # 0 = camera off (it gets hot): no waking him with a
 CAMERA_FPS_HOT = 2          # from CAMERA_HOT_C up, whatever he's doing, until he's down to CAMERA_COOL_C
 CAMERA_HOT_C = 75.0
 CAMERA_COOL_C = 70.0
+# Cooling himself down (cooling.py). Measured closed up, firmware 0.4.7: 3 to 6 C more a minute while he talks (72 C after
+# about 3.5), 4 to 5 C less in the first 1 to 5 minutes asleep, where he settles at 57 to 60 C. COOL_DOWN=off in
+# server/.env: he never rests by himself (the slower camera from CAMERA_HOT_C stays).
+COOL_DOWN = os.environ.get("COOL_DOWN", "on").strip().lower() not in ("off", "0", "false", "no")
+COOL_WARM_C = 67.0          # from here (153 F) he saves quietly, until 3 C below
+COOL_HOT_C = 72.0           # from here (162 F) he says he's hot and rests, at the next pause
+COOL_DONE_C = 64.0          # rested, at 147 F
+COOL_URGENT_C = 80.0        # no more waiting for what he was asked to watch; and his name only gets a fixed line
+COOL_WAIT_S = 60.0          # talk that may be the TV's holds the rest up for this long at most
+COOL_MIN_S = 120.0          # a rest takes at least this long
+COOL_MAX_S = 15 * 60.0      # ... and no longer than this, if he's 3 C below the limit by then
+COOL_TELL_AGAIN_S = 30 * 60.0   # hot again so soon: only a few words
+COOL_AWAKE_S = 8.0          # called while he rests: he listens this long after his answer, then rests on
+CAMERA_FPS_WARM = (3, 6)    # warm: pictures a second while awake, and while following a face
 CAMERA_STREAM_SIZE = "vga"   # "vga" 640x480 (sharper face tracking, ~170 KB/s of WiFi) or "qvga" 320x240
 LIVE_VIEW_PORT = 8767   # the brain's own page + API. The launcher (server/launcher.py) serves the dashboard on 8766
                         # and passes these through; without the launcher, open this port directly

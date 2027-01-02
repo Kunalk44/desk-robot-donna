@@ -219,6 +219,15 @@ LINES_AGAIN = "Say again?"       # half a request, by the sound of it, and not s
 # His last words when a story is cut at its limit (thinking.py). Any other answer just ends.
 STORY_CUT_LINE = "The rest, I tell another time."
 
+# Too hot (cooling.py): "full" is in his owner's words; "again" if he said that not long ago; "stops" goes after either when
+# he was watching something or in a focus session; "too hot" is all his name gets when he's close to his limit.
+COOL_LINES = {
+    "full": f"{config.ROBOT_NAME} is getting hot, he's about to cool down.",
+    "again": "Hot again. I cool down.",
+    "stops": " I stop watching now.",
+    "too hot": "Too hot to talk. Give me few minutes.",
+}
+
 # "Look at me", "find me": how the search ended (finder.py). He says he sees someone only when he does; for someone he
 # recognizes it's track_on. {human}: whoever the owner is.
 FIND_LINES = {

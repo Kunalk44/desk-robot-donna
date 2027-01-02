@@ -68,6 +68,7 @@ from .places import Places
 from .first_hello import FirstHello
 from .loudness import loudness
 from .opener import LISTEN_S, OPEN_HOT_C, PEEK_FPS, Opener, at_night, name_at
+from .cooling import Cooling, fahrenheit
 from .pace import CameraPace
 from .perception import Perception
 from .tracker import Tracker
@@ -364,6 +365,7 @@ async def handle_robot(websocket: websockets.ServerConnection) -> None:
                     c = float(event.get("c"))
                     if math.isfinite(c):     # NaN would make /status invalid JSON
                         eyes.temperature = c
+                        chip_reading(c)
                 except (TypeError, ValueError):
                     pass  # not a number; leave the last reading
                 continue
@@ -1252,7 +1254,7 @@ def start_dance(name: str | None = None) -> str | None:
     """One of his four routines, at random (or by name); it starts once his line is said. The routine's name, or
     None with no robot to dance."""
     global awake_until
-    if dancer is None or robot_socket is None or head_off():
+    if dancer is None or robot_socket is None or head_off() or cooling.active:
         return None
     picked = dancer.start(name)
     awake_until = max(awake_until, time.time() + dance_length(picked) + config.AWAKE_SECONDS)   # no dozing mid-dance
@@ -1263,7 +1265,8 @@ async def dance() -> tuple:
     """The `dance` ability. Done: nothing more for the model to say about it."""
     picked = start_dance()
     if picked is None:
-        return (f"Can't dance right now: {head_off() or 'no body connected'}.", None)
+        why = head_off() or ("too hot, cooling down for a few minutes" if cooling.active else "no body connected")
+        return (f"Can't dance right now: {why}.", None)
     return (f"Dancing now ({picked}, about {dance_length(picked):.0f} s). Your line before it was enough: say nothing "
             "more, and don't describe the dance.", None, True)
 
@@ -1553,7 +1556,7 @@ async def online_found(note: str) -> None:
         if not (focus_busy() or (ears is not None and ears.hearing)):
             break
         await asyncio.sleep(0.5)
-    if focus.active or times_put_to_sleep != sleeps:
+    if focus.active or (times_put_to_sleep != sleeps and not cooling.active):
         return                    # not in a focus session, and not once he was sent to sleep: it waits to be asked for
     if time.time() >= awake_until:
         awake_until = time.time() + config.AWAKE_SECONDS
@@ -2545,7 +2548,7 @@ async def person_arrived(name: str) -> None:
         habits.store.arrived(name, now)   # the first time today he sees them (habits.py)
     if first_hello.hides(name) or first_hello.armed or first_hello.delivering:
         return   # the special one comes first, and nothing gets in its way
-    if (robot_socket is None or now >= awake_until or focus.active or watcher.active
+    if (robot_socket is None or now >= awake_until or focus.active or watcher.active or cooling.active or cooling.due
             or game.playing or (dancer is not None and dancer.dancing) or opener.opening):
         return
     if now - _greeted_at < 60 or _you_first(now):
@@ -2565,7 +2568,7 @@ async def hello_later(name: str) -> None:
         until, quiet = time.time() + HELLO_WAIT_S, time.time()
         while (now := time.time()) < until:
             if _you_first(now) or now < _asked_until or now - _greeted_at < 15 or focus.active or watcher.active or game.playing \
-                    or opener.opening or (dancer is not None and dancer.dancing):
+                    or opener.opening or cooling.active or cooling.due or (dancer is not None and dancer.dancing):
                 quiet = now
             if robot_socket is None or now >= awake_until:
                 return
@@ -2690,6 +2693,7 @@ def opener_allowed() -> bool:
             and not first_hello.pending and not first_hello.delivering   # the special one comes first
             and (config.OPENERS_ASLEEP or time.time() < awake_until or facing_someone())
             and not (focus.active or watcher.active or watcher.reminding or game.playing or camera_pace.hot
+                     or cooling.active or cooling.due
                      or (eyes.temperature is not None and eyes.temperature >= OPEN_HOT_C)
                      or (dancer is not None and dancer.dancing) or at_night(current_settings["screen"])))
 
@@ -3767,6 +3771,7 @@ def console_state() -> dict:
         "thinking": thinking,
         "listening_mark": listening_mark,     # the "!" on his face: off, on or hears
         "awake": now < awake_until,
+        "cooling": cooling.active,
         "awake_for": max(0.0, awake_until - now),
         "emotion": current_emotion,
         "emotions": config.EMOTIONS,
@@ -4180,7 +4185,8 @@ async def send_camera_rate(only_if_changed: bool = False) -> None:
         _cool and tracker.attending and tracker.tracking and time.time() < awake_until))) or watcher.active or \
         focus.active or (finder is not None and finder.active)
     was_hot = camera_pace.hot
-    fps = camera_pace.fps(time.time() < awake_until or facing_someone(), busy, eyes.temperature)
+    fps = camera_pace.fps(time.time() < awake_until or facing_someone(), busy, eyes.temperature, cooling.warm,
+                          cooling.active, watcher.active or focus.active)
     if camera_pace.hot != was_hot:
         print(f"camera: chip at {eyes.temperature:.0f} C, " + ("fewer pictures until he cools down" if camera_pace.hot
                                                                else "cooled down, back to the normal rate"))
@@ -4210,6 +4216,7 @@ def facing_someone() -> bool:
     warm. (He stays up only to look: talking to him takes his name again, as if he'd dozed off.)"""
     now = time.time()
     return (tracker is not None and tracker.attending and tracker.tracking and now - tracker.known_at < 15
+            and not cooling.active
             and awake_until <= now < awake_until + config.STAY_UP_S
             and (eyes.temperature is None or eyes.temperature < config.STAY_UP_MAX_C))
 
@@ -4284,6 +4291,91 @@ async def mark_loop() -> None:
                 failed_at = time.time()
                 print(f"(the \"!\" on his face: {type(e).__name__}: {e})")
             await asyncio.sleep(1)
+
+
+cooling = Cooling()
+_chip_logged = (0.0, 0.0)      # when the temperature was last logged, and what it was
+_attended_at = 0.0             # when he last answered someone, or was called
+
+
+def chip_reading(c: float) -> None:
+    """A new chip temperature. Logged once a minute while he's up or rests, else every 10 minutes."""
+    global _chip_logged
+    now = time.time()
+    what = cooling.reading(c, now)
+    up = now < awake_until or cooling.active or cooling.due
+    if what or now - _chip_logged[0] >= (60 if up else 600) - 5:
+        doing = "cooling down" if cooling.active else "awake" if now < awake_until else "asleep"
+        print(f"chip: {c:.1f} C ({fahrenheit(c)} F), {doing}, {camera_rate[0]:g} pictures a second")
+        _chip_logged = now, c
+    if what == "due":
+        print("cooling: hot: he rests at the next pause")
+    elif what == "done":
+        print("cooling: cool enough, back to normal")
+
+
+def _being_talked_to(now: float) -> bool:
+    """Someone talks with him: he's called, thinks, speaks, or what was heard is still being dealt with."""
+    return (thinking or speaking_now() or _answering or lesson.active or phrase_lesson.active or learning_stills is not None
+            or (heard is not None and not heard.empty()) or (ears is not None and ears.transcribing)
+            or now < _asked_until or (bool(_called_at) and now < _called_at + CALLED_S))     # (called, the question to come)
+
+
+async def cool_step(now: float) -> None:
+    """Once or twice a second: begin the rest when it's due and nobody is talking; while he rests, back to sleep soon
+    after each answer."""
+    global awake_until, _attended_at
+    talking = _being_talked_to(now)
+    hearing = ears is not None and ears.hearing
+    if talking:
+        _attended_at = now
+    if cooling.stale(now):
+        print("cooling: no temperature from him for a while: not resting any longer")
+        cooling.since = 0.0
+    if cooling.active:
+        # (what he was asked to watch meanwhile keeps him up: doze_loop. A TV mustn't.)
+        if not talking and not (hearing and now - _attended_at < 2 * config.COOL_AWAKE_S):
+            awake_until = min(awake_until, _attended_at + config.COOL_AWAKE_S)
+        return
+    if robot_socket is None or not cooling.due or (tracker is not None and tracker.checking):
+        return
+    up = now < awake_until or facing_someone() or focus.active or watcher.active or watcher.reminding or game.playing
+    if not up:
+        print("cooling: he's asleep already, and stays that way until he's cool")
+        cooling.start(now)
+        return
+    busy = (focus.active or watcher.active or watcher.reminding or game.playing or now < drawing_until
+            or first_hello.armed or first_hello.delivering or (finder is not None and finder.active)
+            or (dancer is not None and dancer.dancing)
+            or (tracker is not None and not tracker.judging))       # (neck trials)
+    # (right after an answer they may be about to go on)
+    soon = now < max(_call_until, _named_at + CALLED_S) or (not cooling.urgent and now - _attended_at < 3.0)
+    if not cooling.may_start(now, talking or soon, hearing, busy):
+        return
+    print(f"cooling: {cooling.last:.1f} C ({fahrenheit(cooling.last)} F): resting now")
+    cooling.start(now)
+    line = personality.COOL_LINES[cooling.announce(now)]
+    if focus.active or watcher.active or watcher.reminding:
+        line += personality.COOL_LINES["stops"]
+    focus.stop()
+    watcher.stop()
+    print(f"{config.ROBOT_NAME} [sleepy]: {line}")
+    await send_to_robot({"type": "emotion", "name": "sleepy"})
+    began = time.time()
+    await say(line)
+    if _named_at < began and _called_at < began and heard.empty() and not _answering:
+        awake_until = 0.0        # (doze_loop puts him to sleep)
+
+
+async def cool_loop() -> None:
+    while True:
+        await asyncio.sleep(0.5)
+        try:
+            await cool_step(time.time())
+        except websockets.ConnectionClosed:
+            pass
+        except Exception as e:           # one bad moment mustn't end it: it's what keeps him from overheating
+            print(f"(cooling: {e})")
 
 
 async def doze_loop() -> None:
@@ -4785,7 +4877,7 @@ async def _next_heard(longest: float = 30.0, quiet: float = 4.0, first: float | 
 def look_for_talker(called: bool, question: str = "") -> bool:
     """Someone is talking to him: turn to them (finder.py), unless they're asking about what he sees now, or he was
     told where to look. True if his head is on its way, or on someone already."""
-    if finder is None or not config.FACE_TALKER or held() or (question and wants_camera(question)):
+    if finder is None or not config.FACE_TALKER or cooling.active or held() or (question and wants_camera(question)):
         return False
     if finder.facing():
         return True
@@ -4813,6 +4905,7 @@ async def places_loop() -> None:
 
 def _may_look_round() -> bool:
     return (robot_socket is not None and time.time() < awake_until and not watcher.active and not focus.active
+            and not cooling.active
             and not head_off() and not first_hello.armed and not first_hello.delivering
             and not (dancer is not None and dancer.dancing))
 
@@ -5110,6 +5203,13 @@ async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
         await fall_asleep()
         awake_until = 0.0  # say() doesn't touch it, but be explicit
         return
+    if cooling.active and cooling.urgent and not (home.about_home(normalize(question))
+                                                  or devices.about_one(normalize(question))):
+        # Close to his limit: no answer worth more heat, except for the house (heat or lights to be switched off).
+        print(f"{config.ROBOT_NAME} [sleepy]: {personality.COOL_LINES['too hot']}")
+        awake_until = 0.0
+        await say(personality.COOL_LINES["too hot"])
+        return
     if woke:
         # Heard his name: eyes open, head back to eye level. Not when he was told where to look (head_held) or is
         # watching something: "hey Rocky, tell me when this pot boils" mustn't lift his eyes off the pot.
@@ -5255,8 +5355,10 @@ async def main() -> None:
         wordless=lambda: {"pictionary"} if game.playing else (
             {"home", "home_device"} if devices.controller.wanted() and (
                 home.about_home(n := normalize(eyes.last_heard or "")) or devices.about_one(n)) else set()),
-        extra_prompt=lambda: first_hello.persona() + memory.store.prompt(memory.context) + wants_to_ask()
-        + study.study.prompt() + habits.store.prompt(memory.context) + speak_mind())
+        extra_prompt=lambda: first_hello.persona() + memory.store.prompt(memory.context)
+        + ("" if cooling.active else wants_to_ask())
+        + study.study.prompt() + habits.store.prompt(memory.context) + ("" if cooling.active else speak_mind())
+        + cooling.prompt())
     if learning.ENABLED:
         brain.seconds_limit = learning.length.limit      # how long an answer may take to say, learned (learning.py)
     tracker = Tracker(eyes, lambda p, t, on: loop.call_soon_threadsafe(head_moves.put_nowait, (p, t, on)))
@@ -5274,7 +5376,7 @@ async def main() -> None:
     finder.allowed = _may_look_round
     finder.speaker = voices.recognizer.speaking   # whose voice it is, once they've had him learn it
     finder.knows = lambda: people.recognizer.ready and bool(people.recognizer.gallery.names)
-    finder.hot = lambda: camera_pace.hot
+    finder.hot = lambda: camera_pace.hot or cooling.warm
     finder.listening = lambda: ears is not None and ears.hearing
     finder.started = lambda: send_camera_rate(only_if_changed=True)
     finder.scores = context.scores          # which direction is likelier right now (context.py)
@@ -5283,14 +5385,14 @@ async def main() -> None:
     dancer.ready = lambda: not thinking and not speaking_now()
     dancer.before = _before_dancing
     body.allowed = lambda: (robot_socket is not None and time.time() < awake_until and not tracker.enabled
-                            and not head_off()
+                            and not head_off() and not cooling.active
                             and current_emotion != "sleepy" and not dancer.dancing
                             and not watcher.active)   # watching: his eyes stay on it
     body.why = lambda: ("the robot isn't connected" if robot_socket is None else "asleep" if time.time() >= awake_until
                         else "following a face (track me)" if tracker.enabled else "sleepy face"
                         if current_emotion == "sleepy" else "dancing" if dancer.dancing else "watching something"
                         if watcher.active else "the head is switched off" if head_off() else "")
-    body.hot = lambda: camera_pace.hot
+    body.hot = lambda: camera_pace.hot or cooling.warm
     body.listening = lambda: ears is not None and ears.hearing
     eyes.has_annotator = True
     perception = Perception(eyes, lambda name: asyncio.run_coroutine_threadsafe(gesture_seen(name), loop))
@@ -5344,6 +5446,7 @@ async def main() -> None:
         voice_task = asyncio.create_task(voice_loop())
         doze_task = asyncio.create_task(doze_loop())
         mark_task = asyncio.create_task(mark_loop())
+        cool_task = asyncio.create_task(cool_loop())
         head_task = asyncio.create_task(head_loop())
         rate_task = asyncio.create_task(camera_rate_loop())
         mic_task = asyncio.create_task(mic_watch())
@@ -5362,6 +5465,7 @@ async def main() -> None:
             voice_task.cancel()
             doze_task.cancel()
             mark_task.cancel()
+            cool_task.cancel()
             head_task.cancel()
             rate_task.cancel()
             mic_task.cancel()
