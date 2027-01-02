@@ -501,7 +501,7 @@
   .compare dt { font-weight: 600; overflow-wrap: anywhere; } .compare dd { margin: 0; color: #b9c0cc; overflow-wrap: anywhere; }
   .screen p.plain { margin: 8px 0; color: #b9c0cc; }
   .caveat { margin: 14px 0 0; padding: 10px 14px; border: 1px solid rgba(242,180,92,.35); border-radius: 3px; background: rgba(242,180,92,.06); }
-  @media (max-width: 640px) { .compare > div { grid-template-columns: 1fr; } .screen .body { padding: 18px 16px; } }
+  @media (max-width: 640px) { .compare > div { grid-template-columns: 1fr; } .screen .body { padding: 18px 16px; } .screen > header { flex-wrap: wrap; } .screen > header > span:last-child { white-space: normal; } }
   .sources { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 8px; }
   .sources a { display: grid; grid-template-columns: 30px minmax(0, 1fr); gap: 0 11px; align-items: center; padding: 9px 11px; color: var(--ink); text-decoration: none;
                background: var(--panel-2); border: 1px solid var(--line-strong); border-radius: 4px; transition: border-color .15s; }
@@ -528,6 +528,33 @@
   .past .open:focus-visible { outline: 2px solid var(--amber); outline-offset: -2px; }
   .past .open span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
   .past .open small { display: block; margin-top: 2px; font: 12px var(--body); color: var(--muted); }
+  /* live: his browser's picture, what he's doing, and the sources coming in */
+  .watch { display: grid; gap: 16px; }
+  .film { position: relative; aspect-ratio: 16 / 10; border: 1px solid var(--line-strong); border-radius: 4px; background: #05070c; overflow: hidden; display: grid; place-items: center; }
+  .film img { width: 100%; height: 100%; object-fit: contain; display: block; }
+  .film .radar { margin: 0; }
+  .film .press { position: absolute; width: 34px; height: 34px; margin: -17px 0 0 -17px; border-radius: 50%; border: 2px solid var(--amber); background: rgba(242,180,92,.25);
+                 box-shadow: 0 0 0 1px rgba(6,8,13,.8), 0 0 16px rgba(242,180,92,.7); transition: left .35s, top .35s; pointer-events: none; }
+  .film .url { position: absolute; left: 10px; bottom: 10px; max-width: calc(100% - 20px); padding: 4px 11px; border-radius: 999px; background: rgba(6,8,13,.86); border: 1px solid var(--line-strong);
+               font: 12px var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .doing { display: flex; align-items: center; gap: 11px; margin: 0; font: 17px/1.4 var(--body); overflow-wrap: anywhere; }
+  .doing::before { content: ""; flex: none; width: 9px; height: 9px; rotate: 45deg; background: var(--amber); box-shadow: 0 0 10px var(--amber); animation: blink 1.2s infinite; }
+  .before { list-style: none; margin: -8px 0 0 20px; padding: 0; color: var(--muted); font-size: 13px; } .before li { padding: 2px 0; overflow-wrap: anywhere; }
+  .sources a.read { border-color: rgba(242,180,92,.55); } .sources a.read::before { background: var(--amber); color: #14100a; }
+  .sources .new a { animation: arrive .5s; } @keyframes arrive { from { opacity: 0; transform: translateY(8px); } }
+  /* the pages he used, side by side */
+  .versus { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px; }
+  .versus > li { display: flex; flex-direction: column; padding: 13px 14px; background: var(--panel-2); border: 1px solid var(--line-strong); border-top: 2px solid var(--line-strong); border-radius: 4px; min-width: 0; }
+  .versus > li.agrees { border-top-color: var(--amber); } .versus > li.differs { border-top: 2px dashed #e58a7b; }
+  .versus a { color: var(--ink); font-weight: 600; text-decoration: none; overflow-wrap: anywhere; } .versus a:hover { color: var(--amber); }
+  .versus .title { color: var(--muted); font-size: 12px; margin: 2px 0 0; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+  .versus .says { margin: 10px 0 12px; line-height: 1.45; overflow-wrap: anywhere; }
+  .versus dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 3px 12px; margin: 0 0 12px; font-size: 13px; } .versus dt { color: var(--muted); } .versus dd { margin: 0; overflow-wrap: anywhere; }
+  .versus .foot { margin: auto 0 0; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 10px; font-size: 12px; color: var(--muted); }
+  .versus .foot b { color: var(--ink); font-weight: 600; } .versus .agrees .foot b { color: var(--amber); } .versus .differs .foot b { color: #f0a597; }
+  .verdict { display: grid; gap: 10px; margin: 14px 0 0; } .verdict > div { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 4px 18px; } .verdict dt { font-weight: 600; } .verdict dd { margin: 0; color: #b9c0cc; }
+  @media (max-width: 640px) { .verdict > div { grid-template-columns: 1fr; } }
+  @media (prefers-reduced-motion: reduce) { .sources .new a, .doing::before { animation: none; } .film .press { transition: none; } }
   /* what it cost, a column a day */
   .spend { position: relative; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); height: 96px; border-bottom: 1px solid var(--line-strong); }
   .spend button { position: relative; padding: 0; background: none; clip-path: none; min-width: 0; }
@@ -2210,7 +2237,7 @@ const FaceKit = (() => {
   $("clipsall").onclick = () => { if (confirm("Delete every sound clip " + NAME + " has kept?")) act("clips", { delete: "all" }, "Deleted all clips"); };
 
   // ── browser ────────────────────────────────────────────────────────────
-  const web = { items: [], changed: null, asking: false, pick: null, q: "", jobAt: 0 };   // pick: the lookup on his screen (null = what he's doing now, or the newest)
+  const web = { items: [], changed: null, asking: false, pick: null, q: "", jobAt: 0, live: null, number: 0, polling: false };   // pick: the lookup on his screen (null = what he's doing now, or the newest)
   async function loadLookups(o) {
     if (o.changed === undefined) { web.items = o.last ? [{ id: "last", ...o.last }] : []; return; }   // a brain from before the history
     if (web.asking || web.changed === o.changed) return;
@@ -2245,7 +2272,8 @@ const FaceKit = (() => {
         stat("Typical wait", quick || slow ? fmtTime(Math.round(quick || slow)) : "–", quick && slow ? "his browser: " + fmtTime(Math.round(slow)) : slow ? "in his browser" : "for a quick search"));
     });
     const pick = items.find(i => i.id === web.pick) || (now ? null : items[0]);
-    redraw("screen", [pick, pick ? 0 : now, o.on], () => drawScreen(pick, now));
+    redraw("screen", [pick, pick || !now ? 0 : [now.since, now.kind], o.on], () => drawScreen(pick, now));
+    if (!pick && now && !old) watchHim();
     if (!pick && now) $("screenmeta").textContent = fmtTime(Math.max(0, Math.round(Date.now() / 1000 - now.since)));
     redraw("past", [items.map(i => i.id), web.q, pick && pick.id, now && now.task], () => drawPast(items, pick, now, old));
     redraw("spend", items.map(i => i.id), () => drawSpend(items));
@@ -2253,6 +2281,65 @@ const FaceKit = (() => {
   const site = u => { try { return new URL(u).hostname.replace(/^www\./, ""); } catch { return ""; } };
   const pathOf = u => { try { const p = decodeURIComponent(new URL(u).pathname).replace(/\/$/, ""); return p.split("/").pop().replace(/[-_]+/g, " ").replace(/\.\w+$/, "") || "front page"; } catch { return "page"; } };
   const trailList = trail => el("ol", "trail", ...trail.map(t => { const li = el("li", "", el("b", "", site(t.url)), t.title); li.title = t.url; return li; }));
+  const sourceCard = (u, sub, read) => { const a = el("a", read ? "read" : "", el("b", "", site(u)), el("small", "", sub || pathOf(u)));
+    a.href = u; a.target = "_blank"; a.rel = "noopener noreferrer"; a.title = u; a.dataset.letter = site(u)[0]; return el("li", "", a); };
+  const webPage = u => /^https?:\/\//.test(u) && !!site(u);
+
+  // live: asked for only while the page is open in front of someone, and he's at it
+  const watching = () => status && status.online && status.online.now && !web.pick && !document.hidden && onPage("p-browser");
+  async function watchHim() {
+    if (web.polling || !watching()) return;
+    web.polling = true;
+    try {
+      while (watching()) {
+        const { now } = await post("/api/online", { do: "live", after: web.number });
+        if (!now) break;
+        if (watching()) drawLive(now, status.online.now.kind);
+        await new Promise(r => setTimeout(r, 400));
+      }
+    } catch {}                        // (the next look at his status asks again)
+    web.polling = false;
+  }
+  function drawLive(l, kind) {
+    if (!$("doing")) return;
+    if (web.live !== l.since) { web.live = l.since; web.number = 0; }
+    if ($("film") && l.jpeg) {
+      let img = $("film").querySelector("img");
+      if (!img) { img = el("img"); $("film").querySelector(".radar").replaceWith(img); }
+      img.alt = "The page he has open"; img.src = "data:image/jpeg;base64," + l.jpeg;
+    }
+    web.number = l.number;
+    if ($("film")) {
+      const press = $("film").querySelector(".press"), shown = $("film").querySelector("img") && l.at; press.hidden = !shown;
+      if (shown) { press.style.left = l.at[0] * 100 + "%"; press.style.top = l.at[1] * 100 + "%"; }
+      const open = l.sources.filter(x => x.read).pop(), url = $("film").querySelector(".url"), at = l.page || (open && open.url); url.hidden = !at; if (at) url.textContent = at.replace(/^https?:\/\/(www\.)?/, "");
+    }
+    redraw("live", [l.since, l.doing, l.steps, l.said, l.sources], () => {
+      $("doing").textContent = l.doing || "Starting";
+      $("before").replaceChildren(...l.steps.slice(0, -1).slice(-3).reverse().map(t => el("li", "", t)));
+      $("toldbox").replaceChildren(...(l.said ? [el("p", "answer", l.said)] : []));
+      const list = $("livesources"), have = new Set([...list.children].map(li => li.dataset.url));
+      const found = l.sources.filter(x => webPage(x.url)).sort((a, b) => b.read - a.read);
+      const read = found.filter(x => x.read).length;
+      $("sourcecount").textContent = found.length ? `${count(found.length, "page")} found${read ? `, ${read} read` : ""}` : "";
+      list.replaceChildren(...found.slice(0, 12).map(x => { const li = sourceCard(x.url, x.title, x.read); li.dataset.url = x.url; if (!have.has(x.url)) li.className = "new"; return li; }));
+      $("sourcemore").textContent = found.length > 12 ? `and ${found.length - 12} more` : "";
+    });
+  }
+  const OFFER = { price: "Price", usual: "Usually", shipping: "Shipping", final: "All in", deal: "Deal", code: "Code", cashback: "Cash back", arrives: "Arrives" };
+  function versus(c) {
+    const rows = c.rows.filter(w => webPage(w.url)), how = { agrees: "Agrees", differs: "Says otherwise", adds: "Adds to it" };
+    if (!rows.length) return [];
+    return [el("h4", "group", rows.length > 1 ? "His sources, side by side" : "His one source"),
+      el("ul", "versus", ...rows.map(w => {
+        const a = el("a", "", site(w.url)); a.href = w.url; a.target = "_blank"; a.rel = "noopener noreferrer"; a.title = w.url;
+        const offer = Object.keys(OFFER).filter(k => w[k]);
+        return el("li", how[w.stance] ? w.stance : "", a, el("p", "title", w.title || pathOf(w.url)), el("p", "says", w.says),
+          offer.length ? el("dl", "", ...offer.flatMap(k => [el("dt", "", OFFER[k]), el("dd", "", w[k])])) : "",
+          el("p", "foot", el("b", "", how[w.stance] || ""), w.read ? "read the page" : "from the search results")); })),
+      el("dl", "verdict", ...[rows.length > 1 && ["Where they disagree", c.differ || "Nowhere that matters for the answer."], c.why && ["Why this answer", c.why]]
+        .filter(Boolean).map(([t, d]) => el("div", "", el("dt", "", t), el("dd", "", d))))];
+  }
   function drawScreen(i, now) {
     const box = $("screenbody"), out = [];
     $("screen").classList.toggle("busy", !i && !!now);
@@ -2260,9 +2347,15 @@ const FaceKit = (() => {
     $("screenmeta").textContent = i ? [dayName(i.at) + ", " + clockOf(i.at), i.took ? fmtTime(Math.round(i.took)) : "", i.usd != null ? "about " + money(i.usd) : ""].filter(Boolean).join("  ·  ") : "";
     if (!i && !now) out.push(el("p", "answer none", "Nothing looked up yet. Type a question above, or ask him out loud."));
     else if (!i) {
-      const radar = el("div", "radar"); radar.setAttribute("aria-hidden", "true");
-      out.push(el("h3", "", now.task), radar);
-      if ((now.trail || []).length) out.push(el("h4", "group", "Pages he opened"), trailList(now.trail));
+      const radar = el("div", "radar"), part = (tag, cls, id) => { const e = el(tag, cls); e.id = id; return e; }; radar.setAttribute("aria-hidden", "true");
+      const film = part("div", "film", "film"), press = el("span", "press"), url = el("span", "url"), box = el("div", "watch"); press.hidden = url.hidden = true;
+      web.number = 0; web.live = null; delete drawn.live;
+      if (now.kind === "browser") { film.append(radar, press, url); film.setAttribute("aria-live", "off"); box.append(film); }
+      const doing = part("span", "", "doing"); doing.textContent = now.doing || "Starting";
+      box.append(el("p", "doing", doing), part("ul", "before", "before"), part("div", "", "toldbox"));
+      const title = el("h4", "label group", el("span", "", "Sources"), part("span", "sub", "sourcecount"));
+      const list = part("ul", "sources", "livesources"); list.setAttribute("aria-live", "off");
+      out.push(el("h3", "", now.task), box, title, list, part("p", "empty", "sourcemore"));
     } else {
       out.push(el("h3", "", i.task));
       if (i.why) out.push(el("p", "answer none", "He found nothing: " + i.why + "."));
@@ -2274,13 +2367,14 @@ const FaceKit = (() => {
         if (/^(not checked|not confirmed|unchecked|(i )?could(n't| not) )/i.test(line)) caveats.push(line);
         else if (m) rows.push(m); else plain.push(line);
       }
-      if (rows.length) out.push(el("h4", "group", rows.length > 1 ? "Side by side" : "More about it"), el("dl", "compare", ...rows.map(m => el("div", "", el("dt", "", m[1]), el("dd", "", m[2])))));
+      if (rows.length) out.push(el("h4", "group", rows.length > 1 ? "What he compared" : "More about it"), el("dl", "compare", ...rows.map(m => el("div", "", el("dt", "", m[1]), el("dd", "", m[2])))));
       out.push(...plain.map(t => el("p", "plain", t)), ...caveats.map(t => el("p", "caveat", t)));
-      const links = (i.links || []).filter(u => /^https?:\/\//.test(u) && site(u));
-      if (links.length) out.push(el("h4", "group", "Where it came from"), el("ul", "sources", ...links.map(u => {
-        const a = el("a", "", el("b", "", site(u)), el("small", "", pathOf(u)));
-        a.href = u; a.target = "_blank"; a.rel = "noopener noreferrer"; a.title = u; a.dataset.letter = site(u)[0]; return el("li", "", a); })));
-      if ((i.trail || []).length) out.push(el("h4", "group", "Pages he opened"), trailList(i.trail));
+      // the sources: side by side if he compared them, and what's left as links
+      const side = i.compare ? versus(i.compare) : []; out.push(...side);
+      const shown = new Set(side.length ? i.compare.rows.map(w => w.url.replace(/\/$/, "")) : []);
+      const links = (i.links || []).filter(u => webPage(u) && !shown.has(u.replace(/\/$/, "")));
+      if (links.length) out.push(el("h4", "group", side.length ? "Also used" : "Where it came from"), el("ul", "sources", ...links.map(u => sourceCard(u))));
+      if ((i.trail || []).some(t => !shown.has(t.url.replace(/\/$/, "")))) out.push(el("h4", "group", "Pages he opened"), trailList(i.trail));
     }
     box.replaceChildren(...out);
   }

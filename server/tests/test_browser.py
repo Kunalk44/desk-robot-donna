@@ -1,10 +1,12 @@
 """His own browser (brain/browser.py): a real Chromium on a made-up site, with a made-up Claude. TEST_CHROMIUM = its
 path, if Playwright has none of its own."""
+import base64
 import functools
 import json
 import os
 import socket
 import threading
+import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
@@ -52,7 +54,7 @@ class Site(BaseHTTPRequestHandler):
         body = self.rfile.read(int(self.headers["Content-Length"]))
         if self.path.startswith("/v1/messages"):
             asked.append(json.loads(body))
-            return self.reply(json.dumps(script.pop(0)), "application/json")
+            return self.reply(events(script.pop(0)), "text/event-stream")
         seen.append("POST " + self.path)
         self.reply("ordered", "text/html")
 
@@ -66,6 +68,19 @@ class Site(BaseHTTPRequestHandler):
 def turn(*content, stop="tool_use"):
     return {"id": "msg_1", "type": "message", "role": "assistant", "model": "claude-sonnet-5-6", "content": list(content),
             "stop_reason": stop, "stop_sequence": None, "usage": {"input_tokens": 1000, "output_tokens": 50}}
+
+
+def events(message):
+    """The same message the way the service streams it."""
+    out = [("message_start", {"message": {**message, "content": [], "stop_reason": None}})]
+    for i, block in enumerate(message["content"]):
+        empty, delta = (({**block, "text": ""}, {"type": "text_delta", "text": block["text"]}) if block["type"] == "text" else
+                        ({**block, "input": {}}, {"type": "input_json_delta", "partial_json": json.dumps(block["input"])}))
+        out += [("content_block_start", {"index": i, "content_block": empty}), ("content_block_delta", {"index": i, "delta": delta}),
+                ("content_block_stop", {"index": i})]
+    out += [("message_delta", {"delta": {"stop_reason": message["stop_reason"], "stop_sequence": None}, "usage": message["usage"]}),
+            ("message_stop", {})]
+    return "".join(f"event: {kind}\ndata: {json.dumps({'type': kind, **data})}\n\n" for kind, data in out)
 
 
 def use(n, name, **given):
@@ -166,10 +181,10 @@ class BrowserTests(unittest.TestCase):
             self.assertNotIn("password", self.do(b, "get_page_text")[0])
             self.assertNotIn("password", self.do(b, "screenshot")[0] + self.do(b, "read_page")[0])
 
-    def run_task(self, **limits):
+    def run_task(self, live=None, **limits):
         api = anthropic.Anthropic(api_key="x", base_url=self.url, max_retries=0)
         with mock.patch.multiple(browser.config, **(limits or {"ONLINE_BROWSER_STEPS": 9})):
-            return browser.run("the quietest purifier", threading.Event(), api, self.open)
+            return browser.run("the quietest purifier", threading.Event(), live, api, self.open)
 
     def test_a_task(self):
         script.extend([
@@ -181,6 +196,37 @@ class BrowserTests(unittest.TestCase):
         results = asked[1]["messages"][-1]["content"]
         self.assertEqual([r["toolset_name"] for r in results if r["type"] == "tool_result"], ["browser"] * 2)
         self.assertIn("Air purifiers", json.dumps(results))
+
+    def test_it_can_be_watched(self):
+        class Watched(online.Live):
+            pictures, points = [], []
+
+            def __setattr__(self, name, value):
+                super().__setattr__(name, value)
+                if name == "picture" and value[0]:
+                    self.pictures.append((self.trail[-1]["url"] if self.trail else "", value[1]))
+                elif name == "at" and value:
+                    self.points.append(value)
+        live = Watched()
+        live.asked = time.monotonic() + 60           # someone has the page open
+        script.extend([turn(use(1, "navigate", url=self.url + "/")),
+                       turn(use(2, "left_click", target={"type": "coordinate", "x": 640, "y": 700}), use(3, "navigate", url=self.url + "/away")),
+                       turn(use(4, "navigate", url=self.url + "/found")),
+                       turn({"type": "text", "text": "Done.\n---\nx"}, stop="end_turn")])
+        self.run_task(live)
+        self.assertTrue(live.pictures)
+        self.assertTrue(base64.b64decode(live.picture[1]).startswith(b"\xff\xd8"))
+        self.assertNotIn("localhost", str(live.trail))               # where it may not be is never shown
+        self.assertIn((0.5, 0.875), live.points)
+        self.assertEqual(live.said, "Done.")
+        self.assertIn("Opening 127.0.0.1", live.steps)
+
+    def test_nobody_watching_costs_a_picture_a_step(self):
+        live = online.Live()
+        script.extend([turn(use(1, "navigate", url=self.url + "/")), turn(use(2, "wait", duration=1)),
+                       turn({"type": "text", "text": "Done."}, stop="end_turn")])
+        self.run_task(live)
+        self.assertLessEqual(live.picture[0], 4)
 
     def test_limits(self):
         for limits in ({"ONLINE_BROWSER_STEPS": 2}, {"ONLINE_BROWSER_USD": 0.003}, {"ONLINE_BROWSER_S": -1}):

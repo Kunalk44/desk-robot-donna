@@ -311,8 +311,10 @@ To have the dashboard there whenever you log in, run
   notes only show whose they are.
 - **Browser**: what he looked up, with the answer, the comparison, the pages
   it came from and about what it cost. Ask him something there (the answer
-  stays on the page unless you want it out loud), watch which pages he
-  opens, or stop him. The history is kept in `server/memory/lookups.json`,
+  stays on the page unless you want it out loud), watch him do it live (the
+  page he has open, what he's doing, the sources as he finds them), or stop
+  him. Then it sets his sources side by side: what each one says, where they
+  disagree, and why he picked his answer. The live picture isn't kept. The history is kept in `server/memory/lookups.json`,
   the newest 200, never questions about health or money.
 - **Settings**: everything you would otherwise edit in a file, saved in
   `server/settings.json` (git-ignored) and applied straight away. The clock
