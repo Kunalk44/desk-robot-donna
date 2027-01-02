@@ -55,7 +55,7 @@ class Speaker:
 class MixTests(unittest.TestCase):
     def setUp(self):
         for p in (patch.dict(os.environ, {"SONOS_SPEAKER": "auto"}), patch.object(dj, "LOOK_S", 0.01),
-                  patch.object(music, "START_S", 0.0)):
+                  patch.object(music, "START_S", 0.0), patch.object(dj, "SETTLE_S", 0.0)):
             p.start()
             self.addCleanup(p.stop)
         out = contextlib.redirect_stdout(io.StringIO())
@@ -203,6 +203,95 @@ class MixTests(unittest.TestCase):
             self.ask("resume")
         self.song_ends()
         self.until(lambda: self.started == ["A1", "A2"])
+
+    def slowly(self):
+        """The next song hangs until `go`; (asked, go)."""
+        busy, go, real = threading.Event(), threading.Event(), self.any.play
+
+        def slow(name, kind, artist, room, stop=None):
+            busy.set()
+            go.wait(2)
+            self.any.play = real
+            real(name, kind, artist, room, stop)
+        self.any.play = slow
+        return busy, go
+
+    def test_the_tv_at_the_end_of_a_song(self):
+        for on_its_way in (False, True):
+            self.started.clear()
+            self.ask("play", kind="mix", name="soul")
+            first = list(self.started)
+            busy, go = self.slowly() if on_its_way else (None, None)
+            self.speaker.show(first[0], left=1 if on_its_way else 8)
+            with patch.object(dj.Program, "_lead", lambda s: 2.0):
+                self.assertTrue(busy.wait(2)) if on_its_way else time.sleep(0.05)
+                self.speaker.track = {"uri": "x-sonos-htastream:u1:spdif", "title": "", "artist": ""}
+                if on_its_way:
+                    go.set()
+                self.until(lambda: not self.c.mix.on())
+            time.sleep(0.05)
+            self.assertEqual(self.started, first, on_its_way)
+
+    def test_airplay_is_somebody_elses_too(self):
+        vli = "x-sonos-vli:RINCON_1:2,"
+        self.assertFalse(dj._follows((vli + "spotify:a", "A", "B"), (vli + "airplay:b", "", "")))
+        self.assertTrue(dj._follows((vli + "spotify:a", "A", "B"), (vli + "spotify:b", "C", "D")))
+
+    def test_pause_does_not_wait_for_the_next_song(self):
+        self.ask("play", kind="mix", name="soul")
+        busy, go = self.slowly()
+        self.song_ends()
+        self.assertTrue(busy.wait(2))
+        start = time.monotonic()
+        self.assertEqual(self.ask("pause"), "The music is paused.")
+        self.assertLess(time.monotonic() - start, 0.5)
+        go.set()
+        time.sleep(0.1)
+        self.assertEqual((self.started, self.speaker.state), (["A1"], "PAUSED_PLAYBACK"))
+        self.ask("resume")
+        self.until(lambda: self.started == ["A1", "A2"])
+
+    def test_pause_when_the_next_song_comes_all_the_same(self):
+        self.ask("play", kind="mix", name="soul")
+        real = self.any.play
+
+        def late(name, kind, artist, room, stop=None):
+            self.any.play = real
+            self.c.mix.hold(True)
+            real(name, kind, artist, room)
+        self.any.play = late
+        self.song_ends()
+        self.until(lambda: self.started == ["A1", "A2"] and self.speaker.state == "PAUSED_PLAYBACK")
+        self.ask("resume")
+        self.song_ends()
+        self.until(lambda: self.started == ["A1", "A2", "A3"])
+
+    def test_sonos_plays_another_song_than_the_one_asked_for(self):
+        real = self.any.play
+
+        def play(name, *args, **kw):
+            real(name, *args, **kw)
+            if name == "A1":
+                self.speaker.show("Something Different Altogether", artist="Nobody Known")
+        self.any.play = play
+        self.assertIn('"A2"', self.ask("play", kind="mix", name="soul"))
+        song = {"name": "Halo", "artist": "Singer"}
+        for title, artist, near in (("Halo (Live)", "A Choir", True), ("Other", "Singer, Friend", True), ("", "", True),
+                                    ("Winter Wind", "Quartet", False)):
+            self.assertEqual(dj._near(song, ("u", title, artist)), near, title)
+
+    def test_the_stronger_model_picks_and_the_everyday_one_steps_in(self):
+        asked = []
+        text = json.dumps({"title": "T", "songs": [{"name": "S", "artist": "B"}]})
+        strong = SimpleNamespace(create=lambda **kw: asked.append(kw) or SimpleNamespace(
+            content=[SimpleNamespace(type="thinking"), SimpleNamespace(type="text", text=text)]))
+        client = SimpleNamespace(with_options=lambda **kw: SimpleNamespace(messages=strong))
+        with patch.object(dj.online, "available", lambda: True), patch.object(dj.online, "client", lambda s: client), \
+                patch.object(anysong.AnySong, "_model", staticmethod(lambda: self.model)):
+            self.assertEqual(dj.DJ().choose(["soul"]).title, "T")
+            self.assertNotIn("thinking", asked[0])
+            strong.create = lambda **kw: 1 / 0
+            self.assertEqual(dj.DJ().choose(["soul"]).title, "Mix A")
 
     def test_good_night_ends_it_even_while_a_song_is_being_started(self):
         self.ask("play", kind="mix", name="soul")

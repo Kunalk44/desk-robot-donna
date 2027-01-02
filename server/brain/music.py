@@ -93,7 +93,8 @@ class Sonos:
     def __init__(self, discover=None, hush_file: Path | None = None, any_song: anysong.AnySong | None = None,
                  picker: dj.DJ | None = None) -> None:
         self.any_song = any_song or anysong.service
-        self.mix = dj.Program(lambda: self._ask(self._now), self._begin, picker)
+        self.mix = dj.Program(lambda: self._ask(self._now), self._begin,
+                              lambda: self._ask(lambda s: s.pause()), picker)
         self._discover = discover or _discover      # () -> speakers. Tests swap it.
         self.lock = threading.RLock()
         self._speaker = None
@@ -141,9 +142,17 @@ class Sonos:
                 return self._told(lambda: self._skip(action))
             if action == "play" and str(args.get("name") or "").strip():
                 self.mix.end()
-            if action in ("play", "resume", "pause"):
+            if action == "pause":
+                self.mix.hold(True)        # first: the next song may be on its way
+                try:
+                    return self._ask(lambda s: self._do(s, action, args))
+                except NotDone:
+                    if self.mix.busy:      # nothing to pause between two songs; the next one doesn't come
+                        return "The music is paused."
+                    raise
+            if action in ("play", "resume"):
                 with self.mix.turn:        # not while the next song of a mix is being started
-                    self.mix.hold(action == "pause")
+                    self.mix.hold(False)
                     return self._ask(lambda s: self._do(s, action, args))
             return self._ask(lambda s: self._do(s, action, args))
         finally:

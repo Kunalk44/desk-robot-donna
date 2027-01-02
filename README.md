@@ -521,7 +521,8 @@ allow those for voice control.
 
 **His own mix.** With the same sign-in he also takes a wish: "something mellow
 for a rainy evening", "a mix of Sade and Amy Winehouse", "nineties dance, no
-rap". The language model picks the songs (`brain/dj.py`), and he starts them one
+rap". The language model picks the songs (`brain/dj.py`; `ONLINE_MODEL` if there is
+an Anthropic key, else the everyday one), and he starts them one
 after the other. Then steer it: "more upbeat", "less singing", "next, no more of
 this one", "more like this" (the song that's on plays to its end), "play Mr. Blue
 Sky next", "what's playing?" (he also says what comes after). It goes on until
