@@ -210,6 +210,48 @@ class MeantTests(Listening):
                                  ("What's two and two?", "Four. Good night.", False)):
             self.assertEqual(main.promised_sleep(asked, said), yes, asked)
 
+    def called_from_the_sofa(self, looks_for, found, then, show=False, level=LEVEL, slept=False):
+        """"Rocky." He looks round this long, and finds them or not; they speak `then` s after he stopped looking."""
+        began, ends = self.now, self.now + 1 + looks_for
+        finder = type("Finder", (), {"active": property(lambda f: began < self.now < ends), "ended_at": 0.0, "stop": lambda f: None,
+                                     "facing": lambda f: found and self.now >= ends, "spoken_to": lambda f, called: None})()
+        nap = asyncio.sleep
+
+        async def sleep(s):
+            self.now += s
+            await nap(0)
+
+        async def go():
+            with mock.patch.object(main.asyncio, "sleep", sleep):
+                await main._handle_heard(("Rocky.", self.now, self.now + 0.5, self.now + 0.5, LEVEL))
+                if slept:
+                    main.awake_until = 0.0
+                self.now += 0.5
+                if main._waiting is not None:
+                    await main._waiting
+            self.now = max(self.now, ends) + then
+            await main._handle_heard(("What should we cook tonight?", self.now, self.now + 2, self.now + 2, level))
+        with mock.patch.multiple(main, finder=finder, _waiting=None, _over_show=show, stop_search=lambda: False,
+                                 look_at_tv=mock.AsyncMock(return_value=show), home_look_first=mock.AsyncMock()), \
+                mock.patch.object(config, "FACE_TALKER", True):
+            asyncio.run(go())
+        return self.answered[-1:] == ["What should we cook tonight?"]
+
+    def test_the_time_for_the_question_begins_when_he_has_found_them(self):
+        """(2027-01-01: called, he looked round, found them, and the sentence they had waited with didn't count.)"""
+        for show in (False, True):
+            for looks_for, found, then, counts in ((14, True, 3, True), (14, True, 11, True), (14, True, 14, False),
+                                                   (14, False, 2, True), (14, False, 8, False), (2, False, 6, True)):
+                with self.subTest(show=show, looks_for=looks_for, found=found, then=then):
+                    self.answered.clear()
+                    main.awake_until = main._called_at = main._call_until = main._reply_until = 0.0
+                    self.view.clear()
+                    self.look(60)
+                    self.assertEqual(self.called_from_the_sofa(looks_for, found, then, show), counts)
+                    self.now += 300
+        self.answered.clear()
+        self.assertFalse(self.called_from_the_sofa(14, True, 3, slept=True))
+
     def test_his_own_questions_do_not_keep_a_talk_between_others_going(self):
         """A question of his waits longer for its answer (converse, ASKED_S), but not for ever."""
         sure = mock.Mock(guess=main.voices.Guess("Alex", 0.6, True, True))

@@ -1593,7 +1593,7 @@ class SpokenToTests(unittest.TestCase):
     def test_the_log_after_his_name_alone(self):
         class Heard(main.Ears):
             def __init__(self): pass
-            def expect_question(self): pass
+            def expect_question(self, still=None): pass
             def since_name(self, head=None): return head(time.time())
 
         async def run():

@@ -52,7 +52,7 @@ import websockets
 from . import appletv, arrival, bodies, catchphrases, computer, config, days, decisions, devices, drawing, faces, home, \
     interrupt, mouth, music, neck, online, people, personality, pictionary, settings, updates, weather
 from . import focus as focus_mode
-from . import habits, knowing, memory, study
+from . import clips, habits, knowing, learning, memory, study
 from . import voices, who
 from . import watch as watch_mode
 from .body import Body
@@ -869,6 +869,7 @@ async def fall_asleep() -> None:
     global times_put_to_sleep
     times_put_to_sleep += 1
     study.day.slept()            # (nothing asked since he woke: a wake by mistake, for tonight's study)
+    study.day.then(learning.length.then(None) or "silence")
     if dancer is not None:
         dancer.stop()
     await stop_pictionary()
@@ -2757,6 +2758,7 @@ def first_meetings() -> dict[str, tuple[float, str]]:
 def forgot_person(name: str) -> int:
     """"Forget everything about me": what memory.py doesn't keep itself goes too. How many entries of what they asked."""
     knowing.ability.forget(name)
+    clips.store.delete(name)
     return habits.store.forget_person(name) if habits.ENABLED else 0
 
 
@@ -2793,11 +2795,55 @@ async def memory_loop() -> None:
                 print(f"(memory: kept a summary{' and ' + str(len(kept['notes'])) + ' notes' if kept['notes'] else ''})")
 
 
+def clip_speaker(spoken_at: float, asked_by: str | None) -> tuple[str | None, str]:
+    """Whose sentence this was, for keeping its sound (clips.py), and what that goes by. Beyond "sure" (voice and
+    face, as for everything personal), and never while the TV is on (a show he answered would be kept as theirs):
+    they said who they are, or theirs was the only face in view, recognized, with nobody unknown beside it."""
+    if asked_by:
+        return asked_by, "sure"
+    s = who.asker.last
+    if _over_show or s is None or s.started_at != spoken_at:
+        return None, ""
+    if s.name and s.how.startswith("said so") and "another voice" not in s.how:
+        return s.name, "said who they are"
+    view, strangers = people.recognizer.during(s.started_at, s.ended_at)
+    if len(view) == 1 and not strangers and (s.guess.name in (None, view[0]) or not s.guess.clear):
+        return view[0], "the only face in view"
+    return None, ""
+
+
+def keep_clip(spoken_at: float | None, asked_by: str | None, question: str) -> None:
+    """The sound of a sentence he answered: kept if he knows whose it is and they live here; held a little while if
+    not, for a sure sentence in the same voice; else dropped (clips.py). Never raises."""
+    if spoken_at is None or not clips.ENABLED:
+        return
+    if _guessing:       # (only a guess that it was for him: it may have been them talking to each other)
+        clips.store.hold(spoken_at, None)
+        return
+    try:
+        name, by = clip_speaker(spoken_at, asked_by)
+        turn = voices.recognizer.turn(spoken_at, wait=0)
+        sound = turn.print if turn is not None else None
+        if name:
+            lives = knowing.ability.lives_here(name)
+            clips.store.keep(spoken_at, name, lives, question, by=by)
+            if by == "sure":
+                clips.store.settle(name, sound, lives)      # earlier ones in this talk, in the same voice
+        else:
+            clips.store.hold(spoken_at, sound, question)
+    except Exception as e:
+        print(f"(clips: {type(e).__name__}; nothing kept)")
+
+
 def _ask_for_study(prompt: str) -> str:
     """One plain call for the nightly study session (study.py), to STUDY_MODEL if set (on a worker thread)."""
     out = brain.client.chat.completions.create(model=config.STUDY_MODEL or config.MODEL, max_tokens=900,
                                                extra_body=brain._extra, messages=[{"role": "user", "content": prompt}])
     return out.choices[0].message.content or ""
+
+
+_trained_on = [""]      # the day his models were last trained
+_answered_at = 0.0      # when he last finished an answer
 
 
 async def study_loop() -> None:
@@ -2814,6 +2860,11 @@ async def study_loop() -> None:
                     print(f"(study: {date}: {report['score']} {len(report['lessons'])} new lessons, "
                           f"{len(report['heard_as'])} misheard words, {len(report['suggestions'])} suggestions)")
             await loop.run_in_executor(None, study.study.tidy)
+            today = time.strftime("%Y-%m-%d")
+            if learning.ENABLED and _trained_on[0] != today and time.localtime().tm_hour >= study.STUDY_HOUR:
+                _trained_on[0] = today      # once a day, from the same hour as the study
+                for r in await loop.run_in_executor(None, learning.night):
+                    print(f"(learning: {r['says']})")
         except Exception as e:   # a failed night is tried again in five minutes; no one's words in the log
             print(f"(study: failed: {type(e).__name__}; carrying on)")
 
@@ -3012,7 +3063,7 @@ async def converse(question: str, ended_at: float | None = None, heard_at: float
     keep_up: he listens for AWAKE_SECONDS after it (unless he was put to sleep meanwhile).
     spoken_at: when the turn that asked began, so he can tell whose voice it was.
     hello: to someone who just came into view; anything you say goes first (_question_first)."""
-    global awake_until, _hello_reply, _search_next, _search_who, _search_other, _search_refused, _doubts
+    global awake_until, _hello_reply, _search_next, _search_who, _search_other, _search_refused, _doubts, _answered_at
     global _again_at, _reply_until
     _search_next, _search_who, _search_other, _search_refused = None, None, False, False
     sleeps = times_put_to_sleep
@@ -3062,6 +3113,10 @@ async def converse(question: str, ended_at: float | None = None, heard_at: float
         voice_note = "(What they ask of the house, they may: do it, and don't ask who it is.)"
     asked_by = sure_speaker(spoken_at)      # a name only when he's sure, else None (typed: always None)
     memory.context.speaker = asked_by       # whose memories he may use in this reply
+    if spoken_at is not None:               # what the last answer met with, and how long this one may be (learning.py)
+        met = learning.length.then(question)
+        study.day.then(learning.reaction(question, False, time.time() - _answered_at) if met is None else met)
+        learning.length.asked(asked_by, learning.kind(question, bool(clear_request(question))), config.REPLY_SECONDS)
     memory.context.in_view = [n for n in people.recognizer.here() if not people.recognizer.hides(n)]
     notes = " ".join(n for n in (faces_note, voice_note, personality.language_note(question), notes,
                                   devices.unclear(question), online.hint(question) if not camera_wanted else "") if n)
@@ -3088,6 +3143,8 @@ async def converse(question: str, ended_at: float | None = None, heard_at: float
         if body is not None:
             body.quiet()
     if not finished:
+        if getattr(reply, "stopped", False):
+            learning.length.said(True)      # talked over: that counts against the length this answer had
         print("  (you said something first: no hello)" if hello else
               "  (you kept talking — Rocky will hear the rest and answer once)")
         await send_to_robot({"type": "emotion", "name": "neutral"})
@@ -3095,6 +3152,7 @@ async def converse(question: str, ended_at: float | None = None, heard_at: float
     if reply.passed:
         print("  (it makes no sense as something said to him: he says nothing)")
         study.day.turn(asked_by, question, "", passed=True)
+        learning.for_him.outcome(False)     # he took it up, and it made no sense as said to him
         await send_to_robot({"type": "emotion", "name": "neutral"})
         if clear_request(question) and time.time() - _again_at > AGAIN_EVERY_S and times_put_to_sleep == sleeps:
             # It begins like a request ("turn the, um, the living room"): someone may be waiting for him. Two words, and
@@ -3114,7 +3172,17 @@ async def converse(question: str, ended_at: float | None = None, heard_at: float
             near = memory.context.in_view
             opener.talked(time.time(), asked_by or (near[0] if len(near) == 1 else ""))
         memory.notebook.heard(asked_by, question, reply.text)   # in RAM until the conversation is summarized
-        study.day.turn(asked_by, question, reply.text)          # counts; words only if it went wrong (study.py)
+        _answered_at = time.time()
+        study.day.turn(asked_by, question, reply.text, numbers={   # counts; words only if it went wrong (study.py)
+            "words": len(reply.text.split()),
+            "seconds": round(len(b"".join(reply.pcm)) / 32000, 1) if getattr(reply, "pcm", None) else None,
+            "first_sound": round(tl.marks["first audio"] - tl.t0, 2) if "first audio" in tl.marks else None,
+            "limit": learning.length.chosen[1] if learning.length.chosen else None},
+            calls=list(c) if isinstance(c := getattr(brain, "calls_made", None), list) else [])
+        learning.length.said(getattr(reply, "stopped", False))
+        learning.for_him.outcome(True)                          # (if taking it up was his own call: it was right)
+        # its sound, to learn from: only said to him, by someone he's sure of who lives here (clips.py)
+        keep_clip(spoken_at, asked_by, question)
         if asked_by and memory.ENABLED:
             memory.store.talked(asked_by)                        # their profile: when he last talked with them
         if config.DEBUG_TTS_CHECK and reply.pcm:
@@ -3263,6 +3331,8 @@ def console_state() -> dict:
         "memory": memory.store.status(),
         "habits": habits.store.status(),
         "study": study.study.status(),
+        "clips": clips.store.status(),
+        "learning": learning.status(),
         "robot_mic_ago": round(time.time() - robot_mic_at, 1) if robot_mic_at else None,
     }
 
@@ -3491,6 +3561,14 @@ async def _console_command(action: str, payload: dict) -> dict:
             return {}
         if not memory.store.delete(str(payload.get("delete") or "")):
             raise ValueError("no such memory (deleted already?)")
+    elif action == "clips":
+        # the dashboard's "Sound clips" card: {"delete": "all"} or {"delete": "<name>"}
+        what = str(payload.get("delete") or "")
+        if not what:
+            raise ValueError("delete must be all or a name")
+        gone = await asyncio.get_running_loop().run_in_executor(None, clips.store.delete, None if what == "all" else what)
+        print(f"(clips: deleted {gone})")
+        return {"deleted": gone}
     elif action == "study":
         # the dashboard's "What he learned" list: {"delete": "<id>"} deletes one lesson or misheard-words pair
         if not study.study.delete(str(payload.get("delete") or "")):
@@ -3553,6 +3631,8 @@ async def start_listening() -> None:
             ),
         )
         mic = await loop.run_in_executor(None, ears.start)
+        if clips.ENABLED and hasattr(ears, "on_clip"):     # (the hook in ears.py: each turn's sound, as the mic gave it)
+            ears.on_clip = clips.store.heard
     except Exception as e:
         ears = None
         print(f"(could not start listening: {e})")
@@ -3767,20 +3847,53 @@ class HeadLog:
         return ", ".join(f"{clock(a)}-{clock(b)[-4:]} {axis} {was:.0f} to {aim:.0f}" for a, b, axis, was, aim in self.turns) or "none"
 
 
+NOT_FOUND_S = 4.0    # after a search that found nobody, what's said this long still goes with his name
+_waiting: asyncio.Task | None = None
+
+
+async def _wait_while_looking() -> None:
+    """His name, and he looks round for them: people wait with their question until he looks at them. So the time for it
+    (CALLED_S) begins when he has found them, not when they called, and what they say during the search counts too."""
+    global _called_at, _call_until, awake_until
+    mine = _called_at
+
+    def hold(seconds: float) -> None:
+        nonlocal mine
+        global _called_at, _call_until
+        now = time.time()
+        mine = _called_at = max(_called_at, now - CALLED_S + seconds)
+        _call_until = max(_call_until, now + seconds)
+        if isinstance(ears, Ears):
+            ears.expect_question(seconds)
+    while finder is not None and finder.active:
+        await asyncio.sleep(0.1)
+        if _called_at != mine or time.time() >= awake_until:
+            return                       # (asked, called again, or put to sleep meanwhile)
+        hold(NOT_FOUND_S)
+    if finder is not None and finder.facing():
+        hold(CALLED_S)
+        awake_until = max(awake_until, time.time() + CALLED_S)
+        print(f"  (found them: {CALLED_S:.0f} s for the question from now)")
+        await music_down()
+
+
 def _expect_question() -> None:
     """His name and nothing else: the ears listen for soft speech too, and the log says what they got."""
-    global _name_log
+    global _name_log, _waiting
+    if _waiting is not None:
+        _waiting.cancel()
+    _waiting = asyncio.ensure_future(_wait_while_looking())
     if not isinstance(ears, Ears):
         return
     ears.expect_question()
     head = HeadLog()
 
     async def report() -> None:
-        until = time.time() + CALLED_S
-        while (now := time.time()) < until:
+        began = time.time()
+        while (now := time.time()) < max(began + CALLED_S, _called_at + CALLED_S):       # (longer, if he looked for them)
             head.look(now)
             await asyncio.sleep(0.05)
-        print(f"  (the {CALLED_S:.0f} s after his name: {ears.since_name(head.at)})")
+        print(f"  (the {now - began:.0f} s after his name: {ears.since_name(head.at)})")
         print(f"  (his head's turns in that time: {head.said()})")
     if _name_log is not None:
         _name_log.cancel()
@@ -4007,6 +4120,40 @@ def _meant(norm: str, started_at: float, ended_at: float, level: float = 0.0) ->
     return "a reply" if started_at < _reply_until else ""
 
 
+_HARD = ("anything counts", "he can't see", "just called", "his name, or go to sleep", "his name, over the TV",
+         "go to sleep")
+
+
+def _learned_meant(why: str, text: str, started_at: float, ended_at: float, level: float) -> str:
+    """The same question put to the model learned from his own days (learning.for_him). The rule's answer stands
+    unless that task is live (LEARN_LIVE), and always where the rule has a hard reason; either way the numbers and
+    what comes of it are kept as an example. Never raises."""
+    if why in _HARD or not learning.ENABLED:
+        return why
+    try:
+        looks, faces, turned = _in_view(started_at - 0.5, ended_at + 0.5)
+        room = _background(started_at)
+        heard_as = voices.recognizer.turn(started_at, wait=0)
+        g = heard_as.guess if heard_as is not None else voices.NO_GUESS
+        home_voice = bool(g.name) and g.name.lower() in {n for n, p in people.roster().items() if p["home"]}
+        x = {"pictures": looks, "with_face": faces, "turned": turned, "turned_share": turned / looks if looks else 0.0,
+             "level_over_room": min(20.0, level / room) if room > 0 else 0.0,
+             "level_over_call": min(5.0, level / _caller_level) if _caller_level > 0 else 0.0,
+             "just_replied": float(started_at < _reply_until), "over_show": float(bool(_over_show)),
+             "words": len(text.split()), "seconds": ended_at - started_at,
+             "voice_score": float(g.score or 0.0), "voice_from_home": float(home_voice and bool(g.clear)),
+             "asks_something": float(bool(clear_request(text)))}
+    except Exception as e:
+        print(f"  (learning: for_him: {type(e).__name__}; going by the rule)")
+        return why
+    decided, _ = learning.for_him.watch(x, bool(why))
+    if decided == bool(why):
+        return why
+    print(f"  (the learned model says {'it is for him' if decided else 'it is not for him'}; the rule said "
+          f"{'yes: ' + why if why else 'no'})")
+    return ("maybe for him, learned" + (", over the TV" if _over_show else "")) if decided else ""
+
+
 def may_ask_on() -> bool:
     """Whether a question at the end of this answer opens the window for its answer (ASKED_S). Not for ever: people talking to
     each other right after his answer would keep him going with every "question?" of his."""
@@ -4174,7 +4321,8 @@ async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
         print("(his name was faint, and this doesn't ask for anything: still listening)")
         return
     show = await look_at_tv(0.5 if woke else 2.5)
-    if show and called and not woke and level < SHOW_FLOOR * _caller_level and not _SAYS_NAME.search(normalize(text)):
+    if show and called and not woke and level < SHOW_FLOOR * _caller_level \
+            and not _meant_over_show(normalize(text), started_at, ended_at, level):      # (softer now that he faces them)
         print(f"(heard the TV, likely: {level:.4f} loud, the call was {_caller_level:.4f}. Still listening for your question)")
         return
     if await _music_talking(woke, called):
@@ -4188,8 +4336,11 @@ async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
             return
     told = who_answer(normalize(question), started_at)       # "Alex.", to his "who is asking?"
     answer, why = opener.answers(started_at) or told is not None, ""    # to what he started himself: as good as his name
+    learning.for_him.current = None                 # (with his name it isn't his own call: nothing to learn)
+    if woke:
+        learning.for_him.called()                   # what he let pass just before was for him after all
     if not (called or answer or game.playing):
-        why = _meant(normalize(text), started_at, ended_at, level)
+        why = _learned_meant(_meant(normalize(text), started_at, ended_at, level), text, started_at, ended_at, level)
         if not why:
             if not show:
                 watcher.heard()   # ("the water is boiling!" - "coming!" stops his reminders, whoever it was for)
@@ -4455,6 +4606,8 @@ async def main() -> None:
     if memory.ENABLED:
         knowing.ability.load()
         memory.ability.forgot_person = forgot_person
+    if learning.ENABLED:
+        learning.load()
     if study.ENABLED:
         study.study.load()
         print(f"nightly study: {len(study.study.lessons)} lessons, {len(study.study.heard_as)} misheard words")
@@ -4473,6 +4626,8 @@ async def main() -> None:
                 home.about_home(n := normalize(eyes.last_heard or "")) or devices.about_one(n)) else set()),
         extra_prompt=lambda: first_hello.persona() + memory.store.prompt(memory.context) + knowing.ability.hint()
         + study.study.prompt() + habits.store.prompt(memory.context))
+    if learning.ENABLED:
+        brain.seconds_limit = learning.length.limit      # how long an answer may take to say, learned (learning.py)
     tracker = Tracker(eyes, lambda p, t, on: loop.call_soon_threadsafe(head_moves.put_nowait, (p, t, on)))
     tracker.tilt_locked = current_settings["rocky"]["tilt_locked"]
     tracker.on_tilt_lock = lambda: asyncio.run_coroutine_threadsafe(tilt_lock(True), loop)

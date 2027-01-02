@@ -205,10 +205,11 @@ class Segmenter:
         if hasattr(self.vad, "reset"):
             self.vad.reset()
 
-    def expect_question(self) -> None:
-        """Someone said his name and nothing else yet."""
-        self._since_name = []
-        self._eager_until = time.time() + config.CALLED_S
+    def expect_question(self, still: float | None = None) -> None:
+        """Someone said his name and nothing else yet. still: that holds for this many seconds more."""
+        if still is None:
+            self._since_name = []
+        self._eager_until = max(self._eager_until, time.time() + (config.CALLED_S if still is None else still))
 
     def since_name(self, head: Callable[[float], str] | None = None) -> str:
         """What the microphone brought in that time, in numbers, for the log: why was a question not heard?
@@ -828,8 +829,8 @@ class Ears:
         """Speech is going on right now (a turn is open)."""
         return self._segmenter.speaking
 
-    def expect_question(self) -> None:
-        self._segmenter.expect_question()
+    def expect_question(self, still: float | None = None) -> None:
+        self._segmenter.expect_question(still)
 
     def since_name(self, head: Callable[[float], str] | None = None) -> str:
         return self._segmenter.since_name(head)
