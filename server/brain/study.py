@@ -47,8 +47,17 @@ REPEAT_S = 45             # the same thing asked again within this long: he got 
 MAX_CHARS = 160           # of one side of a trouble exchange
 MAX_TURNS = 400           # answers a day whose numbers are kept (length, time to first sound, what came next)
 PROMPT_LESSONS = 12
+SELF_A_NIGHT = 2          # lines about himself he may add or change in one night: he grows slowly
+SELF_CHARS = 160
 
 ENABLED = memory.ENABLED and (os.environ.get("STUDY") or "").strip().lower() not in ("off", "0", "false", "no")
+
+# Who he becomes (the "who I am" page, memory notes of kind "self"): SELF=off in server/.env keeps him as he is.
+SELF = ENABLED and (os.environ.get("SELF") or "").strip().lower() not in ("off", "0", "false", "no")
+# Never a line about the people as a couple, or taking a side between them. The prompt says so; this is the backstop.
+_BETWEEN_THEM = re.compile(
+    r"\b(?:wife|husband|spouse|partner|marriage|married|relationship|couple|argu\w*|fight\w*|quarrel\w*|"
+    r"(?:is|was|are|were) (?:right|wrong)|should (?:listen|apologi[sz]e)|takes? (?:his|her|their) side)\b", re.IGNORECASE)
 
 _CORRECTION = re.compile(
     r"^(?:no+|nope|not that|that'?s not|that is not|wrong|i said|i meant|i didn'?t say|i did not say|"
@@ -226,7 +235,10 @@ his day and the exchanges that went wrong. Work out what he should do differentl
 {{"score": "one plain sentence a person reads in the morning: how the day went, with the numbers that matter",
   "lessons": ["a short rule for Rocky, as an instruction to himself, at most 25 words"],
   "heard_as": [{{"heard": "words the speech recognizer wrote", "meant": "what the person really said"}}],
-  "suggestions": ["a setting or habit a person might change, in plain words, with the reason"]}}
+  "suggestions": ["a setting or habit a person might change, in plain words, with the reason"],
+  "self": [{{"text": "one line Rocky would say about himself, in the first person, at most 25 words",
+            "because": "what happened today that it comes from, at most 15 words",
+            "revises": "the id of a line he already has that this replaces, or empty"}}]}}
 Rules:
 - lessons: only what the exchanges below clearly show, at most 3. None if nothing is clear: []. Never repeat or \
 contradict a lesson he already has; improve on it only if the day shows it was wrong.
@@ -234,9 +246,19 @@ contradict a lesson he already has; improve on it only if the day shows it was w
 - suggestions: at most 2. He never changes anything himself; a person reads these.
 - Nothing about health, money, passwords or codes, and no guesses about people's private lives.
 - A day with few requests proves little: say so in the score rather than drawing conclusions.
+- self: who Rocky is becoming by living here: a taste, an opinion, a running joke, a shared story, something he has \
+learned about life in this home. Only from "What happened today" below, at most 2, and none on most days: []. An \
+opinion is his own and may differ from theirs, kindly. Revise a line only when today shows he has changed his mind. \
+Never about the people as a couple or as partners, never a side between them, never anything said in private.
 
 Lessons he already has:
 {lessons}
+
+Who he is so far (id: line):
+{self}
+
+What happened today (summaries of his conversations):
+{happened}
 
 The day ({date}):
 {counts}
@@ -281,6 +303,65 @@ def answers_line(turns: list) -> str:
             + (f"; first sound {first:.1f} s after their last word on average, {slow:.1f} s at worst" if first is not None else "")
             + ("; met with: " + ", ".join(f"{k} {v}" for k, v in sorted(met.items())) if met else "")
             + " (cut_off = talked over, quiet = told to be quiet or that it was too long, more = asked to go on)")
+
+
+def self_notes() -> list[dict]:
+    """The lines of his "who I am" page (memory notes of kind "self"); none while memory has no such page."""
+    rocky, select = getattr(memory, "ROCKY", None), getattr(memory.store, "select", None)
+    if not SELF or not rocky or select is None:
+        return []
+    try:
+        return [n for n in select(about=rocky, kind="self") if isinstance(n, dict) and n.get("id") and n.get("text")]
+    except Exception:
+        return []
+
+
+def happened(date: str) -> str:
+    """That day's conversation summaries, as memory kept them. Never a private one."""
+    if not SELF:
+        return ""
+    out = []
+    for s in list(memory.store.summaries):
+        try:
+            on = datetime.datetime.fromtimestamp(float(s.get("at") or 0)).date().isoformat()
+        except (TypeError, ValueError, OverflowError, OSError):
+            continue
+        if on == date and not s.get("private") and s.get("text"):
+            out.append(f"- {s['text']}")
+    return "\n".join(out[-12:])
+
+
+def grow(proposals, date: str) -> list[dict]:
+    """The night's lines about himself, into memory: a new one, or a changed one with the earlier wording kept there.
+    At most SELF_A_NIGHT, each with where it came from. Returns what was kept, for the report."""
+    rocky = getattr(memory, "ROCKY", None)
+    if not SELF or not rocky or not isinstance(proposals, list):
+        return []
+    have = {n["id"]: n for n in self_notes()}
+    clean = lambda v, n: " ".join(str(v or "").split())[:n].strip()
+    kept = []
+    for p in proposals:
+        if len(kept) >= SELF_A_NIGHT:
+            break
+        if not isinstance(p, dict):
+            continue
+        text, why, old = clean(p.get("text"), SELF_CHARS), clean(p.get("because"), 120), clean(p.get("revises"), 20)
+        if not text or not why or memory.sensitive(text + " " + why) or _BETWEEN_THEM.search(text + " " + why):
+            continue
+        reason = f"{date}: {why}"
+        try:
+            if old in have:
+                revise = getattr(memory.store, "revise", None)
+                note = revise(old, text, reason) if revise else None
+                if note:
+                    kept.append({"id": old, "text": text, "because": why, "was": have[old]["text"]})
+            elif not old and not any(memory._norm(text) == memory._norm(n["text"]) for n in have.values()):
+                result, note = memory.store.add(text, rocky, source="study", kind="self", reason=reason)
+                if result == "kept" and note:
+                    kept.append({"id": note.get("id"), "text": text, "because": why})
+        except Exception as e:   # memory without the page yet, or a refusal: he stays as he was
+            print(f"(study: a line about himself wasn't kept: {type(e).__name__})")
+    return kept
 
 
 def plain_score(counts: dict) -> str:
@@ -390,7 +471,7 @@ class Study:
             except OSError:
                 pass
         report = {"date": date, "at": now or time.time(), "score": plain_score(counts), "counts": counts,
-                  "lessons": [], "heard_as": [], "suggestions": []}
+                  "lessons": [], "heard_as": [], "suggestions": [], "self": []}
         data: dict = {}
         if int(counts.get("requests", 0)) or trouble:   # an empty day isn't worth a call
             with self.lock:
@@ -404,7 +485,8 @@ class Study:
                              + (f" / he did: {t['did']}" if t.get("did") else "") for t in trouble) or "- none"
             try:
                 data = memory._first_json(ask(STUDY_PROMPT.format(
-                    lessons=have, date=date, counts=_day_lines(counts), hours=hours or "none", n=len(trouble),
+                    self="\n".join(f"- {n['id']}: {n['text']}" for n in self_notes()) or "- nothing yet",
+                    happened=happened(date) or "- nothing kept", lessons=have, date=date, counts=_day_lines(counts), hours=hours or "none", n=len(trouble),
                     answers=answers_line(day.get("turns") or []),
                     trouble=talk)))
             except Exception as e:   # no internet, no key: the counts still make a report
@@ -443,6 +525,7 @@ class Study:
             del self.heard_as[:max(0, len(self.heard_as) - MAX_HEARD_AS)]
             report["suggestions"] = [s for s in (clean(x, 240) for x in (data.get("suggestions") or [])[:2])
                                      if s and not memory.sensitive(s)]
+            report["self"] = grow(data.get("self"), date)
             self.reports = [r for r in self.reports if r["date"] != date] + [report]
             self.reports.sort(key=lambda r: r["date"])
             del self.reports[:max(0, len(self.reports) - MAX_REPORTS)]
