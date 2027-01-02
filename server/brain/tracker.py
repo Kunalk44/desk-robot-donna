@@ -41,7 +41,7 @@ import numpy as np
 from . import bodies, config, neck
 from .closer import Body, Closer
 from .eyes import Eyes, upright
-from .people import FACE_SURE, FACING, nobody, nose_off
+from .people import FACE_MAYBE, FACE_SURE, FACING, nobody, nose_off
 from .screens import Screens
 from .walk import GONE_S, START_DEG, START_SPEED, STEP_S, STOP_SPEED, Walk
 from .neck_trials import Orders
@@ -916,14 +916,15 @@ class Tracker:
             self._size = (w, h)
         return self._det
 
-    def _far_faces(self, img, w: int, h: int):
+    def _far_faces(self, img, w: int, h: int, sure: float = FACE_SURE):
         """Someone across the room is 8 to 12 pixels of face, which the detector mostly misses: at twice the size it finds
         them (sample photos, 2026-12-30: 10 pixels, dim: 6 of 36 before, 30 so). Takes some 40 ms."""
         big = cv2.resize(img, (2 * w, 2 * h), interpolation=cv2.INTER_CUBIC)
         if self._far is None or self._far[0] != (w, h):
-            self._far = (w, h), cv2.FaceDetectorYN.create(str(MODEL), "", (2 * w, 2 * h), score_threshold=0.7)
+            self._far = (w, h), cv2.FaceDetectorYN.create(str(MODEL), "", (2 * w, 2 * h), score_threshold=FACE_MAYBE)
         _, rows = self._far[1].detect(big)
-        if rows is None:
+        rows = [] if rows is None else rows[rows[:, 14] >= sure]
+        if not len(rows):
             return []
         rows = rows.copy()
         rows[:, :14] /= 2
@@ -1025,7 +1026,12 @@ class Tracker:
     def _off_screen(self, img, rows, head: tuple[float, float], rested: bool, now: float) -> list:
         try:
             on = self.screens.judge(img, [tuple(float(v) for v in r[:4]) for r in rows], head, rested, now)
-            on = [x and not (self.people is not None and self.people.knows(img, r)) for x, r in zip(on, rows)]
+            for k, r in enumerate(rows):
+                if on[k] and self.people is not None and self.people.knows(img, r):
+                    on[k] = False
+                    if rested:
+                        f = self._face(r[:4], img.shape[1], img.shape[0], *head)
+                        self.screens.someone(f.pan, f.tilt, now, sure=True)
         except Exception as e:       # (then they all count, as before)
             say(f"screens: {e}")
             return list(rows)
@@ -1039,7 +1045,13 @@ class Tracker:
 
     def _sharp_still(self, now: float) -> None:
         """A still has come from the robot: who's in it, and where they are."""
-        got = self.closer.take()
+        self.closer.reading = True
+        try:
+            self._read_still(self.closer.take(), now)
+        finally:
+            self.closer.reading = False
+
+    def _read_still(self, got: tuple[bytes, float, bool] | None, now: float) -> None:
         if got is None or self.people is None or not (self.people.enabled and self.people.ready):
             return
         try:
@@ -1074,6 +1086,8 @@ class Tracker:
                 self.closer.judged(faces, [(n, k > 0 and nobody(score, px, to)) for (n, score, _, _, k), px, to
                                            in zip(who, sizes, facing)], now)
                 known = [f for f, (n, *_) in zip(faces, who) if n]
+                for f in known:
+                    self.screens.someone(f.pan, f.tilt, now)
                 for f, (n, *_) in zip(faces, who):
                     f.name = n
                 if known:
@@ -1086,6 +1100,14 @@ class Tracker:
                 for (n, score, _, _, k), px, to in zip(who, sizes, facing)) or "no face"))
         except Exception as e:   # never let recognition stop the head following you
             say(f"closer look: {e}")
+
+    def sides(self) -> dict[str, str]:
+        """Everyone he knows who's in view now, and where in the picture."""
+        fov, out = neck.pan_fov(), {}
+        for s in self.closer.here():
+            off = (s.pan - self.motion["pan"].head) * config.TRACK_PAN_SIGN
+            out[s.name] = "on the left" if off < -fov / 7 else "on the right" if off > fov / 7 else "in the middle"
+        return out
 
     @staticmethod
     def _face(box, w: int, h: int, pan: float, tilt: float, name: str | None = None) -> Face:
@@ -1129,9 +1151,15 @@ class Tracker:
         if boxes:
             self.seen_faces = (now, [box for box, _ in boxes])
         faces = [self._face(box, w, h, head["pan"], head["tilt"], name) for box, name in boxes]
+        if rested and still and not self.walking:
+            for f in faces:
+                if f.name:
+                    self.screens.someone(f.pan, f.tilt, now)
         if not self.walking and self.people is not None and self.people.ready:
             facing = bool(self.turned) and self.turned[-1][0] == now and self.turned[-1][2]
             if rested and still and img is not None and self.bodies is not None and self.closer.wants_bodies(faces, now):
+                self.closer.faintly([self._face(tuple(r[:4]), w, h, head["pan"], head["tilt"])
+                                     for r in self._far_faces(img, w, h, FACE_MAYBE)], now)
                 there = []
                 for x, y, bw, bh in self.bodies(img):
                     a = self._face((x, y, 0, 0), w, h, head["pan"], head["tilt"])

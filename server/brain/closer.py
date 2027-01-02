@@ -55,7 +55,8 @@ class Spot:
     name: str | None = None
     named: float = 0.0          # when he last recognized them
     face: float = 0.0           # when there was last a face there (0: never, just a body) ...
-    held: float = 0.0           # ... and when only their body was
+    held: float = 0.0           # ... and when only their body was, or a face too small to be sure of
+    bodies: int = 0             # how many people's bodies were at that place then
     tries: int = 0              # stills since then that didn't tell
     looked: float = 0.0         # when the last still was
     cutouts: deque = field(default_factory=lambda: deque(maxlen=4))    # (when, the face) of the last stills
@@ -69,6 +70,10 @@ class Body:
     top: float
     bottom: float
 
+    def head_off(self, s) -> float:
+        """How far that is from where their head would be if they stood or sat upright."""
+        return math.hypot(s.pan - (self.left + self.right) / 2, s.tilt - self.top + 0.1 * (self.top - self.bottom))
+
     def has(self, s) -> bool:
         return self.left - 2 <= s.pan <= self.right + 2 and self.bottom + 0.4 * (self.top - self.bottom) <= s.tilt <= self.top + 4
 
@@ -81,6 +86,8 @@ class Closer:
         self.budget: Callable[[], int] = lambda: PER_MINUTE     # main.py: this many a minute now (0: too warm)
         self.spots: list[Spot] = []
         self._bodies_at = 0.0
+        self.reading = False        # he's finding out who's in a still
+        self.missed: Callable[[], None] = lambda: None      # someone he knows was there, and it took him more than one still
         self._past: list[Spot] = []     # faces that are gone, for how often he has looked there
         self._asked = 0.0           # a still is on its way since then (0: none is)
         self._asks: deque[float] = deque(maxlen=PER_MINUTE)
@@ -105,7 +112,7 @@ class Closer:
 
     def busy(self, now: float | None = None) -> bool:
         """A still is on its way: worth waiting for."""
-        return self._still is not None or 0.0 <= (now or time.time()) - self._asked < WAIT_S
+        return self._still is not None or self.reading or 0.0 <= (now or time.time()) - self._asked < WAIT_S
 
     def arrived(self, jpeg: bytes, now: float | None = None) -> None:
         """A still came from the robot (called from main.py's thread). One he took for a question will do as well."""
@@ -154,12 +161,26 @@ class Closer:
             there = [s for s in self.spots if now - s.seen < GONE_S and b.has(s)]
             if any(s.face for s in there):       # (where he only guessed their head to be has served its purpose)
                 self.spots = [s for s in self.spots if s.face or s not in there]
-                there = [s for s in there if s.face]
-            if not there:
+            elif not there:
                 f = Spot((b.left + b.right) / 2, b.top - 0.15 * (b.top - b.bottom), now, now)
-                there = [self._new(f, now)]
-            if len(there) == 1 and sum(o.has(there[0]) for o in bodies) == 1:      # (else, whose is it?)
-                there[0].seen = there[0].held = now
+                self._new(f, now)
+        left = list(bodies)         # each body keeps one of them: two on a sofa are in each other's boxes
+        spots = [s for s in self.spots if now - s.seen < GONE_S]
+        for _, s, b in sorted(((b.head_off(s), s, b) for s in spots for b in bodies if b.has(s)), key=lambda x: x[0]):
+            there = sum(o.has(s) for o in bodies)
+            if s.held == now or b not in left or there < s.bodies:     # (one of them has left: which?)
+                continue
+            left.remove(b)
+            s.seen = s.held = now
+            s.bodies = there
+
+    def faintly(self, faces: list, now: float) -> None:
+        """Faces too small or unclear to count by themselves. Where he knew someone a moment ago, one is enough to say
+        that they're still there."""
+        for s in self.spots:
+            if s.name and 0.3 < now - s.seen < GONE_S and sum(math.hypot(f.pan - s.pan, f.tilt - s.tilt) <= SAME_DEG
+                                                              for f in faces) == 1:
+                s.seen = s.held = now
 
     def look(self, faces: list, still: bool, facing: bool, now: float) -> None:
         """The faces of one small picture (tracker.Face): name those he knows by their place, and ask for a still if
@@ -179,7 +200,7 @@ class Closer:
                 if not still:           # (the direction isn't sure while the head moves)
                     continue
                 s = self._new(f, now)
-            s.pan, s.tilt, s.seen, s.face = f.pan, f.tilt, now, now
+            s.pan, s.tilt, s.seen, s.face, s.bodies = f.pan, f.tilt, now, now, 0
             if f.name:
                 self._named(s, f.name, now)
             elif s.name in here or now - s.named > CARRY_S:
@@ -224,6 +245,8 @@ class Closer:
                 other.name = None
         if s.name != name:
             s.cutouts.clear()
+            if not s.name and s.tries > 1:
+                self.missed()
         s.name, s.named, s.tries = name, now, 0
 
     def told(self, faces: list, now: float, ours: bool = True) -> list[list]:
@@ -262,8 +285,11 @@ class Closer:
 
     def names(self, now: float | None = None) -> list[str]:
         """Who's in view by their place, for the note to the model."""
+        return [s.name for s in self.here(now)]
+
+    def here(self, now: float | None = None) -> list[Spot]:
         now = now or time.time()
-        return [s.name for s in list(self.spots) if s.name and now - s.seen < GONE_S
+        return [s for s in list(self.spots) if s.name and now - s.seen < GONE_S
                 and now - s.named < (BODY_CARRY_S if s.held > s.face else CARRY_S)]
 
     def near(self, f) -> bool:

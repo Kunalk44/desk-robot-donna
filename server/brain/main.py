@@ -2382,6 +2382,16 @@ async def best_picture(since: float | None = None, wait: float = 1.0) -> bytes |
     return eyes.latest()
 
 
+FACES_WAIT_S = 2.0       # a question about seeing waits this long at most for who's in the picture
+
+
+async def faces_told() -> None:
+    """A still is on its way or being looked at: wait until he knows who's in it."""
+    until = time.time() + FACES_WAIT_S
+    while tracker is not None and people.recognizer.ready and tracker.closer.busy() and time.time() < until:
+        await asyncio.sleep(0.05)
+
+
 _last_said: tuple[float, float] | None = None    # when the sentence he's answering ended, and how loud it was
 
 
@@ -2501,18 +2511,49 @@ async def _speak_first(note: str, keep_up: bool = True) -> bool:
 
 async def person_arrived(name: str) -> None:
     """Someone he knows by face shows up after a while away (people.py): a short hello by name, if he's awake and
-    free. Asleep, busy, or someone was just greeted: no hello, but the note with the next question still names them."""
-    global _greeted_at
+    free. In the middle of a talk: in the next pause (hello_later). Asleep or busy otherwise: no hello, but the note
+    with the next question still names them."""
     now = time.time()
     if memory.store.known(name) and not first_hello.hides(name):
         habits.store.arrived(name, now)   # the first time today he sees them (habits.py)
     if first_hello.hides(name) or first_hello.armed or first_hello.delivering:
         return   # the special one comes first, and nothing gets in its way
     if (robot_socket is None or now >= awake_until or focus.active or watcher.active
-            or game.playing or (dancer is not None and dancer.dancing)
-            or now - _greeted_at < 60 or _you_first(now) or opener.opening):
+            or game.playing or (dancer is not None and dancer.dancing) or opener.opening):
         return
-    _greeted_at = now
+    if now - _greeted_at < 60 or _you_first(now):
+        if name not in _hellos:
+            _hellos[name] = asyncio.ensure_future(hello_later(name))
+        return
+    await say_hello(name)
+
+
+_hellos: dict[str, asyncio.Future] = {}     # hellos that wait for a pause
+HELLO_WAIT_S, HELLO_PAUSE_S = 60.0, 2.0
+
+
+async def hello_later(name: str) -> None:
+    """Someone he knows joined while you two were talking: say hello in the next pause, if they're still there."""
+    try:
+        until, quiet = time.time() + HELLO_WAIT_S, time.time()
+        while (now := time.time()) < until:
+            if _you_first(now) or now < _asked_until or now - _greeted_at < 15 or focus.active or watcher.active or game.playing \
+                    or opener.opening or (dancer is not None and dancer.dancing):
+                quiet = now
+            if robot_socket is None or now >= awake_until:
+                return
+            if now - quiet >= HELLO_PAUSE_S:
+                if name in people.recognizer.around(now) or now - people.recognizer.seen.get(name, 0.0) < 20:
+                    await say_hello(name)
+                return
+            await asyncio.sleep(0.25)
+    finally:
+        _hellos.pop(name, None)
+
+
+async def say_hello(name: str) -> None:
+    global _greeted_at
+    _greeted_at = time.time()
     print(f"(recognized {name} — {config.ROBOT_NAME} says hello)")
     await _speak_first(f"({people.describe(name)}, just came into view of your camera after a while away. Greet them "
                        "by name in one short line, warmly, in your own way. Don't ask a question unless it's natural.)")
@@ -3478,7 +3519,10 @@ async def converse(question: str, ended_at: float | None = None, heard_at: float
     # other questions it only invited him to talk about how you look in answers that had nothing to do with it.
     notes = perception.describe() \
         if perception is not None and config.PERCEPTION and (camera_wanted or jpeg is not None) else ""
-    faces_note = people.recognizer.note()   # names only (never a face), with every question: who he's talking to
+    if camera_wanted:
+        await faces_told()
+    faces_note = people.recognizer.note(seeing=jpeg is not None and camera_wanted)   # names only (never a face), with
+    #                                         every question: who he's talking to
     voice_note = ""
     if spoken_at is not None:
         turn = await voice_turn(spoken_at)
@@ -3502,7 +3546,7 @@ async def converse(question: str, ended_at: float | None = None, heard_at: float
         study.day.then(learning.reaction(question, False, time.time() - _answered_at) if met is None else met)
         learning.length.asked(asked_by, learning.kind(question, bool(clear_request(question))), config.REPLY_SECONDS)
         learning.mind.asked(asked_by, learning.kind(question, bool(clear_request(question))))
-    memory.context.in_view = [n for n in people.recognizer.here() if not people.recognizer.hides(n)]
+    memory.context.in_view = [n for n in people.recognizer.around() if not people.recognizer.hides(n)]
     notes = " ".join(n for n in (faces_note, voice_note, personality.language_note(question), notes,
                                   devices.unclear(question), online.hint(question) if not camera_wanted else "") if n)
     if notes:
@@ -5157,7 +5201,7 @@ async def main() -> None:
     tracker.closer.enabled = config.CLOSER_LOOKS
     tracker.closer.budget = closer_look_budget
     tracker.closer.ask, tracker.closer.allowed = ask_closer_look, closer_look_allowed
-    people.recognizer.placed = tracker.closer.names
+    people.recognizer.placed, people.recognizer.sides = tracker.closer.names, tracker.sides
     tracker.people = people.recognizer   # who each face is: notes for the model, names on the live view
     people.recognizer.on_arrival = lambda name: asyncio.run_coroutine_threadsafe(person_arrived(name), loop)
     people.recognizer.on_look = first_hello.look if first_hello.name else None
