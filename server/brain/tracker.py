@@ -70,6 +70,8 @@ JUDGE_AGREE = 3      # it takes this many pictures that agree to say that a turn
 JUDGE_MAX = 6        # ... out of this many at most: else it isn't known
 LAG_MAX_S = 4.0      # the picture still hasn't changed this long after a turn: it isn't late, the head didn't turn
 RESTS = (3.0, 8.0, config.NECK_REST_S)   # s to leave the neck alone after its 1st, 2nd, further failures in a row
+LETS_GO_S = 1.5      # the robot stops driving the motor this long after it has arrived (firmware: SERVO_RELAX_MS) ...
+OFF_S = 3.0          # ... and only a motor that has been off this long is tried again (what has helped the tilt motor)
 TRY_AGAIN_S = 10.0   # ... but someone who says his name gets a try once this much of a long rest is over
 
 
@@ -853,13 +855,24 @@ class Tracker:
         want = mv.want - mv.was
         if not self.judging or not mv.sure or abs(want) < 5.0:
             return
+        if self.unsure is not None and abs(real) < 5 and abs(mv.want - self.unsure) < 25:
+            # Nobody saw him come back from there, now he was sent there and nothing moved: he was there all along.
+            say(f"neck: he was at about {self.unsure:.0f} already: he never came back to the middle")
+            self.unsure, self._good_pan, self._move, self._unmoved = None, self.pan, None, 0
+            return
         if abs(want) < 16.0:              # it may all have gone into the play, once
             self._unmoved += 1
             if self._unmoved < 2:
                 return
         self._unmoved = 0
         self.fails = [t for t in self.fails if now - t < 1800] + [now]
-        rest = RESTS[min(len(self.fails), len(RESTS)) - 1]
+        # Back to where it really is, so the motor doesn't push and the angles are true again. The robot thinks that its
+        # head got there, so it works its way back first, and lets go only after that: the rest begins then.
+        away = self.unsure is not None and abs(real) < 5     # (never seen to have come back from there: he's still there)
+        back, meant = config.pan_in(self.unsure) if away else self._good_pan if abs(real) < 5 else round(
+            config.pan_in(mv.was + real - self.offset[0]), 1), self.pan
+        rest = max(RESTS[min(len(self.fails), len(RESTS)) - 1],
+                   self._way_back(back) + LETS_GO_S + OFF_S)
         self.stuck_until, again = now + rest, None
         face = self._after
         say(f"neck: sent from {mv.pan:.0f} to {self.pan:.0f} (head {mv.was:.0f} to {mv.want:.0f}), but the camera saw "
@@ -873,15 +886,18 @@ class Tracker:
             say(f"neck: no further than {self._jam[1]:.0f} on that side for {config.PAN_JAM_S / 60:.0f} minutes, or until "
                 "he's called")
         elif len(self.fails) == 1 and abs(mv.was) >= config.PAN_JAM_FROM and mv.was * want < 0:
-            again = self.pan                 # (on the way back from far out: once more when the servo has let go)
-        # Back to where it really is, so the motor doesn't push and the angles are true again.
-        back = self._good_pan if abs(real) < 5 else round(
-            config.pan_in(mv.was + real - self.offset[0]), 1)
+            again = meant                    # (on the way back from far out: once more when the servo has let go)
         self._turn(back)
         self._move, self._good_pan = None, back
         self._send(back, None, None)
         if again is not None:
             self._again = (self.stuck_until + 0.1, again, back)
+
+    def _way_back(self, pan: float) -> float:
+        """Seconds that the robot takes to get there."""
+        m = self.motion["pan"]
+        far, full = abs(pan + self.offset[0] - m.pos), m.speed ** 2 / m.accel
+        return 2 * math.sqrt(far / m.accel) if far < full else far / m.speed + m.speed / m.accel
 
     def leave_it(self) -> None:
         """Whoever sent that turn tries again themselves."""
@@ -940,6 +956,9 @@ class Tracker:
         real = (self._clear(before, gray) or (None,))[0]
         if real is not None:
             return real * -math.copysign(1, start) >= 0.5 * abs(start)
+        across, up = self.measure(before, gray), self.tilted(before, gray)
+        if across is not None and abs(across) < 4 and up is not None and abs(up) < 10:
+            return False             # (people who move fill most of the picture, but what is left of the room is where it was)
         # Nothing in common: that's a big turn, if it isn't the light that changed.
         return True if alike is False and abs(start) > 35 and self.elsewhere(before, gray) else None
 
@@ -1134,6 +1153,7 @@ class Tracker:
             m.advance(now)
         rested = seen_at >= self._late_until and all(m.rested(seen_at - late - 0.1)
                                                      for m in self.motion.values())
+        self._check_home(gray, rested)
         if self.walking:
             still, taken = False, seen_at - late          # the head as it was when this was taken
             head = {axis: m.head_at(taken) for axis, m in self.motion.items()}
@@ -1141,7 +1161,6 @@ class Tracker:
             still = self._settled(gray, seen_at, rested, now, None if taken_at is None else seen_at - late)
             head = {axis: m.head if still or rested else m.head_at(seen_at - late) for axis, m in self.motion.items()}
         self._img, self._taken = img, seen_at - late
-        self._check_home(gray, rested)
         if self._check is not None and rested and still and self._move is None:
             self._judge(self._check, gray, now)
         self._watch_down(gray, seen_at, rested, now)

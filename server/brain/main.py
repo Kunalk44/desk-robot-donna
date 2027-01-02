@@ -501,7 +501,7 @@ async def look(args: dict) -> tuple:
         if watcher.active:
             watch_here(pan, tilt)   # "move your head down so you can see the pot": watch there now
         if not see:
-            if (failed := await _turn_failed(move_pan)) and tracker.stuck_until - time.time() < 4:
+            if (failed := await _turn_failed(move_pan)) and tracker.stuck_until - time.time() < 7:
                 tracker.leave_it()
                 await asyncio.sleep(max(0.0, tracker.stuck_until - time.time()) + 0.1)       # once more
                 if tracker.called() and head_held == (d != "center"):
@@ -806,7 +806,7 @@ async def try_neck(rounds: int) -> None:
     """Turns him from side to side in different ways and counts the turns that fail (neck_trials.py). Someone should be
     watching him; "Hey Rocky" or "go to sleep" ends it."""
     global awake_until
-    awake_until = max(awake_until, time.time() + 100 * rounds + 60)
+    awake_until = max(awake_until, time.time() + 200 * rounds + 60)
     await wake_up()
     sleeps = times_put_to_sleep          # ("Rocky, go to sleep" ends it, too)
     let_go()
@@ -815,11 +815,22 @@ async def try_neck(rounds: int) -> None:
     if body is not None:
         body.stop()
     hot = lambda: (eyes.temperature or 0.0) >= config.CAMERA_COOL_C + 3
+    async def nod(seconds: float) -> None:       # (small tilts keep the pan motor on: firmware neckTask)
+        until, down = time.time() + seconds, True
+        while time.time() < until and not finder.active and times_put_to_sleep == sleeps:
+            if tracker.may_tilt():
+                await send_to_robot({"type": "tilt", "deg": -4.0 if down else 0.0})
+                tracker.note_pose(tilt=-4.0 if down else 0.0)
+            down = not down
+            await asyncio.sleep(1.0)
+        await send_to_robot({"type": "tilt", "deg": 0.0})
+        tracker.note_pose(tilt=0.0)
+        await asyncio.sleep(0.4)
     async with (body.hold() if body is not None else _no_hold()):
         tracker.judging = False
         try:
             made = await neck_trials.trials(
-                _neck_go("pan"), tracker.orders, rounds, warm=hot,
+                _neck_go("pan"), tracker.orders, rounds, nod=nod, warm=hot,
                 stop=lambda: robot_socket is None or finder.active or times_put_to_sleep != sleeps,
                 level=lambda: ears.recent()[0] if ears is not None else 0.0)
             await _neck_go("pan")(0.0)
@@ -1079,7 +1090,8 @@ async def fall_asleep() -> None:
 _dozing: asyncio.Task | None = None      # (kept, so it isn't thrown away half-way)
 _wakes = 0                               # how often he was woken: going to sleep ends there
 _camera_on_until = 0.0                   # dozing off, but his camera is needed until then
-HOME_CHECK_S = 12.0      # at most this long, to see whether his head came back to the middle
+HOME_CHECK_S = 14.0      # at most this long, to see whether his head came back to the middle
+HOME_BREAK_S = 4.5       # not back yet: once more after this (the robot drives the motor for 1.5 s more, then it's off)
 HOME_RESTS = (6.0, 15.0, 40.0)   # still turned away, asleep by now: again after each of these (s)
 HOME_FROM = 20.0         # ... if it was turned at least this far (deg)
 FRESH_PICTURE_S = 1.0    # he waits this long for one
@@ -1129,8 +1141,9 @@ async def _settle_asleep(high: tuple | None, turned: tuple, wakes: int) -> None:
     await send_to_robot({"type": "asleep", "on": True})
     if not home and turned[0] is not None:
         tracker.home_from = turned               # (the first picture after he wakes may tell)
-    if not home:                                 # not known to be back: once more when the servo has let go
-        await asyncio.sleep(config.TILT_AGAIN_S)
+    # Not known to be back: once more when the servo has let go, and if no picture can tell, again after a longer rest.
+    for rest in () if home else (HOME_BREAK_S,) if home is False else (HOME_BREAK_S, 15.0):
+        await asyncio.sleep(rest)
         if tracker.asleep and _wakes == wakes and abs(tracker.pan) <= 1:
             print("asleep: his head sent to the middle again, to be sure")
             await send_to_robot({"type": "pan", "deg": 0})
@@ -1146,7 +1159,7 @@ async def _settle_asleep(high: tuple | None, turned: tuple, wakes: int) -> None:
         await _level_asleep(*high)
 
 
-async def _home_first(before, start: float, wakes: int, rests: tuple = (0.0, config.TILT_AGAIN_S)) -> bool | None:
+async def _home_first(before, start: float, wakes: int, rests: tuple = (0.0, HOME_BREAK_S)) -> bool | None:
     """Is his head back in the middle? The neck sometimes misses a turn. If the pictures show him where he was, he's sent
     there again, each time after that long a rest (0: it's on its way already). None: they can't tell."""
     for rest in rests:
@@ -3915,7 +3928,7 @@ async def _console_command(action: str, payload: dict) -> dict:
             reach = max(reach, TILT_CHECK_REACH) if tracker.tilt_locked else reach
         asyncio.create_task(_neck_task(neck_check(reach, "tilt" if tilting else "pan")))
     elif action == "neck_trials":
-        # {"rounds": 4}: which turns fail, and whether the order or the motor is to blame (neck_trials.py), some 4 minutes
+        # {"rounds": 3}: which turns fail, and whether the order or the motor is to blame (neck_trials.py), some 8 minutes
         rounds = int(_number(payload, "rounds", 1, 10))
         if robot_socket is None or tracker is None:
             raise ValueError("the robot isn't connected")

@@ -6,7 +6,7 @@ head still at -95, the order arrived and wasn't replaced: what comes after it (s
 If the robot never left -95, the order is. The robot's angle is a calculation, not a measurement.
 
 tracker.py puts these lines under every big turn in the log (tell()). trials() turns him on purpose, in different ways,
-and counts:  curl -X POST -H "X-Rocky-Console: 1" -H "Content-Type: application/json" -d '{"rounds": 4}' \\
+and counts:  curl -X POST -H "X-Rocky-Console: 1" -H "Content-Type: application/json" -d '{"rounds": 3}' \\
                   http://127.0.0.1:<the dashboard's port>/api/neck_trials
 """
 
@@ -23,12 +23,15 @@ from . import neck
 REPORT_S = 5.0        # the robot reports this often (firmware main.cpp, nextStateMs)
 NEAR_DEG = 5.0
 END = 95.0
-# how it turns from the far left: pan angles one after the other, and how long he has been still before
-WAYS = {"far left to far right at once": ((-END, END), 4.0),
-        "far left to far right, still powered": ((-END, END), 0.3),       # (the motor lets go after 1.5 s)
-        "far left to the middle": ((-END, 0.0), 4.0),
-        "far left to far right in steps": ((-END, -50.0, 0.0, 50.0, END), 4.0),
-        "far right to far left at once": ((END, -END), 4.0)}
+BUSY_S = 30.0         # so long he nods a little, which keeps the pan motor on
+# A way: pan angles one after the other, how long the pan motor is kept on at the first of them, and how long it's left
+# alone then (the robot lets go 1.5 s after it has arrived)
+WAYS = {"far left to far right": ((-END, END), 0.0, 5.0),
+        "far left to far right in steps": ((-END, -50.0, 0.0, 50.0, END), 0.0, 5.0),
+        "motor kept on, then far left to far right": ((-END, END), BUSY_S, 0.0),
+        "motor kept on, a break, then far left to far right": ((-END, END), BUSY_S, 5.0),
+        "far right to far left": ((END, -END), 0.0, 5.0)}
+BREAKS = (2.0, 6.0)   # before a second try, in turn: the motor is hardly off, or off for more than 3 s
 
 
 class Orders:
@@ -76,7 +79,7 @@ def followed(before, after, want: float) -> tuple[bool | None, float | None]:
     return None, None
 
 
-async def trials(go: Callable[[float], Awaitable[object]], orders: Orders, rounds: int = 4,
+async def trials(go: Callable[[float], Awaitable[object]], orders: Orders, rounds: int = 3, nod: Callable[[float], Awaitable[object]] | None = None,
                  level: Callable[[], float] = lambda: 0.0, warm: Callable[[], bool] = lambda: False,
                  stop: Callable[[], bool] = lambda: False, clock=time.time, sleep=asyncio.sleep, tell=print,
                  order: Callable[[list], list] | None = None) -> list[dict]:
@@ -85,10 +88,10 @@ async def trials(go: Callable[[float], Awaitable[object]], orders: Orders, round
     rest and tries that turn once more. Three failures in a row, or a warm chip, end it."""
     mix = order or (lambda ways: random.sample(ways, len(ways)))
     made: list[dict] = []
-    at, picture, bad = 0.0, await go(0.0), 0
+    at, picture, bad, pause = 0.0, await go(0.0), 0, 0.0
 
     async def turn(way: str, to: float, again: bool = False) -> bool:
-        nonlocal at, picture, bad
+        nonlocal at, picture, bad, pause
         before, began, loud, over = picture, clock(), [], False
         quiet = level()
 
@@ -101,14 +104,14 @@ async def trials(go: Callable[[float], Awaitable[object]], orders: Orders, round
         over = True
         await hum
         ok, real = followed(before, after, to - at)
-        got = {"way": way, "from": at, "to": to, "ok": ok, "turned": real, "again": again, "quiet": quiet,
+        got = {"way": way, "from": at, "to": to, "ok": ok, "turned": real, "again": pause if again else 0.0, "quiet": quiet,
                "loud": sorted(loud)[len(loud) // 2] if loud else 0.0, "why": ""}
         if ok is False:
             while clock() - began < REPORT_S + 2 and not any(when > began + 2.0 for when, _ in orders.reports):
                 await sleep(0.1)
             got["why"] = orders.verdict(began, at, to)
         made.append(got)
-        tell(f"neck trials: {way}{', again' if again else ''}: {at:.0f} to {to:.0f}: "
+        tell(f"neck trials: {way}{f', again after {pause:.0f} s' if again else ''}: {at:.0f} to {to:.0f}: "
              + ("can't tell" if ok is None else "turned" if ok else f"DID NOT TURN ({real:.0f})")
              + f", mic {got['quiet']:.4f} before, {got['loud']:.4f} during; {orders.tell(began)}"
              + (f". So {got['why']}" if got["why"] else ""))
@@ -117,11 +120,12 @@ async def trials(go: Callable[[float], Awaitable[object]], orders: Orders, round
             return True
         bad += 1
         picture = await go(at)                 # where he is: nothing pushes
-        await sleep(3.0)
+        pause = BREAKS[sum(not t["ok"] and not t["again"] for t in made) % len(BREAKS)]
+        await sleep(pause)
         return False
 
     async def one(way: str) -> bool:
-        path, rest = WAYS[way]
+        path, busy, rest = WAYS[way]
         for n, pan in enumerate(path):
             if stop() or warm() or bad >= 3:
                 return False
@@ -129,6 +133,8 @@ async def trials(go: Callable[[float], Awaitable[object]], orders: Orders, round
                 continue
             kind = way if n else "to the start"
             if n == 1:
+                if busy and nod is not None:
+                    await nod(busy)
                 await sleep(rest)
             if not await turn(kind, pan) and (bad >= 3 or not await turn(kind, pan, again=True)):
                 return bad < 3                 # (on with the next way)
@@ -152,7 +158,7 @@ def report(made: list[dict]) -> list[str]:
     out = [line(way, [t for t in first if t["way"] == way]) for way in ("to the start", *WAYS)]
     out.append(line("all to his right", [t for t in first if t["to"] > t["from"]]))
     out.append(line("all to his left", [t for t in first if t["to"] < t["from"]]))
-    out.append(line("second tries", [t for t in made if t["again"]]))
+    out += [line(f"second tries after {s:.0f} s", [t for t in made if t["again"] == s]) for s in BREAKS]
     for ok, name in ((True, "turned"), (False, "did not turn")):
         some = sorted(t["loud"] for t in made if t["ok"] is ok)
         if some:

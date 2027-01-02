@@ -221,10 +221,10 @@ class HintTests(unittest.TestCase):
         sim = self.sim([], stuck_at=5)                 # his head doesn't turn
         sim.find()
         self.assertEqual(self.told, [])
-        sim = self.sim([Person("Alex", 0)])            # nobody knows where his head is
+        sim = self.sim([Person("Alex", 20)])           # nobody knows where his head is: he finds that out first
         sim.tracker.unsure = 40.0
         sim.find()
-        self.assertEqual(self.told, [])
+        self.assertAlmostEqual(self.told[0][1], 20, delta=5)
         sim = self.sim([Person("Alex", 0)])            # an error there is no reason not to find them
         sim.finder.searched = lambda *a: 1 / 0
         self.assertEqual(sim.find()[0], "Alex")
@@ -1026,7 +1026,7 @@ class HonestTurnTests(unittest.TestCase):
         real, sim.turn = sim.turn, lambda *a: None                    # really jammed
         for n in (2, 3):                     # (the first time he tries again by himself, after a rest)
             t.note_pose(pan=0.0)
-            sim.run(14)
+            sim.run(20)
             self.assertEqual(len(t.fails), n)
             self.assertAlmostEqual(t.pan, -77, delta=2)
             self.assertEqual(t.reach()[0] > config.TRACK_PAN_MIN, n == 3)
