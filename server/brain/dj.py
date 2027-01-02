@@ -317,12 +317,12 @@ class Program:
         return True
 
     def _taken(self, run: _Run) -> bool:
-        """Whether something else came on the speaker meanwhile."""
+        """Whether the speaker is on something else meanwhile, silent or not (the TV, before its sound starts)."""
         try:
             now = self.look()
         except Exception:
             return False
-        return now["on"] and not _same(now["track"], run.track) and not _follows(run.track, now["track"])
+        return not _same(now["track"], run.track) and not _follows(run.track, now["track"])
 
     def _still(self, run: _Run) -> bool:
         try:

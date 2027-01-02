@@ -217,7 +217,7 @@ class MixTests(unittest.TestCase):
         return busy, go
 
     def test_the_tv_at_the_end_of_a_song(self):
-        for on_its_way in (False, True):
+        for on_its_way, state in ((False, "PLAYING"), (True, "PLAYING"), (True, "STOPPED")):
             self.started.clear()
             self.ask("play", kind="mix", name="soul")
             first = list(self.started)
@@ -226,6 +226,7 @@ class MixTests(unittest.TestCase):
             with patch.object(dj.Program, "_lead", lambda s: 2.0):
                 self.assertTrue(busy.wait(2)) if on_its_way else time.sleep(0.05)
                 self.speaker.track = {"uri": "x-sonos-htastream:u1:spdif", "title": "", "artist": ""}
+                self.speaker.state = state
                 if on_its_way:
                     go.set()
                 self.until(lambda: not self.c.mix.on())
