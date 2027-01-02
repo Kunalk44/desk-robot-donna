@@ -351,6 +351,10 @@ class Computer:
     def switched_off(self, args: dict) -> str:
         if self.enabled:
             return "Computer control is on now: use the computer abilities you have."
+        from . import online        # (it imports the settings, which import this)
+        if online.available():
+            return ("Opening things on the computer is switched off. Say so in one short line; they can turn on \"Let Rocky "
+                    "use my computer\" in the dashboard settings. If they only want to know something, use `go_online`.")
         return ("You can't do that yet: opening things on the computer is switched off, and looking things up online is "
                 "something you haven't learned. Your WiFi and internet are fine, so never say they are off. Say plainly, "
                 "in one short line, that you can't look that up (or open that) yet, then answer from what you know if "
@@ -527,20 +531,22 @@ def _open_url(url: str) -> None:
 _SAY = " Say one short line as you call it (like \"Opening Amazon.\"); that's all, no need to wait for a result."
 
 
-def tools(c: Computer) -> list[dict]:
+def tools(c: Computer, online: bool = False) -> list[dict]:
     """Tool definitions for the model. Switched off: one small tool, so he can tell you how to switch it on instead
-    of pretending."""
+    of pretending. online: he can look things up himself (online.py)."""
     if not c.enabled:
         return [_fn("use_computer", "Call this whenever your human asks you to do something on their computer "
-                    "(open a website or app, music, volume) or to look something up online. Not for the weather: that "
-                    "is your weather ability. Not to check your WiFi: if you can hear them, you are connected; just say "
+                    "(open a website or app, music, volume)" + (". Not to look something up: that is `go_online`. " if online
+                                                               else " or to look something up online. ") +
+                    "Not for the weather: that is your weather ability. Not to check your WiFi: if you can hear them, you are connected; just say "
                     "so. You can't do these right now. Call it before saying anything; the result "
                     "says what to tell them.",
                     {"what": {"type": "string", "description": "what they asked for"}}, [])]
     sites = list({**SITES, **c.bookmarks})
     out = [
-        _fn("search_web", "Search the web on your human's computer screen, when they ask you to look something up, "
-            "find or show something online." + _SAY,
+        _fn("search_web", "Put a web search on your human's computer screen" + (
+            ", when they want to see it there; to find the answer yourself, use `go_online`." if online else
+            ", when they ask you to look something up, find or show something online.") + _SAY,
             {"site": {"type": "string", "enum": list(SEARCH), "description": "google unless they name a site"},
              "query": {"type": "string", "description": "the words to search for"}}, ["site", "query"]),
         _fn("open_website", "Open a website's home page on your human's computer." + _SAY,

@@ -10,7 +10,7 @@ from brain import config, mouth, personality
 class CharacterTests(unittest.TestCase):
     def test_prompt_is_complete(self):
         self.assertIn(config.HUMAN_NAME, personality.ROCKY_PROMPT)
-        self.assertIn(f"One to {config.REPLY_MAX_SENTENCES} sentences", personality.ROCKY_PROMPT)
+        self.assertIn("about 21 words in all", personality.ROCKY_PROMPT)
         self.assertIn("[neutral]", personality.ROCKY_PROMPT)
         self.assertIn(config.HUMAN_NAME, personality.SYSTEM_PROMPT)   # whoever is active
 

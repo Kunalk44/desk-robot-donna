@@ -49,6 +49,7 @@ class Places:
         self.marks: dict[int, tuple[float, float, tuple]] = {}           # direction -> pan, when, neck.landmarks()
         self.checks = 0              # pictures left to compare with them
         self._turned: list[float] = []
+        self.off: float | None = None        # look()
         self._saved_at, self._saved = -1e9, None
         if file is not None:
             self._load()
@@ -99,8 +100,11 @@ class Places:
         old = self.marks.get(round(pan / STEP_DEG))
         return self.checks > 0 or old is None or now - old[1] >= FRESH_S
 
-    def look(self, pan: float, marks: tuple | None, now: float) -> bool:
-        """The landmarks of a picture taken with his head at rest at `pan`. True: the base was turned, all forgotten."""
+    def look(self, pan: float, marks: tuple | None, now: float, unsure: bool = False) -> bool:
+        """The landmarks of a picture taken with his head at rest at `pan`. True: the base was turned, all forgotten.
+        unsure: his head may not be at `pan` at all. Then nothing is forgotten or kept, but `off` says how far off it
+        is, once two pictures agree (0: it's where it should be)."""
+        self.off = None
         if marks is None:
             self.checks = max(0, self.checks - 1)
             return False
@@ -109,14 +113,19 @@ class Places:
             off = [turn[0] - (pan - at) for at, _, old in self.marks.values()
                    if (turn := neck.shift(old, marks)) is not None]
             if any(abs(o) < MOVED_DEG for o in off):
-                self.checks = 0                      # it's where it was
+                self.checks, self.off = 0, 0.0       # it's where it was
             elif off:
                 if any(abs(off[0] - o) < 8 for o in self._turned):
+                    if unsure:
+                        self.off = off[0]
+                        return False
                     self.forget()
                     return True
                 self._turned.append(off[0])
             if self.checks > 0:
                 return False                         # (nothing new is kept until that's clear)
+        if unsure and self.off is None:
+            return False
         self.marks[round(pan / STEP_DEG)] = (pan, now, marks)
         return False
 

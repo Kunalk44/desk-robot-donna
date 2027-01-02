@@ -425,9 +425,9 @@ class BrainTests(unittest.TestCase):
                  _chunk("Way too many. "),
                  _chunk(call=("search_web", '{"q": 1}'))]
         b = self.brain([words], lambda a: (done.append(a) or "ok", None))
-        with patch.multiple(thinking.config, REPLY_MAX_SENTENCES=3, REPLY_FULL_WORDS=6):
+        with patch.multiple(thinking.config, REPLY_SECONDS=3.5):
             said = list(b.reply("play it"))
-        self.assertEqual(said, ["Amaze!", "Good song.", "Very good.", "Extra words."])      # ("Amaze!" isn't one)
+        self.assertEqual(said, ["Amaze!", "Good song.", "Very good.", "Extra words."])
         self.assertEqual(done, [{"q": 1}])
         self.assertEqual(len(b.client.calls), 1)
 

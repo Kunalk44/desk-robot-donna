@@ -63,6 +63,7 @@ class Eyes:
         self.jpeg: bytes = b""          # newest raw frame from the robot
         self.frame_at = 0.0
         self.taken_at: float | None = None   # when the camera took it, if the robot says (but not the WiFi's share)
+        self.stale = False              # the robot says it's 5 s old or more
         self.frame_seq = 0
         self.display: bytes = b""       # what the browser shows (annotated if a tracker runs)
         self.display_seq = 0
@@ -87,6 +88,7 @@ class Eyes:
             self.jpeg = jpeg
             self.frame_at = now
             self.taken_at = now - age if age is not None and age < 5 else None
+            self.stale = age is not None and age >= 5
             self.frame_seq += 1
             self.frames += 1
             self._fps_window.append(now)
