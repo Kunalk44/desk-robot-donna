@@ -480,3 +480,29 @@ class TheNightsModel(unittest.TestCase):
         with mock.patch.object(self.main.config, "STUDY_MODEL", ""):
             self.main._ask_for_study("p")
         self.assertEqual([c["model"] for c in self.calls], ["everyday"])
+
+
+class WhatHeMissed(Base):
+    def test_a_miss_is_a_number_by_the_hour_and_nothing_else(self):
+        self.day.missed("faint_name", now=NOON)
+        self.day.missed("faint_name", now=NOON)
+        self.day.missed("unknown_face", now=NOON)
+        self.day.missed("something_else", now=NOON)
+        self.assertEqual(self.record()["missed"], {"faint_name": {"12": 2}, "unknown_face": {"12": 1}})
+
+    def test_you_did_not_answer_me_is_counted(self):
+        for said in ("Rocky, you didn't answer me", "are you listening?", "hello?"):
+            self.day.turn("Alex", said, "Sorry, here now.", now=NOON)
+        self.day.turn("Alex", "did you hear about the storm coming tomorrow over the whole east coast tonight", "No.", now=NOON)
+        self.assertEqual(self.record()["missed"]["said_ignored"], {"12": 3})
+
+    def test_the_night_is_told_and_a_day_of_only_misses_is_still_studied(self):
+        for _ in range(11):
+            self.day.missed("speech_almost", now=NOON)
+        seen = []
+        r = self.study.run(lambda prompt: seen.append(prompt) or '{"score": "He missed a lot at noon."}', "2027-01-04",
+                           now=NEXT_4AM)
+        self.assertIn("11 times the speech detector nearly took a sound for speech", seen[0])
+        self.assertIn("12h: 11", seen[0])
+        self.assertEqual(r["missed"], {"speech_almost": 11})
+        self.assertEqual(r["score"], "He missed a lot at noon.")

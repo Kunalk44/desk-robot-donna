@@ -68,6 +68,20 @@ _CORRECTION = re.compile(
 _NOT_UNDERSTOOD = re.compile(
     r"\b(?:not understand|no understand|don'?t understand|didn'?t (?:catch|hear|get) that|say (?:that )?again|"
     r"can you repeat|not sure what you (?:mean|said)|makes? no sense)\b", re.IGNORECASE)
+# What he missed, as far as anyone can tell: numbers only, told by the part that noticed (Day.missed). Never sound,
+# pictures or words.
+MISSED = {
+    "speech_almost": "times the speech detector nearly took a sound for speech and didn't",
+    "faint_name": "times his name was heard too faintly to count",
+    "unknown_face": "times a face he couldn't name was where someone he knows was then recognized",
+    "said_ignored": "times someone said he hadn't answered or wasn't listening",
+    "no_answer": "times he was spoken to while awake and gave no answer",
+}
+_IGNORED = re.compile(
+    r"\b(?:you (?:didn'?t|did not|never|don'?t) (?:answer|respond|reply|hear|listen)|(?:are|were) you (?:even )?listening|"
+    r"can you hear me|did you hear (?:me|that)|why (?:didn'?t|aren'?t|don'?t) you (?:answer|respond|listen)|"
+    r"i (?:just )?(?:told|asked) you|you ignored|hello\?+\s*$)", re.IGNORECASE)
+
 COUNTS = ("wakes", "empty_wakes", "requests", "passed", "cut_off", "sure_who", "unsure_who",
           "corrections", "repeats", "not_understood", "repaired")
 # What an ability is given in someone's own words, not a word to look for in what was heard
@@ -160,6 +174,23 @@ class Day:
         self._open(now)
         self.data["counts"][key] += 1
 
+    def missed(self, kind: str, n: int = 1, now: float | None = None) -> None:
+        """Something he missed, from the part that noticed: one of MISSED. A number for the night's study, by the
+        hour, and nothing else. Never raises."""
+        if not ENABLED or kind not in MISSED or n <= 0:
+            return
+        try:
+            now = now or time.time()
+            with self.lock:
+                self._open(now)
+                hours = self.data.setdefault("missed", {}).setdefault(kind, {})
+                hour = str(time.localtime(now).tm_hour)
+                hours[hour] = int(hours.get(hour, 0)) + int(n)
+                if sum(hours.values()) % 10 == 1 or kind in ("said_ignored", "unknown_face"):
+                    self._save()        # (the frequent kinds are written every tenth time, and with the next turn)
+        except Exception:
+            pass
+
     def woke(self, now: float | None = None) -> None:
         if not ENABLED:
             return
@@ -204,6 +235,9 @@ class Day:
         with self.lock:
             self._open(now)
             self.spoke_since_wake = True
+            if _IGNORED.search(question) and len(question.split()) <= 12:
+                hours = self.data.setdefault("missed", {}).setdefault("said_ignored", {})
+                hours[str(time.localtime(now).tm_hour)] = hours.get(str(time.localtime(now).tm_hour), 0) + 1
             if passed:
                 self._add("passed", now)
                 self._save()
@@ -250,6 +284,9 @@ contradict a lesson he already has; improve on it only if the day shows it was w
 - heard_as: only when a correction, a repeat or a "repaired" exchange shows the same words were misheard. "repaired" means he did the right thing although the recognizer wrote a word nobody said: what he did is given after "he did", and the wrong word is the one in what they said that sounds like it. Always keep a word of context on both sides ("lamp boil" = "lamp blue", never "boil" = "blue"), so the same word elsewhere stays as it is. At most 3.
 - suggestions: at most 2. He never changes anything himself; a person reads these.
 - Nothing about health, money, passwords or codes, and no guesses about people's private lives.
+- What he may have missed: many near misses of the speech detector, faint names or unknown faces at the hours \
+people were talking to him point at hearing or seeing, not at his answers. Say so in the score with the number, and \
+make it a suggestion for a person (a setting, where he stands, teaching him a face). It is never a lesson for him.
 - A day with few requests proves little: say so in the score rather than drawing conclusions.
 - questions: what a person would simply ask to get better at this, when the day leaves something open that only they \
 can answer in a sentence: which of two things they meant, whether his answers are too long, what they want when they \
@@ -273,6 +310,9 @@ The day ({date}):
 
 Requests by hour of the day: {hours}
 
+What he may have missed (nobody knows for sure; numbers only):
+{missed}
+
 His answers: {answers}
 
 Exchanges that went wrong ({n}):
@@ -289,6 +329,17 @@ def _day_lines(counts: dict) -> str:
         f"- corrected {c['corrections']} times, asked the same again {c['repeats']} times, "
         f"said he did not understand {c['not_understood']} times, cut off mid-answer {c['cut_off']} times",
         f"- got it right past a word the recognizer wrote down wrong {c['repaired']} times"])
+
+
+def missed_lines(missed) -> str:
+    out = []
+    for kind, what in MISSED.items():
+        hours = (missed or {}).get(kind) or {}
+        total = sum(int(v) for v in hours.values())
+        if total:
+            when = ", ".join(f"{h}h: {n}" for h, n in sorted(hours.items(), key=lambda x: int(x[0])))
+            out.append(f"- {total} {what} ({when})")
+    return "\n".join(out) or "- nothing noted"
 
 
 def answers_line(turns: list) -> str:
@@ -483,9 +534,11 @@ class Study:
             except OSError:
                 pass
         report = {"date": date, "at": now or time.time(), "score": plain_score(counts), "counts": counts,
+                  "missed": {k: sum(int(n) for n in (v or {}).values()) for k, v in (day.get("missed") or {}).items()
+                             if k in MISSED},
                   "lessons": [], "heard_as": [], "suggestions": [], "self": []}
         data: dict = {}
-        if int(counts.get("requests", 0)) or trouble:   # an empty day isn't worth a call
+        if int(counts.get("requests", 0)) or trouble or report["missed"]:   # an empty day isn't worth a call
             with self.lock:
                 texts = [x["text"] for x in self.lessons]
             # (and those in his long memory, where study's go too: memory.py. A private one stays out)
@@ -499,7 +552,7 @@ class Study:
                 data = memory._first_json(ask(STUDY_PROMPT.format(
                     self="\n".join(f"- {n['id']}: {n['text']}" for n in self_notes()) or "- nothing yet",
                     happened=happened(date) or "- nothing kept", lessons=have, date=date, counts=_day_lines(counts), hours=hours or "none", n=len(trouble),
-                    answers=answers_line(day.get("turns") or []),
+                    answers=answers_line(day.get("turns") or []), missed=missed_lines(day.get("missed")),
                     trouble=talk)))
             except Exception as e:   # no internet, no key: the counts still make a report
                 print(f"(study: the model couldn't be asked: {type(e).__name__})")   # never the words
