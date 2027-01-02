@@ -121,6 +121,7 @@ class SearchTests(unittest.TestCase):
         a = api(answer(text("Nine.")))
         online.search("x", threading.Event(), api=a, extra="Mind the price.", searches=7, fetches=5)
         asked = a.messages.stream.call_args.kwargs
+        self.assertEqual(asked["cache_control"], {"type": "ephemeral"})     # without it a shopping search cost 65 cents
         self.assertTrue(asked["system"].endswith("Mind the price."))
         self.assertEqual([t["max_uses"] for t in asked["tools"]], [7, 5])
 

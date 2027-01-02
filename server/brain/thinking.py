@@ -95,6 +95,9 @@ _GO_ON = re.compile(r"\b(?:another one|one more|go on|keep going|continue|the re
                     re.IGNORECASE)
 
 
+_LOOKING = re.compile(r"\W*(?:(?:okay|ok|yes|good|sure|now)\W+)*(?:(?:i|let me|i will|i'll|we) )?(?:go )?(?:now )?"
+                      r"(?:look(?:ing)?|search(?:ing)?|check(?:ing)?)(?: (?:it|this|that|up|now|online|for|you|news|internet|web|on|the)){0,5}\W*$"
+                      r"|\W*(?:one|little|just a) (?:moment|wait|second)(?: \w+){0,2}\W*$", re.IGNORECASE)
 _YES = re.compile(r"^\W*(?:yes|yeah|yep|sure|okay|ok|please|of course|go ahead)\b", re.IGNORECASE)
 
 
@@ -399,12 +402,17 @@ class RobotBrain:
 
         before = next((m["content"] for m in reversed(self.history[:mark]) if m.get("role") == "assistant"), "")
         little, enough = little_to_say(question, before if isinstance(before, str) else ""), False
+        self._saying, looked = spoken, False
         gen = self._converse(on_emotion, cancelled or threading.Event(), user_msg)
         try:
             for sentence in gen:
                 if little and (enough or sentence.rstrip("\"') ").endswith("?")):
                     continue         # (read to the end, for an ability he may use)
                 enough = len(sentence.split()) > 1       # ("Oh." isn't it yet)
+                if _LOOKING.match(sentence):             # "I look now. Searching. One moment.": once is enough
+                    if looked:
+                        continue
+                    looked = True
                 spoken.append(sentence)
                 yield sentence
         except (Interrupted, GeneratorExit):
@@ -639,6 +647,9 @@ class RobotBrain:
                             done = len(result) > 2 and bool(result[2])
                             if len(result) > 3 and len(calls) == 1:
                                 line = result[3]
+                                # a fifth: only if he hasn't said as much himself (for a question: asked one)
+                                if len(result) > 4 and any("?" in s or "?" not in line for s in self._saying):
+                                    line = ""
                             ok = True
                         except Exception as e:  # the robot didn't cooperate; say so
                             text, img = f"could not do that: {e}", None

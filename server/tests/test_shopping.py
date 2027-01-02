@@ -18,7 +18,7 @@ class QuestionTests(unittest.TestCase):
         self.q = shopping.Question(lambda task, guess: self.started.append((task, guess)))
 
     def test_his_question_is_the_reply(self):
-        text, picture, done, line = self.q.ask("Price limit?  And what size?", "a rain jacket", "under 100 dollars")
+        text, picture, done, line, _ = self.q.ask("Price limit?  And what size?", "a rain jacket", "under 100 dollars")
         self.assertEqual((picture, done, line), (None, True, "Price limit? And what size?"))
         self.assertIn("go_online again", text)
         self.q.drop()
@@ -80,7 +80,7 @@ class ShopTests(unittest.TestCase):
         self.assertEqual(self.ask()[3], "Price limit?")
         self.assertEqual(self.ran, [])
         # (asking again is ignored: one question, then he looks)
-        self.assertEqual(len(self.o.ability({"how": "shop", "task": "a rain jacket under 50 dollars", "ask": "Color?"})), 3)
+        self.assertIn(self.o.ability({"how": "shop", "task": "a rain jacket under 50 dollars", "ask": "Color?"})[3], online.LOOKING)
         self.go.set()
         self.until(lambda: self.told)
         time.sleep(0.6)
@@ -113,18 +113,70 @@ class ShopTests(unittest.TestCase):
 
     def test_the_question_is_all_he_says(self):
         def stream(**kw):
+            words = [NS(choices=[NS(delta=NS(content=t, tool_calls=None))]) for t in self.words]
             call = NS(index=0, id="1", function=NS(name="go_online", arguments=json.dumps(
                 {"how": "shop", "task": "a jacket", "ask": "What size, question?", "guess": "medium"})))
             s = mock.MagicMock()
-            s.__iter__.return_value = iter([NS(choices=[NS(delta=NS(content=None, tool_calls=[call]))])])
+            s.__iter__.return_value = iter(words + [NS(choices=[NS(delta=NS(content=None, tool_calls=[call]))])])
             return s
-        brain = thinking.RobotBrain({"go_online": self.o.ability})
+        held = set()
+        brain = thinking.RobotBrain({"go_online": self.o.ability}, wordless=lambda: held)
         brain.client = NS(chat=NS(completions=NS(create=stream)))
-        self.assertEqual(list(brain.reply("find me a jacket")), ["What size, question?"])
-        self.o.stop()
+        for self.words, held, said in (
+                ([], set(), ["What size, question?"]),
+                # as the real model did on 2027-01-01: what it says beside the call isn't said
+                (["Question: rain jacket, what price limit? ", "Searching now. "], {"go_online"}, ["What size, question?"]),
+                # not seen coming: then its own question is the one
+                (["Rain jacket, good. ", "What size do you wear? "], set(), ["Rain jacket, good.", "What size do you wear?"])):
+            self.assertEqual(list(brain.reply("find me a jacket")), said)
+            self.o.stop()
+
+    def test_one_looking_line(self):
+        def stream(**kw):
+            call = NS(index=0, id="1", function=NS(name="go_online", arguments='{"how": "search", "task": "news"}'))
+            s = mock.MagicMock()
+            s.__iter__.return_value = iter([NS(choices=[NS(delta=NS(content=t, tool_calls=None))]) for t in self.words]
+                                           + [NS(choices=[NS(delta=NS(content=None, tool_calls=[call]))])])
+            return s
+        for self.words in (["I look it up now. ", "Searching. ", "One moment. "], ["Good question. ", "I look. "], []):
+            held = set()
+            brain = thinking.RobotBrain({"go_online": self.o.ability}, wordless=lambda: held)
+            brain.client = NS(chat=NS(completions=NS(create=stream)))
+            said = list(brain.reply("what happened today?"))
+            self.assertEqual(said, {3: ["I look it up now."], 2: ["Good question.", "I look."]}.get(len(self.words), said))
+            self.assertEqual(sum(s in online.LOOKING or "look" in s for s in said), 1, said)
+            self.o.stop()
+            held = {"go_online"}
+            said = list(brain.reply("what's the news?"))
+            self.assertEqual(len(said), 1)
+            self.assertIn(said[0], online.LOOKING)
+            self.o.stop()
+        with mock.patch.object(online, "available", return_value=True):
+            for q, yes in (("What's the news?", True), ("find me a rain jacket", True), ("I need a new vacuum", True),
+                           ("how are you?", False), ("tell me a story", False)):
+                self.assertEqual(online.may_need(q), yes, q)
+
+    def test_codes_and_sales_need_a_proper_source(self):
+        def row(site, **more):
+            return {"url": f"https://www.{site}/x", "says": "x", "stance": "adds", **more}
+        out, details = shopping.honest({"differ": "", "why": "", "rows": [
+            row("films.example", code="ANNA10 (not tested)"), row("store.example", price="$99", shipping="free", code="SAVE5 (not tested)",
+                                                                 final="$99", deal="real sale"),
+            row("slickdeals.net", code="TEN (not tested)"), row("b.example", price="$161", final="$161", deal="real sale", usual="$194"),
+            row("notrakuten.com", code="ZZTOP1")]}, "Gray one, $99\nCode ANNA10 takes 10% off\nSAVE5 found")
+        films, store, coupons, b, fake = out["rows"]
+        self.assertNotIn("code", films)
+        self.assertNotIn("code", fake)
+        self.assertEqual(details, "Gray one, $99\nSAVE5 found")
+        self.assertEqual((store["code"], store["deal"], store["final"]), ("SAVE5 (not tested)", "not proven", "$99"))
+        self.assertIn("code", coupons)
+        self.assertEqual(b["deal"], "real sale")
+        self.assertNotIn("final", b)
+        self.assertEqual(shopping.honest(None, "x"), (None, "x"))
 
     def test_what_the_search_is_told(self):
         with mock.patch.object(online, "search") as search:
+            search.return_value = online.Found("A hat.")
             online._shop("a hat", threading.Event())
         self.assertIn("not tested", search.call_args.kwargs["extra"])
         for name in online.OFFER:

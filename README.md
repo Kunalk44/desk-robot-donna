@@ -695,7 +695,7 @@ last answer, "stop looking" ends it.
   limit, size, color or day would change the result, he asks one short
   question first; without an answer in about 12 seconds of quiet he goes
   ahead with his guesses and says which. Besides the thing he checks whether
-  a sale is real, looks for a discount code and a cashback rate (Rakuten and
+  a sale is real, compares the same model across stores, looks for a discount code and a cashback rate (Rakuten and
   the like), and compares delivery with pickup in your town when it's
   urgent. He can't try codes or collect cashback: that's for you. Limits
   are at the top of `server/brain/shopping.py`.

@@ -4446,9 +4446,11 @@ async def main() -> None:
         # Pictionary: he never names the drawing up now, and says nothing before checking a guess (he'd guess the
         # result, or the answer)
         unsayable=lambda sentence: game.playing and pictionary.names(game.secret, sentence),
+        # (nor beside what has its own line)
         wordless=lambda: {"pictionary"} if game.playing else (
             {"home", "home_device"} if devices.controller.wanted() and (
-                home.about_home(n := normalize(eyes.last_heard or "")) or devices.about_one(n)) else set()),
+                home.about_home(n := normalize(eyes.last_heard or "")) or devices.about_one(n)) else set()) | (
+            {"go_online"} if online.may_need(eyes.last_heard or "") else set()),
         extra_prompt=lambda: first_hello.persona() + memory.store.prompt(memory.context) + knowing.ability.hint()
         + study.study.prompt() + habits.store.prompt(memory.context))
     tracker = Tracker(eyes, lambda p, t, on: loop.call_soon_threadsafe(head_moves.put_nowait, (p, t, on)))

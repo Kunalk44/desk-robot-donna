@@ -13,37 +13,71 @@ finds them, and the people use them.
 
 from __future__ import annotations
 
+import re
 import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from urllib.parse import urlsplit
 
 WAIT_S = 12.0           # quiet after his question before he goes ahead with his guesses
 LONGEST_S = 30.0        # ... and with a TV or others talking all the time, this long after he asked
 ASK_MAX = 120           # characters of the question
 
-SEARCHES = 6            # web searches in one shopping search (an ordinary one: 4)
-FETCHES = 3             # pages opened (2)
+SEARCHES = 5            # web searches in one shopping search (an ordinary one: 4)
+FETCHES = 2             # pages opened (as an ordinary one)
 SEARCH_S = 75.0         # s it may take (40)
 
 SYSTEM = """
 
-This time they want to buy something. Find what fits what they asked for, then what it really costs today:
-- Price: what the store asks now, with shipping when you can find it. Add the two up as the final price only if you have both.
-- Sale: call it one only if a source shows what it usually sells for, or what other stores ask. A crossed-out list price \
-alone proves nothing: if the "sale" is the usual price, say that.
-- Codes: one search for a current discount code for the store you pick. You can't try a code, so it is always "code found, \
-not tested", with its terms if given. Never make one up, and never take a code's saving off the price.
-- Cashback: the store's rate now, on Rakuten or a page comparing cashback sites, if you find it. It comes back later and \
-needs an account, so keep it apart from the price.
+This time they want to buy something. Your searches are few, so go in this order and stop when you have it:
+1. What fits what they asked for: as many as they asked for, or your one pick.
+2. What the very same model costs at other stores (the big ones, and the brand's own). This saves the most. Your price is \
+the lowest you saw for it in stock, new, from a seller people know, and you name that store.
+3. For your first pick only, one search for its usual price, and one for a discount code and cashback at that store.
+
+- Price: what the store's page or the search result says. Never work one out yourself, except price plus shipping as the \
+final price when you have both.
+- Sale: real only if a page you name gives the usual price (a price history, or what other stores ask now). A crossed-out \
+list price proves nothing. No such page: not proven.
+- Codes: only from the store itself or a well-known coupon site, never from anywhere else: those are often somebody's \
+referral. You can't try one, so it is always "not tested", and never taken off the price. Finding none is fine: say so.
+- Cashback: the store's rate now, on Rakuten or a page comparing cashback sites. It comes back later and needs an \
+account, so keep it apart from the price.
 - When: if they need it by a certain time, compare delivery dates with pickup at stores in their town, and choose what \
 surely gets there. You can't see a store's shelves unless its page says so: then say to check the stock first.
 - In the last part, each page's line may have these parts too, each only if that page says so: price: | usual: (what it \
 normally costs) | shipping: | final: (price and shipping) | deal: (real sale, usual price or not proven) | code: (the code, \
 then "not tested") | cashback: (rate and where) | arrives: (date, or pickup and where).
-- Spoken: your pick and its price, and only if it matters most, one saving or how to get it in time. All the rest goes under \
-the line.
-Searches are limited: the thing first, then price and sale, then code and cashback for your pick only."""
+- Spoken: each one they asked for with its lowest price, or your pick, its price and the store. If it's urgent, how to get \
+it in time. Codes, cashback and the rest only under the line."""
+
+# Where a code may come from, besides the store: on the first try one came from a film site, somebody's referral code.
+COUPON_SITES = ("rakuten.com", "retailmenot.com", "couponfollow.com", "slickdeals.net", "joinhoney.com", "capitaloneshopping.com",
+                "coupons.com", "groupon.com", "dealnews.com", "simplycodes.com", "couponcabin.com", "topcashback.com", "befrugal.com",
+                "thekrazycouponlady.com", "bradsdeals.com", "offers.com", "savings.com", "wethrift.com")
+_CODE = re.compile(r"\b(?=[A-Z0-9]*[A-Z])[A-Z0-9]{4,}\b")
+
+
+def honest(compare: dict | None, details: str) -> tuple[dict | None, str]:
+    """What the model wrote, held to the rules above wherever they can be checked: (the pages side by side, the text)."""
+    if not compare:
+        return compare, details
+    rows = []
+    for row in compare["rows"]:
+        row = dict(row)
+        site = re.sub(r"^www\.", "", (urlsplit(row["url"]).hostname or "").lower())
+        sells = "price" in row and ("shipping" in row or "arrives" in row)
+        if "code" in row and not (sells or any(site == c or site.endswith("." + c) for c in COUPON_SITES)):
+            for code in _CODE.findall(row.pop("code")):
+                print(f"shopping: dropped a code from {site}")
+                details = "\n".join(l for l in details.splitlines() if code not in l)
+        if row.get("deal", "").lower().startswith("real") and not re.search(r"\d", row.get("usual", "")):
+            row["deal"] = "not proven"
+        if "final" in row and not ("price" in row and "shipping" in row):
+            del row["final"]
+        rows.append(row)
+    return {**compare, "rows": rows}, details
 
 
 @dataclass
@@ -75,7 +109,7 @@ class Question:
         threading.Thread(target=self._wait, args=(w,), daemon=True, name="shopping").start()
         return ("You asked them. When they answer, call go_online again with the whole task and what they said, and ask nothing "
                 "more; if they don't care, use your guesses. If they call it off: how stop. If nobody answers, the search "
-                "starts by itself with your guesses.", None, True, question)
+                "starts by itself with your guesses.", None, True, question, True)
 
     def drop(self) -> bool:
         """Answered, called off, or he was sent to sleep."""
