@@ -15,6 +15,32 @@ def text(t, *urls):
     return NS(type="text", text=t, citations=[NS(url=u) for u in urls])
 
 
+def found(*urls):
+    return NS(type="web_search_tool_result", content=[NS(url=u, title=u[8:]) for u in urls])
+
+
+class Stream:
+    """An answer as it's written: the events of anthropic's messages.stream()."""
+    def __init__(self, message):
+        self.message = message
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *error):
+        pass
+
+    def __iter__(self):
+        for block in self.message.content:
+            if block.type == "text":
+                for i in range(0, len(block.text), 7):
+                    yield NS(type="text", text=block.text[i:i + 7])
+            yield NS(type="content_block_stop", content_block=block)
+
+    def get_final_message(self):
+        return self.message
+
+
 def answer(*content, stop="end_turn"):
     return NS(content=list(content), stop_reason=stop, usage=NS(
         input_tokens=10_000, output_tokens=100, cache_creation_input_tokens=None, cache_read_input_tokens=0,
@@ -22,10 +48,21 @@ def answer(*content, stop="end_turn"):
 
 
 def api(*answers):
-    return NS(messages=NS(create=mock.Mock(side_effect=answers)))
+    return NS(messages=NS(stream=mock.Mock(side_effect=[Stream(a) for a in answers])))
 
 
-SEARCHED = NS(type="server_tool_use")
+SEARCHED = NS(type="server_tool_use", input={"query": "the score"})
+COMPARED = """
+---
+Scores
+https://a.example/y
+---
+https://www.a.example/y/ | 5 to 3, on Friday | agrees
+- https://b.example/x | **5 to 2** | differs | price: $12 | code: SAVE10 | colour: red
+https://made-up.example/z | 9 to 0 | differs
+DIFFER: B says 5 to 2.
+WHY: A is the league's own page.
+"""
 
 
 class SearchTests(unittest.TestCase):
@@ -33,7 +70,7 @@ class SearchTests(unittest.TestCase):
         a = api(answer(text("Let me search for that."), SEARCHED,
                        text("**The Mets** won 5 to 3, "), text("on Friday.", "https://b.example/x"),
                        text("\n---\nScores: https://a.example/y.\n")))
-        found = online.search("who won", threading.Event(), a)
+        found = online.search("who won", threading.Event(), api=a)
         self.assertEqual(found.say, "The Mets won 5 to 3, on Friday.")
         self.assertEqual(found.links, ["https://a.example/y", "https://b.example/x"])
         self.assertAlmostEqual(found.usd, 0.031)
@@ -47,15 +84,55 @@ class SearchTests(unittest.TestCase):
         self.assertNotIn("example", found.details)
         self.assertNotIn("dashboard", online.note("x", found))     # he never announces that there is more
 
+    def test_the_pages_side_by_side(self):
+        side = online.split("The Mets." + COMPARED).compare
+        self.assertEqual([(x["says"], x["stance"]) for x in side["rows"]],
+                         [("5 to 3, on Friday", "agrees"), ("**5 to 2**".strip("*"), "differs"), ("9 to 0", "differs")])
+        self.assertEqual((side["rows"][1]["price"], side["rows"][1]["code"]), ("$12", "SAVE10"))
+        self.assertNotIn("colour", side["rows"][1])
+        self.assertEqual((side["differ"], side["why"]), ("B says 5 to 2.", "A is the league's own page."))
+        self.assertEqual(online.split("x\n---\n---\nhttps://a.example | 5 | agrees\nDIFFER: nowhere").compare["differ"], "")
+        for odd in ("x", "x\n---\ny", "x\n---\ny\n---\n", "x\n---\ny\n---\nNothing to compare."):
+            self.assertIsNone(online.split(odd).compare, odd)
+
+    def test_live(self):
+        said = []
+        live = online.Live(lambda say: said.append((say, live.doing)))
+        a = api(answer(text("Let me look.\n"), SEARCHED, found("https://a.example/y", "https://b.example/x", "https://c.example"),
+                       NS(type="web_search_tool_result", content=NS(error_code="unavailable")),
+                       NS(type="server_tool_use", input={"url": "https://b.example/x"}),
+                       NS(type="web_fetch_tool_result", content=NS(url="https://b.example/x", content=NS(title="B"))),
+                       text("The Mets won 5 to 3."), text(COMPARED)))
+        online.search("who won", threading.Event(), live, a)
+        self.assertEqual(said, [("The Mets won 5 to 3.", "Reading b.example")])      # before the rest is written, and once
+        self.assertEqual(live.steps, ["Searching the web for “the score”", "Reading b.example", "Writing it up", "Comparing his sources"])
+        self.assertEqual([(s["url"], s["read"]) for s in live.sources],
+                         [("https://a.example/y", False), ("https://b.example/x", True), ("https://c.example", False)])
+
+    def test_stopped_or_too_slow_while_it_is_written(self):
+        stop = threading.Event()
+        stop.set()
+        with self.assertRaises(online.NotFound):
+            online.search("x", stop, api=api(answer(text("a"))))
+        with self.assertRaises(online.NotFound):
+            online.search("x", threading.Event(), api=api(answer(text("a"))), seconds=-1)
+
+    def test_more_for_the_model(self):
+        a = api(answer(text("Nine.")))
+        online.search("x", threading.Event(), api=a, extra="Mind the price.", searches=7, fetches=5)
+        asked = a.messages.stream.call_args.kwargs
+        self.assertTrue(asked["system"].endswith("Mind the price."))
+        self.assertEqual([t["max_uses"] for t in asked["tools"]], [7, 5])
+
     def test_a_paused_search_goes_on(self):
         a = api(answer(SEARCHED, stop="pause_turn"), answer(text("Nine o'clock.")))
-        self.assertEqual(online.search("when", threading.Event(), a).say, "Nine o'clock.")
-        self.assertEqual(a.messages.create.call_args.kwargs["messages"][-1]["role"], "assistant")
+        self.assertEqual(online.search("when", threading.Event(), api=a).say, "Nine o'clock.")
+        self.assertEqual(a.messages.stream.call_args.kwargs["messages"][-1]["role"], "assistant")
 
     def test_no_answer_is_said_as_such(self):
         for a in (answer(SEARCHED), answer(text("I can't"), stop="refusal")):
             with self.assertRaises(online.NotFound):
-                online.search("x", threading.Event(), api(a))
+                online.search("x", threading.Event(), api=api(a))
 
 
 class HintTests(unittest.TestCase):
@@ -81,8 +158,14 @@ class OnlineTests(unittest.TestCase):
         self.o = online.Online({"search": self.look, "browser": self.look})
         self.o.tell = self.told.append
 
-    def look(self, task, stop):
+    def look(self, task, stop, live):
+        self.live = live
+        if task in ("early", "early bug"):
+            live.said = "He has it."
+            live.answered(live.said)
         self.go.wait(2)
+        if task == "early bug":
+            raise KeyError("x")
         if task == "nothing":
             raise online.NotFound("the search took too long")
         if task == "bug":
@@ -207,14 +290,50 @@ class OnlineTests(unittest.TestCase):
             self.o.page({"do": "look", "task": "x", "how": "browser"})
 
     def test_the_pages_he_opens(self):
-        self.o.opened("https://a.example", "nobody asked")
         self.o.ability({"how": "browser", "task": "a"})
+        live = self.o.job.live
         for url, title in (("about:blank", ""), ("https://a.example", ""), ("https://a.example", "A"), ("https://b.example", "B")):
-            self.o.opened(url, title)
-        trail = [{"url": "https://a.example", "title": "A"}, {"url": "https://b.example", "title": "B"}]
-        self.assertEqual(self.o.status()["now"]["trail"], trail)
+            live.opened(url, title)
         self.finish()
-        self.assertEqual(self.items()[0]["trail"], trail)
+        self.assertEqual(self.items()[0]["trail"], [{"url": "https://a.example", "title": "A"}, {"url": "https://b.example", "title": "B"}])
+
+    def test_the_page_watches(self):
+        self.assertIsNone(self.o.page({"do": "live"})["now"])
+        self.o.ability({"how": "browser", "task": "a"})
+        live = self.o.job.live
+        self.assertFalse(live.watched())
+        live.do("Reading the page")
+        live.picture = (3, "jpeg")
+        now = self.o.page({"do": "live", "after": 2})["now"]
+        self.assertEqual((now["doing"], now["number"], now["jpeg"]), ("Reading the page", 3, "jpeg"))
+        self.assertIsNone(self.o.page({"do": "live", "after": 3})["now"]["jpeg"])      # it has that one already
+        self.assertTrue(live.watched())
+        self.assertNotIn("jpeg", json.dumps(self.o.status()))
+        self.finish()
+        self.assertIsNone(self.o.page({"do": "live"})["now"])
+        self.assertNotIn("jpeg", json.dumps(self.items()))           # the picture isn't kept
+
+    def test_he_tells_it_before_the_comparison_is_written(self):
+        for task in ("early", "early bug"):           # (even if the rest then fails)
+            self.told.clear()
+            self.go.clear()
+            self.o.ability({"how": "search", "task": task})
+            end = time.time() + 2
+            while not self.told and time.time() < end:
+                time.sleep(0.01)
+            self.assertIn("He has it.", self.told[0])
+            self.o.hush()                             # sent to sleep now: what he found stays
+            self.finish()
+            self.assertEqual(len(self.told), 1)
+            self.assertIn("say", self.items()[0])
+
+    def test_only_pages_he_came_across_are_compared(self):
+        live = online.Live()
+        live.source("https://a.example/y", "The league")
+        live.opened("https://b.example/x?q=1", "B")
+        rows = self.o._checked(online.split("The Mets." + COMPARED).compare, live)["rows"]
+        self.assertEqual([(x["title"], x["read"]) for x in rows], [("The league", False), ("B", True)])
+        self.assertIsNone(self.o._checked(None, live))
 
     def test_tools(self):
         c = computer.Computer()
