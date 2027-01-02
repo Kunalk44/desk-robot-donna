@@ -39,9 +39,9 @@ import cv2
 import numpy as np
 
 from . import bodies, config, neck
-from .closer import Closer
+from .closer import Body, Closer
 from .eyes import Eyes, upright
-from .people import FACING, nobody, nose_off
+from .people import FACE_SURE, FACING, nobody, nose_off
 from .screens import Screens
 from .walk import GONE_S, START_DEG, START_SPEED, STEP_S, STOP_SPEED, Walk
 
@@ -1004,13 +1004,19 @@ class Tracker:
             found = [(r, c) for r, c in found if there is None or id(r) in there]
             boxes = [tuple(int(v) for v in row[:4]) for row, _ in found]
             faces = [self._face(b, w, h, pan.head, tilt.head) for b in boxes]
-            facing = [turned_here(row) for row, _ in found]
+            unsure = [len(row) > 14 and row[14] < FACE_SURE for row, _ in found]     # perhaps no face at all ...
+            if any(unsure):          # ... then it only counts where someone is, or as someone he knows
+                keep = [not u or self.closer.near(f) or (c is not None and self.people.whose([c], False)[0] is not None)
+                        for u, f, (_, c) in zip(unsure, faces, found)]
+                found, boxes, faces, unsure = ([x for x, k in zip(xs, keep) if k] for xs in (found, boxes, faces, unsure))
+            facing = [turned_here(row) and not u for (row, _), u in zip(found, unsure)]
             rested = not self.walking and pan.rested(got[1] - STILL_S) and tilt.rested(got[1] - STILL_S)
             if rested:           # (else he knows who's there, but not which one is where)
                 cutouts = self.closer.told([(f, c, to) for f, (_, c), to in zip(faces, found, facing)], now, got[2])
             else:
                 cutouts = [[c] if c is not None else [] for _, c in found]
-            who = [(*self.people.whose(c), len(c)) if c else (None, -1.0, -1.0, None, 0) for c in cutouts]
+            who = [(*self.people.whose(c, to), len(c)) if c else (None, -1.0, -1.0, None, 0)
+                   for c, to in zip(cutouts, facing)]
             sizes = [min(b[2:]) for b in boxes]
             self.people.still([(n, score, second, px, f, to) for (n, score, second, f, k), px, to
                                in zip(who, sizes, facing) if k], len(found), now)
@@ -1074,6 +1080,13 @@ class Tracker:
         faces = [self._face(box, w, h, head["pan"], head["tilt"], name) for box, name in boxes]
         if not self.walking and self.people is not None and self.people.ready:
             facing = bool(self.turned) and self.turned[-1][0] == now and self.turned[-1][2]
+            if rested and still and img is not None and self.bodies is not None and self.closer.wants_bodies(faces, now):
+                there = []
+                for x, y, bw, bh in self.bodies(img):
+                    a = self._face((x, y, 0, 0), w, h, head["pan"], head["tilt"])
+                    b = self._face((x + bw, y + bh, 0, 0), w, h, head["pan"], head["tilt"])
+                    there.append(Body(min(a.pan, b.pan), max(a.pan, b.pan), max(a.tilt, b.tilt), min(a.tilt, b.tilt)))
+                self.closer.bodies(there, now)
             self.closer.look(faces, rested and still, facing, now)
         before, earlier = self.view.gray, self.view.faces
         if len(faces) > 1:
@@ -1514,7 +1527,9 @@ class Tracker:
             x, y, fw, fh = face
             cv2.rectangle(img, (x, y), (x + fw, y + fh), (80, 220, 120), 2)
         if self.people is not None and time.time() - self.people._last_look < 1.5:
-            for (x, y, fw, fh), name in self.people.labels:   # who each face is: names under the boxes
+            placed = {tuple(f.box): f.name for f in self.view.faces if f.name}      # (also known by their place: closer.py)
+            names = {tuple(box): name for box, name in self.people.labels} | placed
+            for (x, y, fw, fh), name in names.items():        # who each face is: names under the boxes
                 cv2.putText(img, name, (x, min(h - 4, y + fh + 14)), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (80, 220, 120), 1)
         elif self.enabled:
             cv2.putText(img, "no face", (6, h - 8), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (120, 120, 200), 1)

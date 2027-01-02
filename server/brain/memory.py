@@ -484,7 +484,7 @@ def _links(name: str) -> dict:
     try:
         folder = people._folder(name)
         photos = sum(1 for f in folder.iterdir() if f.suffix.lower() in people.PHOTO_TYPES) if folder.is_dir() else 0
-        return {"face_photos": photos, "face_learned": (folder / people.LEARNED).exists(),
+        return {"face_photos": photos, "face_learned": any((folder / f).exists() for f in (people.LEARNED, people.LEARNED_STRONG)),
                 "voice": (folder / "voice.npz").exists(), "folder": str(folder)}
     except (OSError, ValueError):
         return {"face_photos": 0, "face_learned": False, "voice": False, "folder": ""}

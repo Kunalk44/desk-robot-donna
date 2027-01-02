@@ -45,7 +45,9 @@ FAMILY_RAW = os.environ.get("FAMILY", "")
 # Face recognition (brain/people.py): who's in view, from photos in server/people/<name>/. All on this computer.
 # FACE_RECOGNITION=off in server/.env turns it off. Rocky greets someone he knows by name when they show up after
 # GREET_AFTER_S away (only while he's awake and not busy).
+# FACE_MODEL=sface goes back to the smaller face model (people.py).
 FACE_RECOGNITION = os.environ.get("FACE_RECOGNITION", "on").strip().lower() not in ("off", "0", "false", "no")
+FACE_MODEL = os.environ.get("FACE_MODEL", "").strip().lower()
 GREET_AFTER_S = 30 * 60
 # The first hello (brain/first_hello.py): FIRST_HELLO=<name> in server/.env gives that person (their folder's name in
 # server/people/) one special greeting, once, when you say you're ready. FIRST_HELLO_SCRIPT picks the words.

@@ -103,6 +103,7 @@ class Bodies:
         h, w = img.shape[:2]
         scale = SIZE / max(h, w)
         small = cv2.resize(img, (round(w * scale), round(h * scale)))
+        small = cv2.GaussianBlur(small, (0, 0), 1.0)     # in dim light the grain hides people (someone side-on on the sofa)
         square = np.full((SIZE, SIZE, 3), 114, np.uint8)
         square[:small.shape[0], :small.shape[1]] = small
         blob = square[:, :, ::-1].transpose(2, 0, 1)[None].astype(np.float32)

@@ -176,6 +176,36 @@ class GalleryTests(unittest.TestCase):
             self.assertEqual(g.match(me)[0], "Alex")
 
 
+class StrongTests(unittest.TestCase):
+    """The stronger model's scores on SFace's scale, and what he can't make out. No model needed."""
+
+    def faces(self, *answers):
+        f = people.Faces.__new__(people.Faces)
+        import cv2
+        f.cv2, f.strong = cv2, True
+        queue = [np.array(a, np.float32) for a in answers]
+        f.rec = mock.Mock(feature=lambda face: queue.pop(0))
+        return f
+
+    def test_one_scale(self):
+        f = self.faces()
+        me = np.array([1, 0], np.float32)
+        for theirs, ours in ((0.26, 0.40), (0.135, 0.28), (1.0, 1.0)):
+            self.assertAlmostEqual(float(f.alike(np.array([[theirs, 0]], np.float32), me)[0]), ours, places=3)
+        self.assertEqual(float(f.alike(me[None], 0 * me)[0]), people.CAN_NOT_TELL)
+        self.assertFalse(people.nobody(people.CAN_NOT_TELL, 200, True))
+
+    def test_no_example_from_what_is_no_clear_face(self):
+        cutout = np.full((112, 112, 3), 100, np.uint8)
+        clear, unclear = [20.0, 0.0], [0.0, people.LEGIBLE - 1]
+        self.assertFalse(self.faces(unclear).numbers([cutout]).any())
+        g = people.Gallery(None)
+        g.add("Alex", np.zeros(2, np.float32))
+        self.assertEqual(g.names, [])
+        both = self.faces(clear, unclear, [0.0, 20.0]).numbers([cutout] * 3)   # the average of those he can make out
+        np.testing.assert_allclose(both, [0.7071, 0.7071], atol=1e-3)
+
+
 class StillTests(unittest.TestCase):
     """Learning a face from sharp stills: only when it's clear whose it is."""
     ME, OTHER, NEW = np.eye(128, dtype=np.float32)[:3]
@@ -195,6 +225,9 @@ class StillTests(unittest.TestCase):
 
             def numbers(self, cutouts):
                 return cutouts[0]
+
+            def alike(self, features, feature):
+                return features @ feature
         with tempfile.TemporaryDirectory() as d, mock.patch.object(people, "PEOPLE_DIR", Path(d)), \
                 mock.patch.object(people, "Faces", Fake):
             r = people.Recognizer()

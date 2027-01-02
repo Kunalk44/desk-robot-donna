@@ -38,6 +38,8 @@ BIG_PX = 110            # a face this big in the small picture gains nothing fro
 SAME_DEG = 5.0          # a face this close to where one was a moment ago is the same one ...
 ALONE_DEG = 12.0        # ... and with only one there, this close (the neck's play)
 GONE_S = 2.0            # a place where no face has been seen for this long is forgotten
+BODY_EVERY_S = 1.2      # no face there: how often he checks that their body still is (less than GONE_S) ...
+BODY_CARRY_S = 300.0    # ... which keeps their name this long: turned to the TV, or bent over something
 CARRY_S = 120.0         # a name stays with a face that stays in view this long after he last recognized it ...
 TOGETHER_S = 25.0       # stills this close together can be laid over each other
 AGAIN_S = 90.0          # ... and from here on he looks again
@@ -52,9 +54,23 @@ class Spot:
     seen: float
     name: str | None = None
     named: float = 0.0          # when he last recognized them
+    face: float = 0.0           # when there was last a face there (0: never, just a body) ...
+    held: float = 0.0           # ... and when only their body was
     tries: int = 0              # stills since then that didn't tell
     looked: float = 0.0         # when the last still was
     cutouts: deque = field(default_factory=lambda: deque(maxlen=4))    # (when, the face) of the last stills
+
+
+@dataclass
+class Body:
+    """A person in the picture, in head degrees. Their head is somewhere in the upper part: top is the top of it."""
+    left: float
+    right: float
+    top: float
+    bottom: float
+
+    def has(self, s) -> bool:
+        return self.left - 2 <= s.pan <= self.right + 2 and self.bottom + 0.4 * (self.top - self.bottom) <= s.tilt <= self.top + 4
 
 
 class Closer:
@@ -64,6 +80,7 @@ class Closer:
         self.allowed: Callable[[], bool] = lambda: False    # main.py: awake, cool enough, nobody's speaking
         self.budget: Callable[[], int] = lambda: PER_MINUTE     # main.py: this many a minute now (0: too warm)
         self.spots: list[Spot] = []
+        self._bodies_at = 0.0
         self._past: list[Spot] = []     # faces that are gone, for how often he has looked there
         self._asked = 0.0           # a still is on its way since then (0: none is)
         self._asks: deque[float] = deque(maxlen=PER_MINUTE)
@@ -121,6 +138,29 @@ class Closer:
                 got[i] = j
         return [(f, self.spots[got[i]] if i in got else None) for i, f in enumerate(faces)]
 
+    def wants_bodies(self, faces: list, now: float) -> bool:
+        """Is it worth finding the people in this picture (the head is at rest)? If someone he knows has no face there now,
+        or he sees no face at all and may take a still."""
+        if not self.enabled or now - self._bodies_at < BODY_EVERY_S:
+            return False
+        return any(s.name and now - s.seen > 0.3 and now - s.seen < GONE_S for s in self.spots) or (
+            not faces and self.budget() > 0 and self.allowed())
+
+    def bodies(self, bodies: list[Body], now: float) -> None:
+        """The people in the picture, faces or not. Whoever sat there and turned away is still there if their body is. And a
+        person without a face in the small picture may have one in a still: a place to look at, like a face he can't tell."""
+        self._bodies_at = now
+        for b in bodies:
+            there = [s for s in self.spots if now - s.seen < GONE_S and b.has(s)]
+            if any(s.face for s in there):       # (where he only guessed their head to be has served its purpose)
+                self.spots = [s for s in self.spots if s.face or s not in there]
+                there = [s for s in there if s.face]
+            if not there:
+                f = Spot((b.left + b.right) / 2, b.top - 0.15 * (b.top - b.bottom), now, now)
+                there = [self._new(f, now)]
+            if len(there) == 1 and sum(o.has(there[0]) for o in bodies) == 1:      # (else, whose is it?)
+                there[0].seen = there[0].held = now
+
     def look(self, faces: list, still: bool, facing: bool, now: float) -> None:
         """The faces of one small picture (tracker.Face): name those he knows by their place, and ask for a still if
         one is worth it. still: the head was at rest; facing: a face is turned toward him."""
@@ -139,13 +179,16 @@ class Closer:
                 if not still:           # (the direction isn't sure while the head moves)
                     continue
                 s = self._new(f, now)
-            s.pan, s.tilt, s.seen = f.pan, f.tilt, now
+            s.pan, s.tilt, s.seen, s.face = f.pan, f.tilt, now, now
             if f.name:
                 self._named(s, f.name, now)
             elif s.name in here or now - s.named > CARRY_S:
                 s.name = None           # (that person is somewhere else)
             f.name = f.name or s.name
             if min(f.box[2:4]) < BIG_PX and self._due(s, facing, now):
+                wanted = True
+        for s in self.spots:            # a body without a face (bodies()): a still may show one
+            if now - s.held < GONE_S and now - s.face > 1.0 and self._due(s, False, now):
                 wanted = True
         if wanted and still and not self.busy(now) and self.allowed() and \
                 self.lately(now) < self.budget():
@@ -185,7 +228,7 @@ class Closer:
 
     def told(self, faces: list, now: float, ours: bool = True) -> list[list]:
         """The faces of a still: (tracker.Face, its cutout or None, turned to him). Returns for each the cutouts that show
-        the same person: this one, and those of the last stills if they sat still there and faced him in all of them. ours: he
+        the same person: this one, and those of the last stills if they sat still there and faced the same way. ours: he
         asked for it here (one he took for a question is smaller, and doesn't count as a try)."""
         out = []
         for s in self.spots:
@@ -197,16 +240,14 @@ class Closer:
                 s = self._new(f, now)
                 if ours:
                     s.looked, s.tries = now, s.tries + 1
+            s.face = now
             if cutout is None:
                 out.append([])
                 continue
-            if not facing:
-                out.append([cutout])
-                continue
             while s.cutouts and now - s.cutouts[0][0] > TOGETHER_S:
                 s.cutouts.popleft()
-            s.cutouts.append((now, cutout))
-            out.append([c for _, c in s.cutouts])
+            s.cutouts.append((now, cutout, facing))
+            out.append([c for _, c, to in s.cutouts if to == facing])      # (from the front and from the side don't mix)
         return out
 
     def judged(self, faces: list, names: list[tuple[str | None, bool]], now: float) -> None:
@@ -222,4 +263,9 @@ class Closer:
     def names(self, now: float | None = None) -> list[str]:
         """Who's in view by their place, for the note to the model."""
         now = now or time.time()
-        return [s.name for s in list(self.spots) if s.name and now - s.seen < GONE_S and now - s.named < CARRY_S]
+        return [s.name for s in list(self.spots) if s.name and now - s.seen < GONE_S
+                and now - s.named < (BODY_CARRY_S if s.held > s.face else CARRY_S)]
+
+    def near(self, f) -> bool:
+        """Was there someone at about this place just now?"""
+        return any(math.hypot(f.pan - s.pan, f.tilt - s.tilt) <= SAME_DEG for s in self.spots)
