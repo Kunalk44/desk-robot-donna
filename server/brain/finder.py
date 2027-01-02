@@ -247,6 +247,7 @@ class Finder:
                 await self.sleep(0.05)
                 waited += 0.05
             async with self.hold():
+                await self.sleep(max(0.0, t.stuck_until - self.clock()))      # (called right after a turn that failed)
                 if t.unsure is not None:
                     # Still not known. Sent there he ends up there, whether he had come back or not: then it's known.
                     say(f"(no one knows whether his head came back from {t.unsure:.0f}: he begins there)")

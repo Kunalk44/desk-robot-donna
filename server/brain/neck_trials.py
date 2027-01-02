@@ -40,6 +40,7 @@ class Orders:
     def __init__(self) -> None:
         self.orders: deque[tuple[float, str, float]] = deque(maxlen=60)
         self.look: Callable[[], Awaitable[object]] | None = None     # main.py: a picture surely taken from now on
+        self.where: Callable[[object], float | None] = lambda gray: None     # main.py: the head by the room he remembers
         self.reports: deque[tuple[float, float]] = deque(maxlen=30)
 
     def sent(self, axis: str, deg: float, now: float) -> None:
@@ -116,17 +117,18 @@ async def trials(go: Callable[[float], Awaitable[object]], orders: Orders, round
                 ok, real = followed(before, second, to - at)
                 after = second
                 tell("neck trials: (the first picture was an old one)")
-        got = {"way": way, "from": at, "to": to, "ok": ok, "turned": real, "again": pause if again else 0.0, "quiet": quiet,
+        got = {"way": way, "from": at, "to": to, "ok": ok, "turned": real, "again": pause if again else 0.0, "room": None, "quiet": quiet,
                "loud": sorted(loud)[len(loud) // 2] if loud else 0.0, "why": ""}
         if ok is False:
             while clock() - began < REPORT_S + 2 and not any(when > began + 2.0 for when, _ in orders.reports):
                 await sleep(0.1)
-            got["why"] = orders.verdict(began, at, to)
+            got["why"], got["room"] = orders.verdict(began, at, to), orders.where(after)
         made.append(got)
         tell(f"neck trials: {way}{f', again after {pause:.0f} s' if again else ''}: {at:.0f} to {to:.0f}: "
              + ("can't tell" if ok is None else "turned" if ok else f"DID NOT TURN ({real:.0f})")
              + f", mic {got['quiet']:.4f} before, {got['loud']:.4f} during; {orders.tell(began)}"
-             + (f". So {got['why']}" if got["why"] else ""))
+             + (f". So {got['why']}" if got["why"] else "")
+             + ("" if got["room"] is None else f". By the room he remembers he's at {got['room']:.0f}"))
         if ok is not False:
             at, picture, bad = to, after, 0
             return True
@@ -175,6 +177,9 @@ def report(made: list[dict]) -> list[str]:
         some = sorted(t["loud"] for t in made if t["ok"] is ok)
         if some:
             out.append(f"microphone while he {name}: usually {some[len(some) // 2]:.4f}")
+    doubt = sum(t["room"] is not None and abs(t["room"] - t["to"]) < 15 for t in made)
+    if doubt:        # (counted as failures all the same: a wrong landmark must not hide one)
+        out.append(f"{doubt} of the failures in doubt: the pictures show no turn, but the room he remembers says he's there")
     why: dict[str, int] = {}
     for t in made:
         if t["ok"] is False:

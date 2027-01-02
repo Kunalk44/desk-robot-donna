@@ -273,6 +273,7 @@ class Tracker:
         self.proof = (-1e9, -1e9)   # ... when it was sent, and when the answer came. Pictures that arrive after the
         # answer were sent after the ping: the WiFi can't have held them back from before it
         self._proof_at, self._late, self._gray = -1e9, 0.0, None
+        self._off_until = 0.0       # by then the motor has been off long enough, after a turn that failed
         self._had = (-1e9, 0.0)     # when the robot surely had an order (of which turn)
         self.where: Callable[[object], float | None] = lambda gray: None    # main.py: where his head points, going by
         # what he remembers of the room (places.py)
@@ -918,6 +919,7 @@ class Tracker:
         rest = max(RESTS[min(len(self.fails), len(RESTS)) - 1],
                    self._way_back(back) + LETS_GO_S + OFF_S)
         self.stuck_until, again = now + rest, None
+        self._off_until = now + self._way_back(back) + LETS_GO_S + OFF_S
         face = self._after
         say(f"neck: sent from {mv.pan:.0f} to {self.pan:.0f} (head {mv.was:.0f} to {mv.want:.0f}), but the camera saw "
               f"it turn {real:.0f}" + (f"; the face was {face[0]:+.0f} deg across, {face[1]:+.0f} up" if face else "")
@@ -958,7 +960,8 @@ class Tracker:
             self._send(pan, None, None)
 
     def called(self) -> bool:
-        """Someone said his name: may the neck be tried, even if it was resting?"""
+        """Someone said his name: may the neck be tried, even if it was resting? Yes, but not before the motor has been off
+        for OFF_S: whoever turns him waits for stuck_until."""
         now = self.clock()
         if self.tilt_locked:
             return False
@@ -966,7 +969,7 @@ class Tracker:
         if now >= self.stuck_until:
             return True
         if len(self.fails) < len(RESTS) or now - self.fails[-1] >= TRY_AGAIN_S:
-            self.stuck_until = 0.0
+            self.stuck_until = min(self.stuck_until, self._off_until)
             return True
         return False
 

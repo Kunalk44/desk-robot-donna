@@ -3,6 +3,7 @@
 import asyncio
 import contextlib
 import io
+import types
 import unittest
 from unittest import mock
 
@@ -196,6 +197,44 @@ class FreshLookTests(unittest.TestCase):
             self.assertIsNone(asyncio.run(main._fresh_look()))
 
 
+class NameTests(unittest.TestCase):
+    def test_his_name_again_and_again_still_leaves_the_motor_its_break(self):
+        """Each time after a failure its signal is off for 3 s, however often he's called."""
+        sim = Sim([], stuck_at=5)
+        t, f = sim.tracker, sim.finder
+        f.memory.last["Alex"] = (80.0, 15.0, sim.now)
+        with contextlib.redirect_stdout(io.StringIO()):
+            sim.run(3)
+            for _ in range(6):
+                t.called()
+                sim.find()
+        tries = [at for at, kind, deg in sim.sent if kind == "pan" and abs(deg) > 30]
+        backs = [(at, deg) for at, kind, deg in sim.sent if kind == "pan" and abs(deg) <= 30]
+        self.assertGreater(len(tries), 4)
+        for at in tries[1:]:
+            back, deg = max(b for b in backs if b[0] < at)
+            self.assertGreater(at - back, (84 - deg) / 150 + 150 / 450 + 1.5 + 2.95, sim.sent)
+
+    def test_told_to_turn_waits_for_it(self):
+        t = types.SimpleNamespace(stuck_until=main.time.time() + 0.3, pan=0.0, tilt=0.0, asleep=False,
+                                  called=lambda: True, note_pose=lambda **kw: None)
+        sent = []
+
+        async def send(message):
+            sent.append(main.time.time())
+
+        async def worked(turned):
+            return ""
+        with mock.patch.object(main, "tracker", t), mock.patch.object(main, "send_to_robot", send), \
+                mock.patch.object(main, "head_held", True), mock.patch.object(main, "_told", 1), \
+                mock.patch.object(main, "body", None), mock.patch.object(main, "_turn_failed", worked), \
+                mock.patch.object(main, "head_off", lambda: None), \
+                mock.patch.object(main, "watcher", mock.Mock(active=False)):
+            asyncio.run(main._turn_as_told(1, -75.0, None, False))
+        self.assertEqual(len(sent), 1)
+        self.assertGreaterEqual(sent[0], t.stuck_until - 0.01)
+
+
 class NeverCameBackTests(unittest.TestCase):
     """2027-01-01, 19:47: he slept with his head still at the far left, no picture showed it, and he woke believing that he
     looked ahead. Sent to the far left, nothing moved: "the head didn't turn", and he recognized nobody."""
@@ -301,6 +340,13 @@ class TrialsTests(unittest.TestCase):
             return was[0] if late[0] % 3 == 0 else head.at
         head.go, head.orders.look = turn, look
         self.assertTrue(all(t["ok"] for t in head.run()))
+
+    def test_a_wrong_landmark_hides_no_failure(self):
+        head = Head(lambda a, b: b - a > 90)
+        head.orders.where = lambda picture: 95.0
+        made = head.run(1)
+        self.assertTrue(any(t["ok"] is False for t in made))
+        self.assertRegex("\n".join(neck_trials.report(made)), r"[1-9] of the failures in doubt")
 
     def test_asked_for_over_the_dashboard(self):
         with mock.patch.object(main, "tracker", None), self.assertRaises(ValueError):

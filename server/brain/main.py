@@ -664,6 +664,10 @@ async def _turn_as_told(mine: int, pan: float, tilt: float | None, behind: bool)
                     break
                 move_pan = abs(pan - tracker.pan) >= 1
                 move_tilt = tilt is not None and abs(tilt - tracker.tilt) >= 1 and tracker.may_tilt(tilt)
+                if tracker.stuck_until > time.time():    # (after a turn that failed the motor has to be off for a while)
+                    await asyncio.sleep(tracker.stuck_until - time.time())
+                    if not still_his():
+                        break
                 if move_pan:
                     await send_to_robot({"type": "pan", "deg": pan})
                 if move_tilt:
@@ -4525,6 +4529,7 @@ async def main() -> None:
     tracker = Tracker(eyes, lambda p, t, on: loop.call_soon_threadsafe(head_moves.put_nowait, (p, t, on)))
     tracker.tilt_locked = current_settings["rocky"]["tilt_locked"]
     tracker.orders.look = _fresh_look
+    tracker.orders.where = lambda gray: tracker.where(gray)
     tracker.ask_proof = lambda: asyncio.run_coroutine_threadsafe(_prove_fresh(), loop)
     tracker.on_tilt_lock = lambda: asyncio.run_coroutine_threadsafe(tilt_lock(True), loop)
     body = Body(send_to_robot, tracker)
