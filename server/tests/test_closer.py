@@ -52,6 +52,35 @@ class AskTests(Base):
         self.assertEqual(len(self.asked), 1)
         self.assertTrue(self.c.busy(self.now))
 
+    def test_when_he_is_warm(self):
+        self.c.budget = lambda: 0
+        self.see(face(10), seconds=5)
+        self.assertEqual(self.asked, [])
+        self.c.again(self.now)                       # someone calls him: one
+        self.see(face(10), seconds=15)
+        self.assertEqual(len(self.asked), 1)
+        self.c.again(self.now)                       # (none for a minute, called or not)
+        self.see(face(10), seconds=30)
+        self.assertEqual(len(self.asked), 1)
+        self.c.budget = lambda: 1                    # a little cooler: for faces, not for bodies without one
+        self.now += 100
+        for _ in range(10):
+            self.c.bodies([closer.Body(-40, -20, 10, -40)], self.now)
+            self.see(seconds=0.8)
+        self.assertEqual(len(self.asked), 1)
+        self.see(face(10), seconds=3)
+        self.assertEqual(len(self.asked), 2)
+
+    def test_a_picture_for_a_question_is_big_while_he_cannot_place_a_face(self):
+        self.assertIsNone(self.c.size(self.now))
+        self.see(face(10), seconds=0.2)
+        self.assertEqual(self.c.size(self.now), closer.SIZE)
+        self.c.spent(self.now, closer.SIZE)
+        self.c.arrived(b"x", self.now)
+        self.assertTrue(self.c.take()[2])            # it counts as a look at them
+        self.see(face(10, name="Alex"))
+        self.assertIsNone(self.c.size(self.now))
+
     def test_not_for_a_face_he_knows_or_a_big_one(self):
         self.see(face(10, name="Alex"), seconds=5)
         self.see(face(30, px=150), seconds=5)
@@ -191,6 +220,77 @@ class PlaceTests(Base):
         self.assertEqual(self.answer((10, None), (30, None)), [1, 1])
 
 
+class BodyTests(Base):
+    """2027-01-01: side-on on the sofa, looking at a laptop or the TV, there's often no face to be found."""
+    SOFA = closer.Body(left=-5.0, right=35.0, top=5.0, bottom=-40.0)
+
+    def sit(self, *bodies, seconds):
+        for _ in range(int(seconds * 5)):
+            if self.c.wants_bodies([], self.now):
+                self.c.bodies(list(bodies), self.now)
+            self.see()
+
+    def test_turned_away_they_are_still_there(self):
+        self.see(face(10), seconds=1)
+        self.answer((10, "Alex"))
+        self.sit(self.SOFA, seconds=closer.CARRY_S)
+        self.assertEqual(self.c.names(self.now), ["Alex"])
+        self.assertEqual(self.see(face(12)), [None])                   # a face again, after a long while: he looks again
+        self.sit(seconds=closer.GONE_S + 1)
+        self.assertEqual(self.c.names(self.now), [])
+
+    def test_not_for_ever(self):
+        self.see(face(10), seconds=1)
+        self.answer((10, "Alex"))
+        self.sit(self.SOFA, seconds=closer.BODY_CARRY_S + 2)
+        self.assertEqual(self.c.names(self.now), [])
+
+    def test_gone_with_their_body(self):
+        self.see(face(10), seconds=1)
+        self.answer((10, "Alex"))
+        self.sit(closer.Body(60, 80, 5, -40), seconds=closer.GONE_S + 1)       # someone else, elsewhere
+        self.assertEqual(self.c.names(self.now), [])
+
+    def test_one_of_two_has_left(self):
+        self.see(face(10), seconds=1)
+        self.answer((10, "Alex"))
+        self.sit(self.SOFA, closer.Body(5, 40, 6, -40), seconds=closer.GONE_S + 1)
+        self.assertEqual(self.c.names(self.now), ["Alex"])
+        self.sit(self.SOFA, seconds=closer.GONE_S + 1)                 # one of the two left
+        self.assertEqual(self.c.names(self.now), [])
+
+    def test_two_next_to_each_other(self):
+        """2027-01-01, 19:34: both recognized in sharp stills, one behind the other, and a moment later only one was left."""
+        self.see(face(10), face(22), seconds=1)
+        self.answer((10, "Alex"), (22, "Sandra"))
+        self.sit(self.SOFA, closer.Body(5, 40, 6, -40), seconds=60)
+        self.assertEqual(sorted(self.c.names(self.now)), ["Alex", "Sandra"])
+
+    def test_a_faint_face_where_they_were(self):
+        self.see(face(10), face(22), seconds=1)
+        self.answer((10, "Alex"), (22, "Sandra"))
+        for _ in range(100):
+            self.see(face(10, name="Alex"))
+            self.c.faintly([face(10), face(23), face(60)], self.now)
+        self.assertEqual(sorted(self.c.names(self.now)), ["Alex", "Sandra"])
+        self.assertEqual(len(self.c.spots), 2)                         # (elsewhere it says nothing)
+
+    def test_a_body_without_a_face_gets_a_few_looks(self):
+        for _ in range(300):
+            n = len(self.asked)
+            self.sit(self.SOFA, seconds=1)
+            if len(self.asked) > n:
+                self.answer()                                          # no face in it either
+        self.assertIn(len(self.asked), (4, 5), self.asked)             # ever fewer, over five minutes
+        self.answer((-1, "Alex"))                                      # the head wasn't where he guessed
+        self.sit(self.SOFA, seconds=10)
+        self.assertEqual((self.c.names(self.now), len(self.c.spots)), (["Alex"], 1))
+
+    def test_not_while_asleep(self):
+        self.ok = False
+        self.assertFalse(self.c.wants_bodies([], self.now))
+
+
 class FakePeople:
     """Stands in for people.recognizer: the still has one face right of the middle, and it's Alex."""
     enabled = ready = True
@@ -204,10 +304,10 @@ class FakePeople:
         row[4:10] = [0, 0, 40, 0, 20, 20]       # square on
         return [(row, np.zeros((112, 112, 3), np.uint8))]
 
-    def whose(self, cutouts):
+    def whose(self, cutouts, facing=True):
         return "Alex", 0.55, 0.1, np.zeros(128, np.float32)
 
-    def still(self, faces, total, now):
+    def still(self, faces, total, now, room=False):
         self.stills.append((faces, total))
 
 
@@ -475,6 +575,80 @@ class RecognizerTests(unittest.TestCase):
             note = self.r.note(1001.0)
         self.assertIn("Sam", note)
         self.assertNotIn("don't recognize", note)
+
+    def test_what_he_says_he_sees_has_names_and_places(self):
+        """2027-01-01, 19:34: "Alex and one person you don't recognize", when it was Alex both times, and then "a man
+        on a couch"."""
+        r = self.r
+        r.enabled = r.ready = True
+        a = np.zeros(128, np.float32)
+        with mock.patch.object(config, "HUMAN_NAME", "Alex"), mock.patch.object(config, "HOUSEHOLD_RAW", "Sandra (wife)"):
+            r._note([("Alex", 0.5, 0.1, 90, a), ("Sandra", 0.6, 0.1, 60, a)], 2, 1000.0)
+            r._note([("Alex", 0.5, 0.1, 90, a)], 1, 1014.0)
+            r._note([(None, 0.33, -1.0, 90, a)], 1, 1016.0)             # the next picture of the same face says less
+            note = r.note(1016.5)
+            self.assertNotIn("don't recognize", note)
+            self.assertIn("less than a minute ago, probably still near: Sandra", note)
+            r._note([("Alex", 0.5, 0.1, 90, a), (None, 0.1, -1.0, 90, a)], 2, 1017.0)       # two at once: someone else
+            self.assertIn("one person you don't recognize", r.note(1017.5))
+            r.placed, r.sides = lambda: ["Sandra"], lambda: {"Alex": "on the left", "Sandra": "on the right"}
+            seeing = r.note(1017.5, seeing=True)
+            self.assertIn("on the left", seeing)
+            self.assertIn("Say these names", seeing)
+            self.assertNotIn("don't recognize", seeing)
+            self.assertNotIn("on the left", r.note(1017.5))
+
+    def test_left_and_right_as_in_the_picture(self):
+        t = Tracker(Eyes(), lambda *a: None)
+        w, h = (480, 640) if config.CAMERA_ROTATE % 180 else (640, 480)
+        for m in t.motion.values():
+            m.advance(1000.0)
+        now = closer.time.time()
+        for name, x in (("Alex", 0.1), ("Sandra", 0.8), ("Sam", 0.47)):
+            f = t._face((int(x * w), 200, 40, 50), w, h, t.motion["pan"].head, 0.0)
+            t.closer.spots.append(closer.Spot(f.pan, f.tilt, now, now, name, now, now))
+        self.assertEqual(t.sides(), {"Alex": "on the left", "Sandra": "on the right", "Sam": "in the middle"})
+
+
+class WaitTests(unittest.TestCase):
+    """main.py: a question about seeing waits for a still that's being looked at; a hello waits for a pause."""
+
+    def test_none_while_he_cools_down(self):
+        with mock.patch.object(main, "cooling", mock.Mock(active=True), create=True), \
+                mock.patch.object(main.eyes, "temperature", 50.0):
+            self.assertEqual((main.closer_look_budget(), main.closer_look_allowed()), (0, False))
+            main.cooling.active = False
+            self.assertEqual(main.closer_look_budget(), 3)
+
+    def test_waits_for_who_is_in_the_picture(self):
+        t = mock.Mock()
+        t.closer.busy.side_effect = [True, True, False]
+        with mock.patch.object(main, "tracker", t), mock.patch.object(people.recognizer, "ready", True):
+            asyncio.run(main.faces_told())
+            self.assertEqual(t.closer.busy.call_count, 3)
+            t.closer.busy.side_effect = None
+            with mock.patch.object(main, "FACES_WAIT_S", 0.1):         # and not for ever
+                asyncio.run(asyncio.wait_for(main.faces_told(), 2))
+
+    def hello(self, busy, there=True, runs=1.2):
+        said = mock.AsyncMock()
+
+        async def go():
+            for _ in range(2):
+                await main.person_arrived("Ann")
+            await asyncio.sleep(runs)
+        began = time.time()
+        with mock.patch.multiple(main, robot_socket=object(), awake_until=began + 60, _greeted_at=0.0, _asked_until=0.0,
+                                 HELLO_PAUSE_S=0.2, say_hello=said, _you_first=lambda now: now - began < busy), \
+                mock.patch.object(people.recognizer, "around", lambda now=None: ["Ann"] if there else []):
+            asyncio.run(go())
+        return said.await_count
+
+    def test_someone_joins_during_a_talk(self):
+        self.assertEqual(self.hello(0), 2)               # free: at once (people.py asks once per half hour)
+        self.assertEqual(self.hello(0.4), 1)             # in the next pause, once
+        self.assertEqual(self.hello(0.4, there=False), 0)
+        self.assertEqual(self.hello(9), 0)
 
 
 if __name__ == "__main__":

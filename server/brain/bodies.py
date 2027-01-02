@@ -91,18 +91,19 @@ class Bodies:
                  and not any(inside(b, s) >= 1 - STICKS_OUT for s in screens)]
         return sorted(found, key=lambda b: -b[2] * b[3])
 
-    def look(self, img) -> tuple[list[Box], list[Box]]:
-        """(people, screens), for screens.py: all people, also small and faint ones, and those on a screen."""
+    def look(self, img) -> tuple[list[Box], list[Box], list[Box]]:
+        """(people, TVs, laptops), for screens.py: all people, also small and faint ones, and those on a screen."""
         if self._net is None or img is None:
-            return [], []
+            return [], [], []
         out, scale = self._run(img)
-        return self._boxes(out, (0,), FAINT, scale), self._boxes(out, SCREENS, SCREEN_SURE, scale)
+        return (self._boxes(out, (0,), FAINT, scale), *(self._boxes(out, (kind,), SCREEN_SURE, scale) for kind in SCREENS))
 
     def _run(self, img) -> tuple[np.ndarray, float]:
         import cv2
         h, w = img.shape[:2]
         scale = SIZE / max(h, w)
         small = cv2.resize(img, (round(w * scale), round(h * scale)))
+        small = cv2.GaussianBlur(small, (0, 0), 1.0)     # in dim light the grain hides people (someone side-on on the sofa)
         square = np.full((SIZE, SIZE, 3), 114, np.uint8)
         square[:small.shape[0], :small.shape[1]] = small
         blob = square[:, :, ::-1].transpose(2, 0, 1)[None].astype(np.float32)

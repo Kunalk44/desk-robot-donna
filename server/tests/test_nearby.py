@@ -145,6 +145,99 @@ class ConversationTests(unittest.TestCase):
                 asyncio.run(go())
                 self.assertEqual(self.asked()[-1], "quiet air purifiers" + (" No, under $200." if joined else ""))
 
+    def test_can_you_look_waits_for_the_rest(self):
+        for said, rest, asked in (("can you look?", "up the news", ["can you look? up the news"]), ("can you look?", None, ["can you look?"]),
+                                  ("what time is it?", None, ["what time is it?"])):
+            self.model.reset_mock()
+
+            async def go():
+                main.heard = asyncio.Queue()
+                now = time.time()
+                if rest:
+                    main.heard.put_nowait((rest, now + 1, now + 2, now + 2, NEAR))
+                await main._answer(said, now, now, now - 2, True)
+            with self.subTest(said), mock.patch.object(main, "heard", None), mock.patch.object(main, "_last_said", (time.time(), NEAR)):
+                asyncio.run(go())
+                self.assertEqual(self.asked(), asked)
+        for said, want in (("turn on the", True), ("turn it on", False), ("can you find me", True), ("can you look at me", False),
+                           ("turn on the lamp and", True), ("what are you looking at", False), ("who am i", False)):
+            self.assertEqual(main._UNFINISHED.search(said) is not None, want, said)
+
+    def joined(self, then, show=True, turns=None, guessing=False, room=0.0):
+        """What he's asked in the end, when sentences follow each other 1 s apart and each one holds him back if it may."""
+        self.model.reset_mock()
+        held, now = [], time.time()
+
+        async def converse(question, *a, hold_off=True, **k):
+            self.question = question
+            if len(held) < len(then) and hold_off and (main._last_said is not None or not show):
+                held.append(question)
+                return False
+            return True
+
+        async def go():
+            main.heard = asyncio.Queue()
+            for i, (text, level) in enumerate(then):
+                main.heard.put_nowait((text, now + 1 + 3 * i, now + 3 + 3 * i, now, level))
+            with mock.patch.object(main, "_guessing", guessing), mock.patch.object(main, "_over_show", show):
+                main._last_said = None if guessing else (now, main._more_level(NEAR, now - 2))
+                await main._answer("quiet air purifiers", now, now, now - 2, True)
+        with mock.patch.object(main, "heard", None), mock.patch.object(main, "converse", converse), \
+                mock.patch.object(main, "_last_said", None), mock.patch.object(main, "_meant", lambda *a: ""), \
+                mock.patch.object(main, "_background", lambda at: room), \
+                mock.patch.object(main, "_dropped_as_faraway", lambda *a: False), \
+                mock.patch.object(main.voices.recognizer, "turn", lambda at, wait=0: (turns or {}).get(round(at - now))):
+            asyncio.run(go())
+        return self.question, len(held)
+
+    def test_a_show_cannot_hold_back_his_answer(self):
+        talk = [("He left at nine.", NEAR), ("She never came back.", NEAR), ("Then who did it?", NEAR)] * 3
+        question, held = self.joined(talk)
+        self.assertEqual((question, held), ("quiet air purifiers He left at nine.", 1))
+        self.assertLessEqual(self.joined(talk, show=False)[1], main.JOINS + 1)        # nor others talking on and on
+        self.assertEqual(self.joined(talk, room=NEAR)[0], "quiet air purifiers")      # no louder than the show was before
+
+    def test_a_lively_room_cannot_keep_him_from_answering(self):
+        """Talk that all seems to be for him, without a pause long enough: four times and 20 s in a real one."""
+        for gap, times in ((5, 2), (3, 3), (1, 8)):       # (short pieces close together: still the same question)
+            held, now = [], time.time()
+
+            async def converse(question, *a, interruptible=True, hold_off=True, **k):
+                self.assertTrue(interruptible)      # a raised hand still stops him
+                if hold_off and len(held) < 9:
+                    held.append(question)
+                    return False
+                return True
+
+            async def go():
+                main.heard = asyncio.Queue()
+                for i in range(9):
+                    main.heard.put_nowait(("and then we went there", now + gap * i, now + gap * (i + 1), now, NEAR))
+                await main._answer("what should we cook", now, now, now - 2, True)
+            with self.subTest(gap), mock.patch.object(main, "heard", None), mock.patch.object(main, "converse", converse), \
+                    mock.patch.object(main, "_over_show", False), mock.patch.object(main, "_last_said", (now, NEAR)), \
+                    mock.patch.object(main, "_meant", lambda *a: "anything counts"), \
+                    mock.patch.object(main, "_dropped_as_faraway", lambda *a: False):
+                asyncio.run(go())
+                self.assertEqual(len(held), times)
+
+    def test_another_voice_is_not_more_of_the_question(self):
+        said = lambda name, score, sure: main.voices.Turn(0, 0, 2, np.eye(2)[int(score < 0.2)], main.voices.Guess(name, score, sure, sure), True)
+        him, tv, her = said("Alex", 0.6, True), said("Alex", 0.1, False), said("Sandra", 0.6, True)
+        for show, other, joined in ((True, tv, False), (True, her, False), (False, her, False), (True, him, True), (False, tv, False),
+                                  (False, tv._replace(seconds=1.0), True)):      # (too little to tell)
+            question, _ = self.joined([("Under $200.", NEAR)], show, {-2: him, 1: other})
+            self.assertEqual("200" in question, joined, (show, other.guess))
+
+    def test_he_does_not_wait_long_for_the_rest_over_a_show(self):
+        async def go():
+            main.heard = asyncio.Queue()
+            return await main._next_heard(0.6)
+        with mock.patch.object(main, "heard", None), mock.patch.object(main, "ears", SimpleNamespace(talking=True)):
+            t0 = time.time()
+            self.assertIsNone(asyncio.run(go()))
+            self.assertLess(time.time() - t0, 2.5)
+
     def test_he_waits_while_they_go_on(self):
         e = Ears.__new__(Ears)
         for why, turn, open_, want in (("went on, still talking", (11.0, 0.02), True, True), ("went on, done already", (11.0, 0.02), False, True),
@@ -153,6 +246,8 @@ class ConversationTests(unittest.TestCase):
             e._last_turn = turn if not open_ else (8.0, 0.02)
             e._segmenter = SimpleNamespace(talking=open_, started_at=turn[0], levels=[turn[1]] * 9)
             self.assertEqual(e.goes_on(10.0, 0.02), want, why)
+        e._last_turn, e._segmenter = (8.0, 0.02), SimpleNamespace(talking=False, speaking=True, started_at=11.0, levels=[0.02])
+        self.assertEqual((e.goes_on(10.0, 0.02), e.goes_on(10.0, 0.02, begun=True)), (False, True))     # (one syllable so far)
 
     def test_off_or_on_the_computers_mic_everything_counts(self):
         with mock.patch.object(config, "NEARBY_LEVEL", 0.0):

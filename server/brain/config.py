@@ -45,7 +45,9 @@ FAMILY_RAW = os.environ.get("FAMILY", "")
 # Face recognition (brain/people.py): who's in view, from photos in server/people/<name>/. All on this computer.
 # FACE_RECOGNITION=off in server/.env turns it off. Rocky greets someone he knows by name when they show up after
 # GREET_AFTER_S away (only while he's awake and not busy).
+# FACE_MODEL=sface goes back to the smaller face model (people.py).
 FACE_RECOGNITION = os.environ.get("FACE_RECOGNITION", "on").strip().lower() not in ("off", "0", "false", "no")
+FACE_MODEL = os.environ.get("FACE_MODEL", "").strip().lower()
 GREET_AFTER_S = 30 * 60
 # The first hello (brain/first_hello.py): FIRST_HELLO=<name> in server/.env gives that person (their folder's name in
 # server/people/) one special greeting, once, when you say you're ready. FIRST_HELLO_SCRIPT picks the words.
@@ -265,6 +267,9 @@ TURN_PAUSE_SECONDS = 0.2
 TURN_RECHECK_SECONDS = 0.6
 TURN_MAX_SILENCE = 2.5
 TURN_THRESHOLD = 0.5
+# The model is seldom in doubt, even where someone only paused (his dull microphone makes that worse). When it is, below
+# TURN_SURE, he waits for 0.8 s of quiet in all. In one evening that was 5 of 29 sentences, the two cut short among them.
+TURN_SURE = 0.95
 # If you start talking again while Rocky is still thinking (before he speaks),
 # speech that lasts this long cancels his reply and he listens to the rest.
 CANCEL_MIN_SPEECH = 0.3
@@ -337,6 +342,20 @@ CAMERA_FPS_ASLEEP = 0       # 0 = camera off (it gets hot): no waking him with a
 CAMERA_FPS_HOT = 2          # from CAMERA_HOT_C up, whatever he's doing, until he's down to CAMERA_COOL_C
 CAMERA_HOT_C = 75.0
 CAMERA_COOL_C = 70.0
+# Cooling himself down (cooling.py). Measured closed up, firmware 0.4.7: 3 to 6 C more a minute while he talks (72 C after
+# about 3.5), 4 to 5 C less in the first 1 to 5 minutes asleep, where he settles at 57 to 60 C. COOL_DOWN=off in
+# server/.env: he never rests by himself (the slower camera from CAMERA_HOT_C stays).
+COOL_DOWN = os.environ.get("COOL_DOWN", "on").strip().lower() not in ("off", "0", "false", "no")
+COOL_WARM_C = 67.0          # from here (153 F) he saves quietly, until 3 C below
+COOL_HOT_C = 72.0           # from here (162 F) he says he's hot and rests, at the next pause
+COOL_DONE_C = 64.0          # rested, at 147 F
+COOL_URGENT_C = 80.0        # no more waiting for what he was asked to watch; and his name only gets a fixed line
+COOL_WAIT_S = 60.0          # talk that may be the TV's holds the rest up for this long at most
+COOL_MIN_S = 120.0          # a rest takes at least this long
+COOL_MAX_S = 15 * 60.0      # ... and no longer than this, if he's 3 C below the limit by then
+COOL_TELL_AGAIN_S = 30 * 60.0   # hot again so soon: only a few words
+COOL_AWAKE_S = 8.0          # called while he rests: he listens this long after his answer, then rests on
+CAMERA_FPS_WARM = (3, 6)    # warm: pictures a second while awake, and while following a face
 CAMERA_STREAM_SIZE = "vga"   # "vga" 640x480 (sharper face tracking, ~170 KB/s of WiFi) or "qvga" 320x240
 LIVE_VIEW_PORT = 8767   # the brain's own page + API. The launcher (server/launcher.py) serves the dashboard on 8766
                         # and passes these through; without the launcher, open this port directly
@@ -526,10 +545,12 @@ TRACK_LATENCY_S = 0.4      # camera -> brain delay plus servo lag, seconds (meas
 TRACK_PAN_SPEED, TRACK_PAN_ACCEL = 150.0, 450.0     # = PAN_MAX_SPEED, PAN_ACCEL
 TRACK_TILT_SPEED, TRACK_TILT_ACCEL = 160.0, 600.0   # = TILT_MAX_SPEED, TILT_ACCEL
 NECK_REST_S = 30.0         # the neck failed to turn three times in a row: only one try this often (tracker.RESTS)
-PAN_JAM_FAILS = 2          # this many times in a row ...
+PAN_JAM_FAILS = 3          # this many times in a row ...
 PAN_JAM_FROM = 40.0        # it failed to turn from this far out or further: that side ends ...
 PAN_JAM_LESS = 20.0        # ... this many deg before that spot ...
-PAN_JAM_S = 1800.0         # ... for this long
+PAN_JAM_S = 120.0          # ... for this long, or until someone says his name or where to turn (the people may be there,
+                           # and the camera alone can be wrong: 2027-01-01 half an hour of it kept him from the sofa)
+DIRECTION_HOLD_S = 60.0    # told where to turn he stays there this long: he doesn't look for whoever talks meanwhile
 
 # Facing whoever talks to him (finder.py): spoken to and no one he knows in view, he looks round until he finds them,
 # then stays on them. Off until switched on: Settings > Vision, or "look at us when we talk".

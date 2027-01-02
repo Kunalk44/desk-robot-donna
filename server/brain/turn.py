@@ -25,6 +25,8 @@ import numpy as np
 
 SAMPLE_RATE = 16_000
 VAD_CHUNK = 512          # samples per VAD step (32 ms) — fixed by the Silero model
+VAD_FRESH_S = 1.0        # after this long without speech the VAD starts afresh: see SileroVAD
+VAD_QUIET = 0.25         # ... "without speech": scores under this
 _VAD_CONTEXT = 64        # samples of the previous chunk the model wants to see again
 
 CACHE_DIR = Path(os.environ.get("DESK_ROBOT_CACHE", Path.home() / ".cache" / "desk-robot"))
@@ -88,7 +90,11 @@ def _session(path: Path, threads: int = 1):
 
 
 class SileroVAD:
-    """Feed 512-sample float32 chunks in order; get a speech probability (0..1)."""
+    """Feed 512-sample float32 chunks in order; get a speech probability (0..1).
+
+    It remembers what it heard, and after a while in a quiet room that made it nearly deaf: of 21 bits of speech from the
+    sofa it scored 5 over 0.5 after running on, and all 21 when it started fresh (Jan 1 2027). So it forgets after every
+    VAD_FRESH_S without speech. Never while someone talks, or a show does."""
 
     def __init__(self) -> None:
         self.session = _session(_fetch(SILERO_URL, "silero_vad.onnx", SILERO_SHA256))
@@ -99,6 +105,7 @@ class SileroVAD:
     def reset(self) -> None:
         self._state = np.zeros((2, 1, 128), dtype=np.float32)
         self._context = np.zeros((1, _VAD_CONTEXT), dtype=np.float32)
+        self._quiet = 0          # chunks without speech in a row
 
     def __call__(self, chunk: np.ndarray) -> float:
         if len(chunk) != VAD_CHUNK:
@@ -108,7 +115,11 @@ class SileroVAD:
             None, {"input": x, "state": self._state, "sr": np.array(SAMPLE_RATE, dtype=np.int64)}
         )
         self._context = x[:, -_VAD_CONTEXT:]
-        return float(out[0, 0])
+        speech = float(out[0, 0])
+        self._quiet = self._quiet + 1 if speech < VAD_QUIET else 0
+        if self._quiet * VAD_CHUNK >= VAD_FRESH_S * SAMPLE_RATE:
+            self.reset()
+        return speech
 
 
 class SmartTurn:

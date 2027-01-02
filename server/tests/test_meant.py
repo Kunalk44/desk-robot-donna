@@ -24,15 +24,15 @@ class Listening(unittest.TestCase):
         self.now = time.time()
         self.printed, self.answered = [], []
         self.view = deque()
-        self.tracker = SimpleNamespace(turned=self.view, tracking=False, attending=False, enabled=False, who=None,
+        self.tracker = SimpleNamespace(turned=self.view, tracking=False, judging=True, attending=False, enabled=False, who=None,
                                        last_seen=0.0, known_at=0.0, note_pose=lambda **k: None)
         self.cut_off = []        # what's heard while he thinks
 
         async def nothing(*a, **k):
             return True
 
-        async def converse(question, *a, keep_up=True, interruptible=True, **k):
-            if self.cut_off and interruptible:
+        async def converse(question, *a, keep_up=True, hold_off=True, **k):
+            if self.cut_off and hold_off:
                 main.heard.put_nowait(self.cut_off.pop(0))
                 return False
             self.answered.append(question)
@@ -49,8 +49,8 @@ class Listening(unittest.TestCase):
                 (main, "music_down", nothing), (main, "_music_talking", mock.AsyncMock(return_value=False)),
                 (main, "ears", FakeEars()), (main, "tracker", self.tracker), (main, "finder", None),
                 (main, "awake_until", 0.0), (main, "_call_until", 0.0), (main, "_call_floor", 0.0),
-                (main, "_crowd_floor", 0.0), (main, "_called_at", 0.0), (main, "_reply_until", 0.0),
-                (main, "_stopped_him_at", 0.0), (main, "_unsure", False), (main, "_replies", 0),
+                (main, "_crowd_floor", 0.0), (main, "_called_at", 0.0), (main, "_reply_until", 0.0), (main, "_spoke_from", 0.0), (main, "_visitors_until", 0.0), (main, "_strange_at", (0.0, 0.0)),
+                (main, "_stopped_him_at", 0.0), (main, "_unsure", False), (main, "_replies", 0), (main, "_asked_until", 0.0), (main, "_answer_turn", -1.0),
                 (main, "_guessing", False), (main, "_in_talk", False), (main, "_named_turn", -1.0), (main, "drawing_until", 0.0),
                 (config, "NEARBY_LEVEL", 0.0), (config, "FOLLOW_UPS", "signs"),
                 (main.time, "time", lambda: self.now),
@@ -129,6 +129,75 @@ class MeantTests(Listening):
         self.hear("Hey Rocky, play some jazz.")
         self.assertEqual(self.answered, ["play some jazz."])
 
+    def test_what_others_said_while_he_was_thinking_is_no_reply_to_him(self):
+        self.hear("Hey Rocky, play some jazz.")
+        main._call_until, main._spoke_from, main._reply_until = 0.0, self.now - 1, self.now + 5
+        for i in range(20):
+            self.view.append((self.now - 3 + i / 5, False, False))
+        self.assertEqual(main._meant("did you buy the onions", self.now - 2, self.now - 1.5), "")
+        self.assertEqual(main._meant("and some blues", self.now + 1, self.now + 2), "a reply")
+
+    def test_a_loud_visitor_after_the_question_is_left_out_even_facing_him(self):
+        began = self.now + 4
+        him, guest = (main.voices.Turn(0, 0, 2.0, np.eye(2)[i], main.voices.Guess("Alex", score, False, False), True)
+                      for i, score in enumerate((0.45, 0.05)))
+        self.cut_off = [("So how was the trip?", began, began + 1, began + 1, LEVEL)] * 2
+        for i in range(100):
+            self.view.append((self.now + i / 5, True, True))
+        with mock.patch.object(main.voices.recognizer, "turn", lambda at, wait=0: guest if at == began else him):
+            self.hear("Hey Rocky, play some jazz.")
+        self.assertEqual((self.answered, len(self.cut_off)), (["play some jazz."], 1))
+
+    def test_someone_he_knows_but_hears_badly_is_no_visitor(self):
+        turns = [main.voices.Turn(0, 0, 2.0, np.eye(2)[i], main.voices.Guess("Alex", score, False, False), True)
+                 for i, score in enumerate((0.45, 0.05))]
+        for view, strange in ((([], 0), True), ((["Alex"], 0), True), ((["Alex", "Sandra"], 0), False), ((["Alex", "Sandra"], 1), True)):
+            with mock.patch.object(main.people.recognizer, "during", lambda *a: view), \
+                    mock.patch.object(main.memory.store, "may_keep", lambda name: True):
+                self.assertEqual(main._strangers_voice(*turns), strange)
+
+    def test_a_visitor_who_calls_him_gets_an_answer(self):
+        guest = main.voices.Turn(0, 0, 2.0, np.eye(2)[1], main.voices.Guess("Alex", 0.05, False, False), True)
+        main._visitors_until = self.now + 600
+        with mock.patch.object(main.voices.recognizer, "turn", lambda at, wait=0: guest):
+            self.hear("Hey Rocky, play some jazz.")
+        self.assertEqual(self.answered, ["play some jazz."])
+
+    def test_his_name_told_to_someone_else(self):
+        self.hear("If you say hey Rocky, he wakes up.", "You just say, hey Rocky.", turned=True, face=True)
+        self.assertEqual((self.answered, main.awake_until <= self.now), ([], True))
+        self.hear("Hey Rocky, hello.")
+        main._named_turn = self.now + 1          # (the ears caught it in the middle of the sentence)
+        self.hear("When you say hey Rocky, he looks at you.", turned=True, face=True)
+        self.assertEqual(self.answered, ["hello."])
+        self.hear("Just say hey Rocky. Hey Rocky, play some jazz.")
+        self.assertEqual(self.answered[1:], ["play some jazz."])
+        self.hear("I said, hey Rocky, lamp on!")
+        self.assertEqual(self.answered[2:], ["lamp on!"])
+
+    def test_nothing_of_visitors_is_kept(self):
+        turn = lambda score: main.voices.Turn(1.0, 3.0, 2.0, np.ones(2), main.voices.Guess("Alex", score, False, False), True)
+        book = main.memory.Notebook(main.memory.store)
+        with mock.patch.object(main.memory, "notebook", book), mock.patch.object(main.memory, "SUMMARIES", True), \
+                mock.patch.object(main.voices.recognizer, "turn", lambda at, wait=0: turn(at)), \
+                mock.patch.object(main.memory.store, "may_keep", lambda name: name == "Alex"), \
+                mock.patch.object(main.who.asker, "current", lambda: None):
+            self.assertFalse(main.visitor_spoke(0.3, None))         # not sure who, but no sign of anyone else
+            book.heard("Alex", "I like jazz.", "Good."), book.heard(None, "I work at a bank.", "Good.")
+            self.assertTrue(main.visitor_spoke(0.06, None))         # once may be someone he knows, badly heard ...
+            self.assertTrue(main.visitor_spoke(0.06, None))         # (the same sentence again)
+            self.assertFalse(main.visitor_spoke(0.3, None))         # ... so the rest is still kept
+            self.assertEqual(len(book.turns), 2)
+            with mock.patch.object(main.people.recognizer, "during", lambda *a: ({"Alex"}, 0)):
+                self.assertTrue(main.visitor_spoke(0.07, None))     # only Alex in view: no sign of visitors
+                self.assertFalse(main.visitor_spoke(0.3, None))
+            self.assertTrue(main.visitor_spoke(0.05, None))
+            self.assertEqual([t[0] for t in book.turns], ["Alex"])  # what nobody in particular said goes, too
+            self.assertTrue(main.visitor_spoke(0.3, None))          # they're here: he keeps only what he's sure of
+            self.assertFalse(main.visitor_spoke(0.3, "Alex"))
+            self.now += main.VISITORS_S + 1
+            self.assertFalse(main.visitor_spoke(0.3, None))
+
     # ── for him ──
     def test_facing_him_needs_no_name_even_much_later(self):
         self.hear("Hey Rocky, what's nine times nine?")
@@ -148,8 +217,8 @@ class MeantTests(Listening):
 
     def test_his_name_without_the_hey(self):
         self.hear("Hey Rocky, hello.")
-        self.hear("Rocky, turn your head left.", wait=30)
-        self.assertEqual(self.answered[-1], "turn your head left.")
+        self.hear("Rocky, turn up the heat.", wait=30)
+        self.assertEqual(self.answered[-1], "turn up the heat.")
         self.assertTrue(main._meant("what do you think rocky", self.now, self.now))
         with mock.patch.object(main, "_reply_until", 0.0):
             self.now += 20
@@ -209,6 +278,113 @@ class MeantTests(Listening):
                                  ("Could you be more quiet", "I sleep, question?", False),
                                  ("What's two and two?", "Four. Good night.", False)):
             self.assertEqual(main.promised_sleep(asked, said), yes, asked)
+
+    def called_from_the_sofa(self, looks_for, found, then, show=False, level=LEVEL, slept=False):
+        """"Rocky." He looks round this long, and finds them or not; they speak `then` s after he stopped looking."""
+        began, ends = self.now, self.now + 1 + looks_for
+        finder = type("Finder", (), {"active": property(lambda f: began < self.now < ends), "ended_at": 0.0, "failed_at": -1e9, "stop": lambda f: None,
+                                     "facing": lambda f: found and self.now >= ends, "spoken_to": lambda f, called: None})()
+        nap = asyncio.sleep
+
+        async def sleep(s):
+            self.now += s
+            await nap(0)
+
+        async def go():
+            with mock.patch.object(main.asyncio, "sleep", sleep):
+                await main._handle_heard(("Rocky.", self.now, self.now + 0.5, self.now + 0.5, LEVEL))
+                if slept:
+                    main.awake_until = 0.0
+                self.now += 0.5
+                if main._waiting is not None:
+                    await main._waiting
+            self.now = max(self.now, ends) + then
+            await main._handle_heard(("What should we cook tonight?", self.now, self.now + 2, self.now + 2, level))
+        with mock.patch.multiple(main, finder=finder, _waiting=None, _over_show=show, stop_search=lambda: False,
+                                 look_at_tv=mock.AsyncMock(return_value=show), home_look_first=mock.AsyncMock()), \
+                mock.patch.object(config, "FACE_TALKER", True):
+            asyncio.run(go())
+        return self.answered[-1:] == ["What should we cook tonight?"]
+
+    def test_the_time_for_the_question_begins_when_he_has_found_them(self):
+        """(2027-01-01: called, he looked round, found them, and the sentence they had waited with didn't count.)"""
+        for show in (False, True):
+            for looks_for, found, then, counts in ((14, True, 3, True), (14, True, 11, True), (14, True, 14, False),
+                                                   (14, False, 2, True), (14, False, 8, False), (2, False, 6, True)):
+                with self.subTest(show=show, looks_for=looks_for, found=found, then=then):
+                    self.answered.clear()
+                    main.awake_until = main._called_at = main._call_until = main._reply_until = 0.0
+                    self.view.clear()
+                    self.look(60)
+                    self.assertEqual(self.called_from_the_sofa(looks_for, found, then, show), counts)
+                    self.now += 300
+        self.answered.clear()
+        self.assertFalse(self.called_from_the_sofa(14, True, 3, slept=True))
+
+    def test_yes_to_his_question_counts_over_the_tv(self):
+        """"Say yes, I search now." "Yes." Dropped on 2027-01-01: two pictures, no face in them."""
+        for text in ("You want cozy mode, question?", "Say yes, I search now.", "Which one?"):
+            self.assertTrue(main._ASKS_BACK.search(text), text)
+        for text in ("I say yes to jazz. Playing.", "They say no more snow.", "Lamp blue."):
+            self.assertFalse(main._ASKS_BACK.search(text), text)
+        with mock.patch.multiple(main, _over_show=True, look_at_tv=mock.AsyncMock(return_value=True), _caller_level=LEVEL), \
+                mock.patch.object(main, "_background", lambda at: self.room):
+            for room, seconds, asked, counts in ((LEVEL / 3, 0.8, True, True), (LEVEL / 3, 0.8, False, False),
+                                                 (LEVEL / 1.5, 0.8, True, False), (LEVEL / 3, 6.0, True, False)):
+                self.answered.clear()
+                self.room, main.awake_until, main._reply_until = room, self.now + 60, 0.0
+                main._called_at = main._call_until = 0.0
+                main._asked_until = self.now + main.ASKED_S if asked else 0.0
+                self.hear("Yes.", "Yes.", wait=1, seconds=seconds)
+                self.assertEqual(self.answered, ["Yes."] if counts else [], (room, seconds, asked))     # (only one)
+                if counts:
+                    turn = main._answer_turn
+                    self.assertTrue(main.home_everyday(turn))                   # a lamp on, yes ...
+                    with mock.patch.object(main, "home_known", lambda *a: False):
+                        self.assertFalse(main.home_allowed(turn, "Yes."))       # ... everything off, no
+                self.now += 100
+
+    def test_no_i_said_lamp_on(self):
+        """The corrected words are the request itself, without his name too; what harms nobody needs no voice for it."""
+        self.hear("Hey Rocky, live on.")
+        self.now += 20
+        with mock.patch.object(main.phrases.phrases, "add"), mock.patch.object(main.clips.store, "correct"):
+            self.hear("No, I said lamp on.", face=True, turned=True)
+            self.assertEqual(self.answered[-1].lower().strip("."), "lamp on")
+            self.assertFalse(main._unsure)
+            self.assertTrue(main.home_everyday(main._corrected_turn))
+            self.assertFalse(main.home_everyday(main._corrected_turn + 1))
+
+    def test_a_phrase_lesson_ignores_the_tv_and_ends_with_sleep(self):
+        tries, lesson = [], main.phrases.Lesson()
+
+        async def heard(text):
+            tries.append(text)
+        with mock.patch.multiple(main, phrase_lesson=lesson, phrase_heard=heard, _caller_level=LEVEL * 3, _over_show=True,
+                                 look_at_tv=mock.AsyncMock(return_value=True)):
+            main.awake_until = self.now + 60
+            lesson.begin("cozy mode", "")
+            self.hear("Closing the door.")              # a third as loud as the call was
+            self.assertEqual((tries, lesson.active), ([], True))
+            self.hear("Rocky, cosy mowed.")
+            self.assertEqual(len(tries), 1)
+            self.hear("Rocky, go to sleep.")
+            self.assertEqual((len(tries), lesson.active, main.awake_until), (1, False, 0.0))
+
+    def test_no_question_of_his_own_on_what_may_be_the_show(self):
+        with mock.patch.object(main.knowing.ability, "hint", return_value="Ask."):
+            with mock.patch.object(main, "_unsure", True):
+                self.assertEqual(main.wants_to_ask(), "")
+            with mock.patch.object(main, "_unsure", False):
+                self.assertEqual(main.wants_to_ask(), "Ask.")
+
+    def test_no_view_of_his_own_on_what_may_be_the_show(self):
+        with mock.patch.object(main.memory.store, "select", return_value=[{"text": "I like rain."}]), \
+                mock.patch.object(main.learning.mind, "hint", return_value="Say it."):
+            with mock.patch.object(main, "_unsure", True):
+                self.assertEqual(main.speak_mind(), "")
+            with mock.patch.object(main, "_unsure", False):
+                self.assertIn("Say it.", main.speak_mind())
 
     def test_his_own_questions_do_not_keep_a_talk_between_others_going(self):
         """A question of his waits longer for its answer (converse, ASKED_S), but not for ever."""
@@ -402,7 +578,7 @@ class OverAShowTests(Listening):
         for turned, unsure in ((9, True), (1, True)):
             self.say("Hey Rocky, hello.", 0.025, wait=30)
             self.assertFalse(main._unsure)
-            self.assertTrue(self.counted("The other one of?", 0.02, wait=2, turned=turned))
+            self.assertTrue(self.counted("The other one?", 0.02, wait=2, turned=turned))
             self.assertTrue(main._unsure)
 
     def test_going_to_sleep_oneself_does_not_put_him_to_sleep(self):

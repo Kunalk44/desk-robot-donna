@@ -162,7 +162,8 @@ TOOLS = [
                 "(\"this capacitor\", \"which way does this LED go\") and asks how it works or how to "
                 "use it, answer from what you know without looking. Always call it when asked, even if you think "
                 "you are already there: the result tells you where your head really "
-                "is and whether it is at a limit. With see true you get a fresh camera image "
+                "is and whether it is at a limit. Never say that you turned, or how far, unless you called it for this request "
+                "and it says so. With see true you get a fresh camera image "
                 "afterwards; describe only what that image shows. With see false there is "
                 "no picture: just say where your head went, nothing about the room. Your neck turns up "
                 f"to {config.PAN_REACH:.0f} degrees left or right and tilts up to "
@@ -178,10 +179,11 @@ TOOLS = [
                 "properties": {
                     "direction": {
                         "type": "string",
-                        "enum": ["left", "right", "up", "down", "level", "center", "person", "other_side"],
+                        "enum": ["left", "right", "up", "down", "level", "center", "behind", "person", "other_side"],
                         "description": (
                             "person = search for whoever is talking to you, or for the person in name, and face them; "
                             "other_side = the same, but not where you look now: on the other side first; "
+                            "behind = as far round as your neck goes (you can't look right behind you: say so briefly); "
                             "left/right turn the head only (no nod); up/down/level nod only (no turn); "
                             "center = straight ahead and level"
                         ),
@@ -348,6 +350,8 @@ class RobotBrain:
         self.unsayable = unsayable or (lambda sentence: False)
         self.wordless = wordless or set
         self.extra_prompt = extra_prompt or (lambda: "")
+        self.seconds_limit = None       # () -> how long this answer may take to say, or None (learning.length, set by main)
+        self.calls_made: list[tuple[str, dict]] = []   # the abilities used in the answer in progress, with what they were given
         self.emotion = "neutral"        # emotion of the reply in progress
         self._inflight: tuple[int, dict] | None = None  # (index, user message) being answered
         self._size = ""          # reply_size() of the last question
@@ -496,6 +500,12 @@ class RobotBrain:
         # An ordinary answer is limited by how long it takes to say, whatever its sentences (spoken.py). A bit over what the
         # prompt asks for: better a second more than an answer without its end.
         longest = config.REPLY_SECONDS * 1.25
+        self.calls_made = []
+        if not size and self.seconds_limit is not None:    # a length learned for this person and kind of question:
+            try:                                           # never more than REPLY_SECONDS
+                longest = max(2.0, min(config.REPLY_SECONDS, float(self.seconds_limit() or config.REPLY_SECONDS))) * 1.25
+            except Exception:                              # (learning must never cost him an answer)
+                pass
         # A story or a long answer: by its sentences, with room to reach the ending, and for twice as many when they're
         # fragments ("Ship fly far.": under 10 words each).
         most = {"long": config.REPLY_LONG_SENTENCES, "story": config.REPLY_STORY_SENTENCES}.get(size, 0)
@@ -635,6 +645,7 @@ class RobotBrain:
                     except json.JSONDecodeError:
                         args = {}
                     action = self.actions.get(c["name"])
+                    self.calls_made.append((c["name"], args if isinstance(args, dict) else {}))
                     ok = done = False
                     if from_web:
                         text = "Not now: this is only to tell them what you found. Say it, and use no abilities."

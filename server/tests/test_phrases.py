@@ -1,9 +1,12 @@
 """"Turn on cozy mode", written down as something else, and never the opposite of what was asked."""
 
+import asyncio
+import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
-from brain import devices, home, phrases
+from brain import devices, home, main, phrases
 
 
 class MisheardTests(unittest.TestCase):
@@ -68,6 +71,72 @@ class NeverOffTests(unittest.TestCase):
         d = devices.Devices(self.home)
         self.home.new_turn(True, said="turn on the floor lamp")
         self.assertEqual(d.ability({"changes": [{"device": "floor lamp", "power": "off"}]})[1], home.LINES["on"])
+
+
+class LearningTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.folder = tempfile.TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+        self.file = Path(self.folder.name) / "phrases.local.json"
+        self.known = phrases.Phrases(self.file)
+
+    def test_he_asks_until_he_has_it(self) -> None:
+        lesson = phrases.Lesson()
+        lesson.begin("cozy mode", "Alex")
+        said = ["Rocky, turn on causey boat.", "Turn on causey boat", "Tomorrow it will rain in the north.", "Causey boat.", "Turn on causey boat", "Cozy mode"]
+        self.assertEqual([lesson.hear(t, self.known) for t in said], ["next", "next", "odd", "next", "next", "done"])
+        again = phrases.Phrases(self.file)                  # after a restart
+        self.assertEqual(again.fix("Rocky, turn on causey boat."), "Rocky, turn on cozy mode")
+        self.assertEqual(again.fix("The causey boat is red."), "The causey boat is red.")
+        self.assertTrue(again.forget("cozy mode"))
+        self.assertEqual(phrases.Phrases(self.file).learned, {})
+
+    def test_what_means_something_itself_is_never_learned(self) -> None:
+        lesson = phrases.Lesson()
+        lesson.begin("good night", "")
+        for said in ("Good morning.", "Turn on the lights.", "Yes."):
+            self.assertEqual(lesson.hear(said, self.known), "odd", said)
+        self.assertEqual(self.known.learned, {})
+
+    def test_asking_for_it(self) -> None:
+        for said, want in (("learn how i say cozy mode", ("learn", "cozy mode")), ("learn how i say closing mode", ("learn", "cozy mode")),
+                           ("forget how i say good night", ("forget", "good night")), ("learn my voice", None),
+                           ("remember the word apple", None), ("remember my face", None)):
+            self.assertEqual(phrases.asked(said), want, said)
+
+    def test_corrections(self) -> None:
+        for said, before, want in (("No, I said lamp on.", "live on", "lamp on"), ("I said turn on cozy mode", "turn on closing mode", "turn on cozy mode"),
+                                   ("I said that to her.", "hello", None), ("No.", "hello", None), ("No, I said no.", "hello", None)):
+            self.assertEqual(phrases.correction(said, before), want, said)
+        self.assertTrue(self.known.correct("Rocky, turn on causey boat", "turn on cozy mode"))
+        self.assertFalse(self.known.correct("Rocky, lamp on", "lamp off"))       # (not a phrase: the next "lamp on" is one)
+        self.assertEqual(self.known.fix("turn on causey boat"), "turn on cozy mode")
+
+
+class TalkTests(unittest.TestCase):
+    def test_a_correction_is_carried_out(self) -> None:
+        with mock.patch.object(main, "_last_question", ("live on", 100.0)), mock.patch.object(main.phrases.phrases, "add"), mock.patch("builtins.print"):
+            self.assertEqual(main.corrected("No, I said lamp on.", 110.0), "lamp on")
+            self.assertIsNone(main.corrected("No, I said lamp on.", 200.0))
+
+    def test_a_lesson(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            known, said = phrases.Phrases(Path(folder) / "p.json"), []
+
+            async def say(line):
+                said.append(line)
+
+            async def go():
+                await main.phrase_talk("learn how i say cozy mode", 1.0)
+                for t in ("Causey boat", "It will rain tomorrow in the north", "A show goes on and on", "Causey boat", "Causey boat", "Causey boat", "Cozy mode"):
+                    await main.phrase_heard(t)
+            with mock.patch.multiple(main, say=say, wake_up=mock.AsyncMock(), send_to_robot=mock.AsyncMock(), voice_turn=mock.AsyncMock(return_value=None),
+                                     awake_until=0.0), mock.patch.object(phrases, "phrases", known), mock.patch("builtins.print"):
+                asyncio.run(go())
+            self.assertIn("cozy mode", said[0])
+            self.assertEqual(len(said), 1 + 4 + 1 + 1)           # (the show gets one answer, not two)
+            self.assertEqual(said[-1], main.personality.PHRASE_LINES["done"].format(phrase="cozy mode"))
+            self.assertFalse(main.phrase_lesson.active)
 
 
 if __name__ == "__main__":

@@ -308,6 +308,22 @@ class TalkTests(DeviceBase):
         say("Live on.", power="on")
         self.assertEqual(say("Lamb off", power="off"), "Lamp off.")
 
+    def test_a_lamp_that_boils_is_blue(self):
+        self.ask()
+        right = lambda t: devices.heard(t, self.d)
+        self.assertEqual(right("can you make the lamp boil?"), "can you make the lamp blue?")
+        self.assertEqual(right("Turn the TV lights to read, please."), "Turn the TV lights to red, please.")
+        for text in ("I said can you make the lamp blue, not boil?", "make the water boil", "can you turn the light on so I can read",
+                     "Does the lamp boil?", "put the lamp on, the eggs boil"):
+            self.assertEqual(right(text), text)
+
+    def test_a_color_nobody_wrote_down(self):
+        """What the nightly study may learn from."""
+        self.assertTrue(devices.guessed("make the lamp grain", "Lamp green."))
+        for question, reply in (("make the lamp green", "Lamp green."), ("lamp warm please", "Lamp warm white."),
+                                ("make the lamp glow", "Lamp not boil."), ("TV lights blue", "TV lights blue, sent.")):
+            self.assertFalse(devices.guessed(question, reply), question)
+
 
 if __name__ == "__main__":
     unittest.main()

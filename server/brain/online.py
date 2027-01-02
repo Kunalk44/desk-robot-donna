@@ -79,6 +79,7 @@ _CHANGES = re.compile(r"\b(?:news|headlines?|who won|(?:the|final) score|how muc
                       r"(?:stock|share) price|showtimes|in (?:the )?(?:theaters?|cinemas?))\b", re.I)
 # ... and for what he may have to look up, whatever he makes of it: see main.py's wordless.
 _MAYBE = re.compile(r"\b(?:find|buy|shop\w*|order|look(?:ing)? (?:for|up)|search\w*|google|recommend|(?:need|want) (?:a|an|some|new))\b", re.I)
+_CONFIRM = re.compile(r"(?:(?<=[.!?])\s+|^)(?:please )?(?:confirm|verify|check) (?:the |all |current |latest )*prices?(?: first| before \w+)?[.!]", re.I)
 LOOKING = ("I look. One moment.", "I search. Little wait.", "I go look. One moment.")
 _LINK = re.compile(r"https?://[^\s<>()\[\]\"']+")
 
@@ -309,6 +310,7 @@ def split(text: str, more_links: list[str] = ()) -> Found:
     """The model's answer -> what he says and the links for the screen."""
     parts = _MARK.split(text.strip(), maxsplit=2)
     say = " ".join(_LINK.sub("", re.sub(r"[*_#`]", "", parts[0])).split())
+    say = _CONFIRM.sub("", say).strip() or say
     if len(say) > SAY_MAX:           # whole sentences; what doesn't fit is still on the dashboard
         cut = say[:SAY_MAX]
         end = max(cut.rfind(c) for c in (". ", "! ", "? "))
@@ -690,8 +692,8 @@ def tools() -> list[dict]:
                 "For shop: also the price limit, size, color, brands, and the day they need it by, as far as they said "
                 "or you remember them.")},
             "ask": {"type": "string", "description": (
-                "Only with shop, and only once: one short question to ask them first, at most two details, 12 words "
-                "(\"Price limit, question? And need it by a day?\"). Ask only what would change what you find and is neither "
+                "Only with shop, and only once: one short natural sentence to ask them first, two details at most, never three, "
+                "12 words (\"What price limit, and what size?\", \"Online is fine, or you need it today?\"). Ask only what would change what you find and is neither "
                 "said nor known to you: for clothes the size, for most things a price limit, a day only if it sounds urgent or "
                 "like a gift. Leave it out if they said enough, or the thing is small and cheap. Call this without "
                 "saying anything before it: the question is said for you.")},

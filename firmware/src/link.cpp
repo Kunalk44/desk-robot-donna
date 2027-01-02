@@ -182,6 +182,8 @@ void Link::handleMessage(const char* json) {
   String cmd;
   if (!strcmp(type, "emotion")) {
     cmd = String("emo ") + (doc["name"] | "neutral");
+  } else if (!strcmp(type, "listening")) {
+    cmd = String("listening ") + ((doc["on"] | false) ? ((doc["hears"] | false) ? "hears" : "on") : "off");
   } else if (!strcmp(type, "pan") || !strcmp(type, "tilt")) {
     cmd = String(type) + " " + String(doc["deg"] | 0.0f, 1);
   } else if (!strcmp(type, "speak_begin")) {

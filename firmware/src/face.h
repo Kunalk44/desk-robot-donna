@@ -28,6 +28,11 @@ enum class Emotion : uint8_t {
   Excited,
   Love,
   Confused,
+  Amazed,
+  Laughing,
+  Playful,
+  Proud,
+  Worried,
   COUNT,
 };
 
@@ -50,7 +55,8 @@ enum : uint16_t {
   FX_BLUSH = 1 << 0,     // slashes under the outer corners
   FX_TEAR = 1 << 1,      // a tear falls from the right eye
   FX_DOTS = 1 << 2,      // thinking dots, top right
-  FX_POP = 1 << 3,       // "!" for a moment after the change
+  FX_POP = 1 << 3,       // short strokes flying off the eyes for a moment after the change (never a "!": that means
+                         // he's listening, see setListening)
   FX_STEAM = 1 << 4,     // flickering strokes above the outer corners
   FX_SHAKE = 1 << 5,     // jitters side to side
   FX_HEARTS = 1 << 6,    // hearts float up
@@ -58,13 +64,17 @@ enum : uint16_t {
   FX_SPARKLE = 1 << 8,   // twinkles beside the eyes
   FX_BOUNCE = 1 << 9,    // eyes bounce
   FX_WOBBLE = 1 << 10,   // eyes sway
+  FX_STARS = 1 << 11,    // stars for pupils
+  FX_SWEAT = 1 << 12,    // a drop runs down beside the right eye
+  FX_GRIN = 1 << 13,     // an open smile, also when he isn't talking
 };
 
 struct EmotionLook {
   EyeShape l, r;            // left / right eye as you look at the screen
   float gazeX = 0, gazeY = 0;  // where the eyes rest (thinking looks up and to the side)
   float pop = 0.12f;        // how much the eyes overshoot when this emotion arrives
-  float smile = 0;          // the resting mouth (packs with mouth "always"): + smile, - frown
+  float smile = 0;          // the resting mouth (packs with mouth "always"): + smile, - frown. It bends the talking mouth
+                            // too, in every pack
   uint16_t fx = 0;
 };
 
@@ -103,6 +113,12 @@ class Face {
   // current loudness). Call every frame while audio plays.
   void setTalking(bool on, float level = 0.0f);
 
+  // The "!" in the top right corner: what you say now, he takes in. hears = someone is talking right now (it hops).
+  // The brain says so again every 2 s; without that it goes out by itself, so it never stands there for nothing. It
+  // never shows while he talks or sleeps.
+  void setListening(bool on, bool hears);
+  void drawListening(uint32_t nowMs);   // onto whatever is in the buffer (over a drawing, too)
+
   // When idle behavior is on, the face blinks and glances around on its own.
   void setIdle(bool on) { idle_ = on; }
 
@@ -140,7 +156,9 @@ class Face {
   void roundBox(int x, int y, int w, int h, float r, uint8_t c);
   void line(int x0, int y0, int x1, int y1);
   void disc(int cx, int cy, int r);
-  void glyph(const char* const* rows, int n, int x, int y);
+  void smileBox(int cx, int y, int w, int h, bool frown, uint8_t c);
+  void glyph(const char* const* rows, int n, int x, int y, uint8_t c = 1);
+  bool listeningShown(uint32_t nowMs) const;
 
   U8G2& u8g2_;
   FacePack pack_;
@@ -186,6 +204,10 @@ class Face {
   uint32_t nextZedMs_ = 0;
   uint32_t nextTwitchMs_ = 0;
   float twitch_ = 0.0f;
+
+  // Listening ("!").
+  bool listening_ = false, hears_ = false;
+  uint32_t listeningMs_ = 0;    // when the brain last said so
 
   // Mouth.
   bool talking_ = false;

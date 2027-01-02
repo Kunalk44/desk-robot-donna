@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from brain import config, knowing, memory
+from brain import config, knowing, learning, memory
 from brain.knowing import US, Knowing
 from brain.memory import HOUSEHOLD, Abilities, Context, Memory
 
@@ -24,6 +24,8 @@ class Base(unittest.TestCase):
         for p in (mock.patch.object(memory, "ENABLED", True), mock.patch.object(memory, "SUMMARIES", True),
                   mock.patch.object(config, "HUMAN_NAME", "Alex"),
                   mock.patch.object(importlib.import_module("brain.config"), "HUMAN_NAME", "Alex"),
+                  mock.patch.object(learning.ask_today, "worth", return_value=True),     # (its own tests: test_learning)
+                  mock.patch.object(learning.ask_today, "reward"),
                   mock.patch("builtins.print")):
             p.start()
             self.addCleanup(p.stop)
@@ -151,6 +153,26 @@ class OneThingADay(Base):
         for who in (None, "Harvey"):
             self.by(who)
             self.assertEqual(self.k.hint(JAN_1 + 86400), "")
+
+
+class ALearnedMoment(Base):
+    def test_a_moment_that_never_works_is_left_alone_and_an_answer_counts_for_it(self):
+        self.by("Alex")
+        learning.ask_today.worth.return_value = False
+        self.assertEqual(self.k.hint(JAN_1), "")
+        learning.ask_today.worth.return_value = True
+        self.assertTrue(self.k.hint(JAN_1))
+        learning.ask_today.worth.assert_called_with("alone|evening", "ask", knowing.WORTH)
+        with mock.patch("time.time", return_value=JAN_1 + 30):
+            self.k({"action": "answered", "subject": "birthday"})
+        learning.ask_today.reward.assert_called_once_with("alone|evening", "ask", True)
+
+    def test_a_question_nobody_answered_counts_against_that_moment_the_next_day(self):
+        self.by("Alex", ["Alex", "Sandra"])
+        self.assertTrue(self.k.hint(JAN_1))
+        learning.ask_today.reward.assert_not_called()
+        self.k.hint(JAN_1 + 86400)
+        learning.ask_today.reward.assert_called_once_with("together|evening", "ask", False)
 
 
 if __name__ == "__main__":

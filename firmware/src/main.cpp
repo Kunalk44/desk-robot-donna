@@ -150,7 +150,8 @@ void drawAssemblyScreen() {
 
 void printHelp() {
   Serial.println(F("desk-robot commands:"));
-  Serial.println(F("  emo <name>   neutral|happy|sad|angry|surprised|sleepy|thinking|curious|skeptical|excited|love|confused"));
+  Serial.println(F("  emo <name>   neutral|happy|sad|angry|surprised|sleepy|thinking|curious|skeptical|excited|love|confused|amazed|laughing|playful|proud|worried"));
+  Serial.println(F("  listening on|hears|off   the \"!\" that says he's listening (goes out after 5 s)"));
   Serial.println(F("  face         face pack in use | face still <emotion> | face live | face pack <json>"));
   Serial.println(F("  pan <deg>    turn head, -95 (left)..95 (right), 0 = center"));
   Serial.println(F("  tilt <deg>   nod head, -85 (down)..85 (up), 0 = level"));
@@ -251,6 +252,8 @@ static void runCommand(String line) {
     panNeck.setTarget(0);
     tiltNeck.setTarget(0);
     Serial.println(F("head -> center"));
+  } else if (cmd == "listening") {
+    face.setListening(arg == "on" || arg == "hears", arg == "hears");
   } else if (cmd == "blink") {
     face.blink();
   } else if (cmd == "sleep") {
@@ -480,6 +483,8 @@ static void screenTask(void*) {
       } else if (screen == Screen::Face && drawingShown()) {
         u8g2.clearBuffer();
         u8g2.drawXBM(0, 0, 128, 64, drawingBits);
+        face.drawListening(now);
+        u8g2.setDrawColor(1);
         u8g2.sendBuffer();
         lastFaceMs = 0;
       } else {
@@ -987,7 +992,8 @@ void loop() {
     static const Emotion cycle[] = {
         Emotion::Neutral, Emotion::Happy,   Emotion::Thinking, Emotion::Curious, Emotion::Neutral,
         Emotion::Surprised, Emotion::Excited, Emotion::Love, Emotion::Skeptical, Emotion::Confused,
-        Emotion::Sad,     Emotion::Angry,   Emotion::Sleepy,
+        Emotion::Sad,     Emotion::Angry,   Emotion::Sleepy,   Emotion::Amazed,  Emotion::Laughing,
+        Emotion::Playful, Emotion::Proud,   Emotion::Worried,
     };
     demoEmotionIdx = (demoEmotionIdx + 1) % (sizeof(cycle) / sizeof(cycle[0]));
     Hold held(screenLock);

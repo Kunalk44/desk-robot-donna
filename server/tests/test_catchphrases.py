@@ -235,6 +235,28 @@ class TalkTests(unittest.TestCase):
         self.assertEqual(sent[1][2], 10.0)
         self.assertLess(sent[1][0], 2.5, "not left up until he's done talking")
 
+    def turning_for(self, seconds, lines):
+        """He's still turning toward someone for so long into his talk. What he sends, and the log."""
+        async def turn(b):
+            real, began = b.tracker.lean, time.time()
+            b.tracker.lean = lambda dpan, dtilt, home=False: (
+                None if time.time() - began < seconds and not home else real(dpan, dtilt, home))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            sent = self.talk(lines, during=turn)
+        return sent, out.getvalue()
+
+    def test_a_hop_waits_for_the_turn_toward_someone(self):
+        sent, log = self.turning_for(1.3, [("Amaze amaze! It is a long line for a human.", 4.0)])
+        self.assertEqual([d for _, _, d in sent][:4], [18.0, 10.0, 18.0, 10.0])
+        self.assertAlmostEqual(sent[0][0], 1.35, delta=0.25)
+        self.assertIn('"amaze" x2 at 0.0 s: made, 4 of 4 moves', log)
+
+    def test_but_not_for_long(self):
+        sent, log = self.turning_for(9, [("Amaze amaze! It is a long line for a human.", 4.5)])
+        self.assertEqual(sent, [])
+        self.assertIn('"amaze" x2 at 0.0 s: skipped, 0 of 4 moves (the head was turning after someone)', log)
+
 
 if __name__ == "__main__":
     unittest.main()

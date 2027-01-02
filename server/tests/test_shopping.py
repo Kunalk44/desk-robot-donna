@@ -115,7 +115,7 @@ class ShopTests(unittest.TestCase):
         def stream(**kw):
             words = [NS(choices=[NS(delta=NS(content=t, tool_calls=None))]) for t in self.words]
             call = NS(index=0, id="1", function=NS(name="go_online", arguments=json.dumps(
-                {"how": "shop", "task": "a jacket", "ask": "What size, question?", "guess": "medium"})))
+                {"how": "shop", "task": "a jacket", "ask": "What size do you need?", "guess": "medium"})))
             s = mock.MagicMock()
             s.__iter__.return_value = iter(words + [NS(choices=[NS(delta=NS(content=None, tool_calls=[call]))])])
             return s
@@ -123,9 +123,9 @@ class ShopTests(unittest.TestCase):
         brain = thinking.RobotBrain({"go_online": self.o.ability}, wordless=lambda: held)
         brain.client = NS(chat=NS(completions=NS(create=stream)))
         for self.words, held, said in (
-                ([], set(), ["What size, question?"]),
+                ([], set(), ["What size do you need?"]),
                 # as the real model did on 2027-01-01: what it says beside the call isn't said
-                (["Question: rain jacket, what price limit? ", "Searching now. "], {"go_online"}, ["What size, question?"]),
+                (["Question: rain jacket, what price limit? ", "Searching now. "], {"go_online"}, ["What size do you need?"]),
                 # not seen coming: then its own question is the one
                 (["Rain jacket, good. ", "What size do you wear? "], set(), ["Rain jacket, good.", "What size do you wear?"])):
             self.assertEqual(list(brain.reply("find me a jacket")), said)
@@ -173,6 +173,19 @@ class ShopTests(unittest.TestCase):
         self.assertEqual(b["deal"], "real sale")
         self.assertNotIn("final", b)
         self.assertEqual(shopping.honest(None, "x"), (None, "x"))
+
+    def test_the_text_says_nothing_of_a_sale_and_doubtful_codes_come_last(self):
+        rows = [{"url": "https://slickdeals.net/a", "says": "", "stance": "", "code": "ABCD (not tested, may not apply)"},
+                {"url": "https://slickdeals.net/b", "says": "", "stance": "", "code": "EFGH (not tested)"}]
+        out, details = shopping.honest({"rows": rows}, "Code ABCD: may not apply.\nCoway, $143.99; looks like a real sale against the $229.99 listing\nLevoit, $99.99")
+        self.assertEqual(details, "Coway, $143.99\nLevoit, $99.99\nCode ABCD: may not apply.")
+        self.assertEqual([r["url"][-1] for r in out["rows"]], ["b", "a"])
+        self.assertEqual(online.split("Coway, about 144 dollars. Confirm prices.").say, "Coway, about 144 dollars.")
+
+    def test_two_things_at_most(self):
+        for said, asked in (("Price limit, and what size? Need it soon?", "Price limit, and what size?"), ("Price limit, question?", "Price limit?"),
+                            ("Price limit? What size? Color?", "Price limit? What size?"), ("What size", "What size")):
+            self.assertEqual(shopping.one_question(said), asked)
 
     def test_what_the_search_is_told(self):
         with mock.patch.object(online, "search") as search:

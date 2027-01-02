@@ -15,7 +15,8 @@ down and back up instead. They show less the higher he looks.
 
 His microphone sits next to the motors, and between his sentences he listens for someone who wants to come in
 (interrupt.py). So a move only starts if it will be over before his voice pauses (SpeechTrack.sounding_for); otherwise it
-waits until he talks on. A catchphrase that ends a sentence leaves the head up through the pause.
+waits until he talks on. A catchphrase that ends a sentence leaves the head up through the pause. Its move also waits
+when the head is just turning toward someone.
 
 The firmware only lets a servo go limp 1.5 s after its last move, and the head tracker needs pictures taken at rest: the
 small moves leave longer than that between them.
@@ -61,10 +62,16 @@ GESTURES: dict[str, Moves] = {
     "confused":  [(0, 6, 0.45), (0, -4, 0.45), (0, 2, 0.24), (0, 0, 0.1)],           # up, down: what?
     "angry":     [(0, -7, 0.24), (0, 1, 0.22), (0, -7, 0.24), (0, 2, 0.24), (0, 0, 0.1)],   # two short jabs
     "love":      [(0, 6, 0.8), (0, 0, 0.2)],                                         # a slow lift
+    "amazed":    [(0, 8, 0.9), (0, 0, 0.2)],                                         # up, and stays there a moment
+    "laughing":  [(0, 6, 0.24), (0, 0, 0.22), (0, 6, 0.24), (0, 0, 0.22), (0, 5, 0.24), (0, 0, 0.2)],   # ha ha ha
+    "playful":   [(0, 6, 0.3), (0, 0, 0.2)],                                         # a quick lift with the wink
+    "proud":     [(0, 7, 1.1), (0, 0, 0.2)],                                         # chin up
+    "worried":   [(0, -6, 1.0), (0, 2, 0.24), (0, 0, 0.1)],                          # shrinks a little
 }
 # The small moves in between: (size, pause between them) relative to neutral. None = none.
 STYLE: dict[str, tuple[float, float] | None] = {
     "excited": (1.3, 0.7), "happy": (1.2, 0.8), "love": (0.9, 1.2), "sad": (0.8, 1.5), "angry": (1.1, 0.8),
+    "amazed": (1.2, 0.8), "laughing": (1.3, 0.7), "playful": (1.1, 0.9), "worried": (0.8, 1.3),
     "sleepy": None,
 }
 SMALL: list[Moves] = [
@@ -80,6 +87,7 @@ MOST_DEG = 8.0             # no offset is bigger
 TICK = 0.04                # s between looks at how far he is in what he's saying
 LEAD_S = 0.1               # a catchphrase's move is sent this long before the word: WiFi and the servo take a moment
 LATE_S = 0.8               # ... and is dropped if it couldn't start by this long after it
+TURN_WAIT_S = 3.0          # ... or this long, if it was the head's turn toward someone that held it up
 KEEP_FOR_S = 1.2           # no other move this shortly before a catchphrase
 
 
@@ -96,6 +104,7 @@ def phrase_moves(kind: str, times: int) -> Moves:
     return [(0, 6, 0.5), (0, 0, 0.2)]                 # "Question": head up
 
 
+TURNING = "the head was turning after someone"
 MOVING_FOR = 0.6           # s after a move that the head counts as moving (perception holds off)
 
 
@@ -275,7 +284,7 @@ class Body:
         if t is None:
             return "already there"
         return ("tilt is locked" if t.tilt_locked else "tilt is resting after a failed one" if not t.may_tilt()
-                else "already there" if t.offset[1] == dtilt else "the head was turning after someone")
+                else "already there" if t.offset[1] == dtilt else TURNING)
 
     def _sounding(self, seconds: float) -> bool:
         return self._track is None or self._track.sounding_for(seconds)
@@ -299,34 +308,43 @@ class Body:
                 else "body language is switched off" if not config.BODY_LANGUAGE else "looking for someone, or at something"
                 if self._holds or self._looked else "" if self.allowed() else self.why() or "not allowed now")
 
-    async def _play(self, moves: Moves, patience: float, name: str) -> None:
+    async def _play(self, moves: Moves, patience: float, name: str, turn_wait: float = 0.0) -> None:
         """_moves(), with a line in the log: what he did, or why not."""
         n, at = len(moves), time.time() - self._began
         why, self._made = "he stopped talking", 0
         try:
-            _, why = await self._moves(moves, patience)
+            _, why = await self._moves(moves, patience, turn_wait)
         finally:                                     # (cancelled: the answer ended, or a look began)
             how = "made" if not why else "partly" if self._made else "skipped"
             self.count[how] += 1
             self.count["nods"] += self._made
             say(f"head: {name} at {at:.1f} s: {how}, {self._made} of {n} moves" + (f" ({why})" if why else ""))
 
-    async def _moves(self, moves: Moves, patience: float) -> tuple[int, str]:
+    async def _moves(self, moves: Moves, patience: float, turn_wait: float = 0.0) -> tuple[int, str]:
         """These moves one after the other, each only when it will be over before he pauses. patience: give up if the
-        first can't start within this many seconds. How many were sent, and why not all ("" = all)."""
+        first can't start within this many seconds; turn_wait: or within this many, when the head is turning after
+        someone just then. How many were sent, and why not all ("" = all)."""
         began, why = time.time(), ""
         self._made = 0
-        for i, (dpan, dtilt, wait) in enumerate(moves):
-            dpan, dtilt = max(-MOST_DEG, min(MOST_DEG, dpan)), self._fit(dtilt)
-            while not self._sounding(self._travel(dpan, dtilt)):
-                if i == 0 and time.time() - began > patience:
-                    return 0, "it would have run into a pause"
+        for i, (dpan, up, wait) in enumerate(moves):
+            dpan = max(-MOST_DEG, min(MOST_DEG, dpan))
+            while True:
+                dtilt, before = self._fit(up), self._moved_at      # (after a turn he may be looking higher)
+                if not self._sounding(self._travel(dpan, dtilt)):
+                    if i == 0 and time.time() - began > patience:
+                        return 0, "it would have run into a pause"
+                elif not await self._go(dpan, dtilt):
+                    return self._made, self._why_still()
+                elif i or self._moved_at != before or self._not_sent(dtilt) != TURNING or (
+                        time.time() - began > turn_wait):
+                    break
+                else:
+                    patience = max(patience, turn_wait)
                 await asyncio.sleep(TICK)
-            before = self._moved_at
-            if not await self._go(dpan, dtilt):
-                return self._made, self._why_still()
             if self._moved_at == before:
-                why = self._not_sent(dtilt)
+                why = why or self._not_sent(dtilt)
+                if turn_wait and not i and why == TURNING:
+                    return 0, why                                  # (too late for it now)
             else:
                 self._made += 1
             await asyncio.sleep(wait)
@@ -350,7 +368,7 @@ class Body:
                 self._phrases += 1
                 if phrase[0] > -LATE_S:
                     self._felt = True                    # (it says it better than the emotion's own gesture)
-                    await self._play(phrase_moves(*phrase[1:]), LATE_S, f"\"{phrase[1]}\" x{phrase[2]}")
+                    await self._play(phrase_moves(*phrase[1:]), LATE_S, f"\"{phrase[1]}\" x{phrase[2]}", TURN_WAIT_S)
                     small_at = pause()
                 else:
                     self.count["skipped"] += 1

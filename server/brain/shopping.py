@@ -39,9 +39,10 @@ the lowest you saw for it in stock, new, from a seller people know, and you name
 - Price: what the store's page or the search result says. Never work one out yourself, except price plus shipping as the \
 final price when you have both.
 - Sale: real only if a page you name gives the usual price (a price history, or what other stores ask now). A crossed-out \
-list price proves nothing. No such page: not proven.
+list price proves nothing. No such page: not proven. Say it only in the deal: \
+part of the last part, never in the lines above it or out loud.
 - Codes: only from the store itself or a well-known coupon site, never from anywhere else: those are often somebody's \
-referral. You can't try one, so it is always "not tested", and never taken off the price. Finding none is fine: say so.
+referral. Put one that may not work for this thing last. You can't try one, so it is always "not tested", and never taken off the price. Finding none is fine: say so.
 - Cashback: the store's rate now, on Rakuten or a page comparing cashback sites. It comes back later and needs an \
 account, so keep it apart from the price.
 - When: if they need it by a certain time, compare delivery dates with pickup at stores in their town, and choose what \
@@ -50,17 +51,23 @@ surely gets there. You can't see a store's shelves unless its page says so: then
 normally costs) | shipping: | final: (price and shipping) | deal: (real sale, usual price or not proven) | code: (the code, \
 then "not tested") | cashback: (rate and where) | arrives: (date, or pickup and where).
 - Spoken: each one they asked for with its lowest price, or your pick, its price and the store. If it's urgent, how to get \
-it in time. Codes, cashback and the rest only under the line."""
+it in time. Nothing like "confirm prices". Codes, cashback and the rest only under the line."""
 
 # Where a code may come from, besides the store: on the first try one came from a film site, somebody's referral code.
 COUPON_SITES = ("rakuten.com", "retailmenot.com", "couponfollow.com", "slickdeals.net", "joinhoney.com", "capitaloneshopping.com",
                 "coupons.com", "groupon.com", "dealnews.com", "simplycodes.com", "couponcabin.com", "topcashback.com", "befrugal.com",
                 "thekrazycouponlady.com", "bradsdeals.com", "offers.com", "savings.com", "wethrift.com")
+_SALE = re.compile(r"\b(?:real|genuine|true|actual) (?:sale|discount|deal)\b", re.I)
+_DOUBTFUL = re.compile(r"\b(?:may not|might not|won't|expired|exclud\w+|unverified)\b", re.I)
 _CODE = re.compile(r"\b(?=[A-Z0-9]*[A-Z])[A-Z0-9]{4,}\b")
 
 
 def honest(compare: dict | None, details: str) -> tuple[dict | None, str]:
     """What the model wrote, held to the rules above wherever they can be checked: (the pages side by side, the text)."""
+    # Whether a sale is real is said in one place, where it's checked: not also in the text. And a doubtful code last.
+    lines = [" ".join(c for c in re.split(r"(?<=[.;])\s+", l) if not _SALE.search(c)).rstrip("; ") for l in details.splitlines()]
+    doubtful = [l for l in lines if "code" in l.lower() and _DOUBTFUL.search(l)]
+    details = "\n".join([l for l in lines if l and l not in doubtful] + doubtful)
     if not compare:
         return compare, details
     rows = []
@@ -77,7 +84,17 @@ def honest(compare: dict | None, details: str) -> tuple[dict | None, str]:
         if "final" in row and not ("price" in row and "shipping" in row):
             del row["final"]
         rows.append(row)
+    rows.sort(key=lambda r: bool(_DOUBTFUL.search(r.get("code", ""))))
     return {**compare, "rows": rows}, details
+
+
+def one_question(text: str) -> str:
+    """The model likes to ask for everything ("Price limit, and what size? Need it soon?"): two things at most."""
+    text = re.sub(r",? question\s*\?", "?", " ".join(text.split()), flags=re.I)
+    first, *more = re.findall(r"[^?]+\?", text) or [text]
+    if more and not re.search(r",| and | or ", first):
+        first += more[0]
+    return first.strip()[:ASK_MAX]
 
 
 @dataclass
@@ -100,7 +117,7 @@ class Question:
 
     def ask(self, question: str, task: str, guess: str) -> tuple:
         """What the ability gives back: his question is said as it is, and ends the reply."""
-        question = " ".join(question.split())[:ASK_MAX]
+        question = one_question(question)
         with self.lock:
             if self.waiting is not None:
                 self.waiting.off.set()

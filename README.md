@@ -220,8 +220,9 @@ Do this before WiFi. It proves the face and the neck work.
    ```
    help                 list commands
    sleep off            wake him: the face replaces the clock
-   emo happy            change the face (twelve: neutral, happy, sad, angry, surprised, sleepy,
-                        thinking, curious, skeptical, excited, love, confused)
+   emo happy            change the face (neutral, happy, sad, angry, surprised, sleepy, thinking,
+                        curious, skeptical, excited, love, confused, amazed, laughing, playful,
+                        proud, worried)
    demo on              cycle through the faces on his own
    pan 30               turn the head, -95 (his left)..95 (his right), 0 = center
    tilt 15              nod the head, -85 (down)..85 (up), 0 = level
@@ -390,6 +391,11 @@ while the rest is still being written. If you start talking again before he
 speaks, he drops the reply and answers the whole thing once. Once he is
 speaking he finishes the line, because his microphone is muted while his
 own voice plays.
+
+A small "!" in the top right corner of his face says he's listening: what you
+say while it's there, he takes in, without his name. It hops while you talk,
+and goes out when he has your sentence, while he thinks or talks, and when he
+sleeps. No "!"? Say his name first. (Needs firmware 0.4.9.)
 
 While he talks his head moves a little with how he feels: a happy bounce, a
 surprised pull-back, a sad droop, a curious lean, a confused look from side to
@@ -1108,9 +1114,9 @@ there; it is saved in `server/faces/custom/` (git-ignored). **Export** gives
 you the file to share and **Import** takes someone else's.
 
 A pack is one JSON file (the format is at the top of
-`server/brain/faces.py`). Each of the twelve emotions (neutral, happy, sad,
+`server/brain/faces.py`). Each of the 17 emotions (neutral, happy, sad,
 angry, surprised, sleepy, thinking, curious, skeptical, excited, love,
-confused) gives each eye a size, corner rounding, slanted top and bottom
+confused, amazed, laughing, playful, proud, worried) gives each eye a size, corner rounding, slanted top and bottom
 edges, an upper lid and a cheek, plus where the eyes look and which
 flourishes play. The robot keeps the pack in flash. To share a pack with
 everyone, put it in `server/faces/` and open a pull request.
@@ -1243,16 +1249,31 @@ Then each question goes to the model with a note like "Faces your camera
 recognizes right now: Sandra, Alex's wife", the Live tab shows names under
 the faces, and when someone he knows shows up after half an hour away, he
 says hello by name (only while awake and not busy). Recognition runs on this
-computer (OpenCV's YuNet and SFace models, about 37 MB downloaded once); only
-names go to the model. `FACE_RECOGNITION=off` in `server/.env` turns it off.
+computer (OpenCV's YuNet finds faces, SFace tells whose they are; about 37 MB
+downloaded once); only names go to the model. With AdaFace instead he knows
+people from the side and in dim light far better: `python -m brain.people
+download` gets it (260 MB from Hugging Face; for use at home, as it learned from
+pictures meant for research), and he uses it from his next start.
+`FACE_MODEL=sface` turns it off again. `FACE_RECOGNITION=off` in `server/.env` turns it off.
 It can be wrong, especially with siblings, in dim light or side-on: more
 photos help.
+
+He knows people from the side too, from ordinary photos of their face. From the
+sofa that takes a sharp picture or a few, which he asks his camera for by
+himself. Someone he has recognized and who then turns away completely keeps
+their name for up to five minutes, as long as they stay where they are.
 
 ### By voice
 
 He can also tell who is talking by their voice, once they've recorded it. Each
 person does their own, near him, in a quiet room (TV and music off):
 
+- **"Rocky, learn how I say cozy mode."** He asks for it until he has understood
+  it three times in a row, five times at least, and keeps how it was written
+  down (words only, in `server/phrases.local.json`). Also for good night, movie
+  mode and turn everything off. "Forget how I say cozy mode" undoes it.
+- **"No, I said lamp on."** Within a minute after he misheard you: he does what
+  you meant, and learns from it.
 - **"Hey Rocky, learn my voice, I'm Sandra."** Then talk about anything for about
   twenty seconds. He only listens; "stop" ends it with nothing kept.
 - **"Hey Rocky, forget my voice"** deletes it, or "forget Sandra's voice".

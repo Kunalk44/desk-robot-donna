@@ -17,6 +17,7 @@ you sound mid-thought he keeps listening.
 from __future__ import annotations
 
 import contextlib
+import itertools
 import queue
 import re
 import sys
@@ -42,8 +43,9 @@ NAME_EVERY_S = 0.6       # a look this often...
 NAME_BUSY = 0.25         # ...or less often, so looks never take more than this share of the time
 WEAK_NAME = 0.007        # softer than this, his name alone isn't enough to wake him (real calls were 0.012 and up)
 QUIET_NAME = 0.006       # ... and in a quiet room (the false wakes were 0.005 and softer, a real call once 0.0064)
-GOES_ON_S = 2.5          # what begins this long after a turn is more of it (a pause, and the time it took to write the turn down)
+GOES_ON_S = 3.5          # what begins this long after a turn is more of it, if he hasn't said anything yet
 GOES_ON_LEVEL = 0.6      # ... if it's this much of its level, or louder
+MORE_S = 2.0             # this long after a turn speech begins at config.CALLED_VAD already
 NAME_HOLD_S = 0.75      # after his name and nothing else, this much quiet before the turn ends (at the next check: 0.8 s)
 NAME_ALONE_S = 1.2      # ... if no more was said than this
 COMMAND_S = 5.0         # a longer turn than this isn't one of his everyday requests (commands.py)
@@ -104,6 +106,20 @@ class Brighten:
             out.append(y)
         self._z1, self._z2 = z1, z2
         return np.clip(np.array(out, dtype=np.float32), -1.0, 1.0)
+
+
+class BrightVAD:
+    """The speech detector for sound from the robot's own microphone: see Brighten."""
+
+    def __init__(self) -> None:
+        self.vad, self.treble = SileroVAD(), Brighten()
+
+    def reset(self) -> None:
+        self.vad.reset()
+        self.treble.reset()
+
+    def __call__(self, chunk: np.ndarray) -> float:
+        return self.vad(self.treble.process(chunk))
 
 
 def loudness(levels: list[float]) -> float:
@@ -190,6 +206,7 @@ class Segmenter:
         #                                                             seconds, level, background, speech score
         self._bump: list[tuple[float, float]] = []                  # (level, speech score) of the one going on
         self._bump_room = 0.0
+        self._more_until = 0.0                      # the last turn just ended: they may go on, softer
         self._eager_until = 0.0                     # he was just called: the question may come softly
         self._since_name: list[tuple[float, float, float]] = []   # (time, speech score, level) of each chunk since
 
@@ -205,10 +222,11 @@ class Segmenter:
         if hasattr(self.vad, "reset"):
             self.vad.reset()
 
-    def expect_question(self) -> None:
-        """Someone said his name and nothing else yet."""
-        self._since_name = []
-        self._eager_until = time.time() + config.CALLED_S
+    def expect_question(self, still: float | None = None) -> None:
+        """Someone said his name and nothing else yet. still: that holds for this many seconds more."""
+        if still is None:
+            self._since_name = []
+        self._eager_until = max(self._eager_until, time.time() + (config.CALLED_S if still is None else still))
 
     def since_name(self, head: Callable[[float], str] | None = None) -> str:
         """What the microphone brought in that time, in numbers, for the log: why was a question not heard?
@@ -293,7 +311,7 @@ class Segmenter:
         threshold = config.VAD_THRESHOLD
         if self.speaking:
             threshold = max(0.01, threshold - 0.15)
-        elif time.time() < self._eager_until:
+        elif time.time() < max(self._eager_until, self._more_until):
             threshold = min(threshold, config.CALLED_VAD)
         loud = prob > threshold
         level = float(np.sqrt(np.mean(chunk * chunk)))
@@ -347,7 +365,9 @@ class Segmenter:
             if self.judge is None:
                 return self._finish(f"{pause:.1f}s pause")
             p = self.judge.complete_probability(np.concatenate(self.current))
-            if p > config.TURN_THRESHOLD and self._just_called(pause):
+            if config.TURN_THRESHOLD < p < config.TURN_SURE and pause < NAME_HOLD_S:
+                print(f"  (turn: maybe finished, p={p:.2f} after {pause:.1f}s pause — still listening)")
+            elif p > config.TURN_THRESHOLD and self._just_called(pause):
                 print("  (turn: his name and nothing else yet — still listening)")
             elif p > config.TURN_THRESHOLD:
                 return self._finish(f"sounds finished, p={p:.2f} after {pause:.1f}s pause, {self.judge.last_ms:.0f} ms")
@@ -410,6 +430,8 @@ class Segmenter:
         self.pre_roll.clear()
         self.last_decision = why
         self.ran_on = why == "max length reached"
+        if self.score >= config.VAD_THRESHOLD and len(turn) - self.quiet_run >= self.min_chunks:
+            self._more_until = time.time() + MORE_S     # (a soft one that began that way doesn't buy another)
         self.level = loudness(self.levels)
         if len(turn) - self.quiet_run < self.min_chunks:
             self.missed.append((len(self.levels) * CHUNK_SECONDS, self.level, self.background, self.score))
@@ -521,8 +543,7 @@ class Transcriber:
             ids = self._ids(f"{config.ROBOT_NAME}, {sentence.rstrip('.,!? ')}.")
             return float(np.log(np.maximum(self.model.model.align(encoded, prompt, [ids], want // 2)[0].text_token_probs, 1e-12)).sum())
 
-        # (confused, the model says the same thing again and again: once is enough to compare with)
-        return commands.match(fits, re.split(r"(?<=[.?!])\s", written)[0])
+        return commands.match(fits, written)
 
     def _ids(self, text: str) -> list[int]:
         """Tokens, word by word: this model's tokenizer file lacks one rule, and cuts "turn" and "to" in two."""
@@ -579,12 +600,30 @@ def _wake_pattern() -> re.Pattern:
 _WAKE_RE = _wake_pattern()
 
 
+# "If you say hey Rocky, he wakes up", "just say, hey Rocky": his name told to someone else. ("I said hey Rocky" is a call again.)
+_TOLD = re.compile(r"(?:\b(?:if|when|whenever|once|until|unless|after|before|every time|each time|how)\b[^.!?]*\b(?:say|says|said|saying|yell|call|shout)|"
+                   r"\b(?:you|just|to|can|could|must|should|don't|she|he|they|people|and|then|or) (?:just |only |always )?(?:say|says|saying|yell|shout)|^\W*(?:say|saying)|"
+                   r"\b(?:the )?(?:words?|phrase)(?: is| are)?)\W*$", re.IGNORECASE)
+
+
+def _told(before: str) -> bool:
+    return _TOLD.search(before) is not None and not re.search(r"\b(?:what|did|does) [^.!?]*$", before, re.IGNORECASE)
+
+
+def told_to_others(text: str) -> bool:
+    """His name is in it, but only as what someone else should say."""
+    return not strip_wake_word(text)[0] and not addressed(text)[0] and any(
+        _told(text[:m.start()]) for m in itertools.chain(_WAKE_RE.finditer(text), _NAME_RE.finditer(text)))
+
+
 def strip_wake_word(text: str) -> tuple[bool, str]:
     """('Hey Rocky, what's 9 times 16?') -> (True, "what's 9 times 16?").
     The question keeps its digits, punctuation and case — the brain needs
     them. Returns (False, text) when no wake phrase is present."""
     for m in _WAKE_RE.finditer(text):
         # ("a rocky" is often "hey Rocky", but not in "we had a rocky start")
+        if _told(text[:m.start()]):
+            continue
         if normalize(m.group()) != "a rocky" or (not text[:m.start()].strip() and not _NOT_HIM.match(normalize(text[m.end():]))):
             return True, text[m.end():].strip()
     return False, text.strip()
@@ -686,17 +725,18 @@ def addressed(text: str) -> tuple[str, str]:
     text = text.strip()
     m = _BEGINS.search(text) or (_BEGINS_HI.search(text) if config.MULTILINGUAL and config.ROBOT_NAME == "Rocky" else None)
     if m is None:
-        m = next((m for m in _INSIDE.finditer(text) if not _ABOUT.search(text[:m.start()])), None)
+        m = next((m for m in _INSIDE.finditer(text) if not _ABOUT.search(text[:m.start()]) and not _told(text[:m.start()])), None)
     if m is not None:
         rest = text[m.end():].strip()
         return ("after", text) if not rest and text[:m.start()].strip() else ("begins", rest)
-    return "ends" if _ENDS.search(text) else "", text
+    return "ends" if (m := _ENDS.search(text)) and not _told(text[:m.start() + 1]) else "", text
 
 
 def called_by_name(text: str) -> bool:
     """Whether a glance() has a call to him in it. Stricter than strip_wake_word: TV talk gets many more of these
     looks, and "a rocky start" or "hey, rocket..." shouldn't wake him."""
-    return (any(normalize(m.group()) not in ("a rocky", "hey rocket", "hey rocking") for m in _WAKE_RE.finditer(text))
+    return (any(normalize(m.group()) not in ("a rocky", "hey rocket", "hey rocking")
+                and not _told(text[:m.start()]) for m in _WAKE_RE.finditer(text))
             or addressed(text)[0] in ("begins", "after"))
 
 
@@ -828,8 +868,8 @@ class Ears:
         """Speech is going on right now (a turn is open)."""
         return self._segmenter.speaking
 
-    def expect_question(self) -> None:
-        self._segmenter.expect_question()
+    def expect_question(self, still: float | None = None) -> None:
+        self._segmenter.expect_question(still)
 
     def since_name(self, head: Callable[[float], str] | None = None) -> str:
         return self._segmenter.since_name(head)
@@ -842,6 +882,11 @@ class Ears:
     def talking(self) -> bool:
         """Speech has been going on for at least CANCEL_MIN_SPEECH."""
         return self._segmenter.talking
+
+    @property
+    def talking_since(self) -> float:
+        """When the turn began that's being said now (or the last one)."""
+        return self._segmenter.started_at
 
     def push_audio(self, pcm16: bytes) -> None:
         """Robot mic frame (16 kHz mono s16le) from the WebSocket."""
@@ -980,11 +1025,11 @@ class Ears:
         """Seconds of speech in the turn that began at `started_at`, and its highest speech score."""
         return next((t[1:] for t in reversed(self._talk) if t[0] == started_at), (0.0, 0.0))
 
-    def goes_on(self, ended_at: float, level: float) -> bool:
+    def goes_on(self, ended_at: float, level: float, begun: bool = False) -> bool:
         """Whether whoever stopped talking at `ended_at`, `level` loud, went on right after: a pause inside a sentence can
-        sound finished. Someone clearly softer (a TV) isn't them."""
+        sound finished. Someone clearly softer (a TV) isn't them. begun: a first syllable counts too."""
         seg = self._segmenter
-        last = (seg.started_at, loudness(seg.levels)) if seg.talking else self._last_turn
+        last = (seg.started_at, loudness(seg.levels)) if (seg.speaking if begun else seg.talking) else self._last_turn
         return 0 <= last[0] - ended_at < GOES_ON_S and last[1] >= GOES_ON_LEVEL * level
 
     def name_in_doubt(self, started_at: float) -> bool:
