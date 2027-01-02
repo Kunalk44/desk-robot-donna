@@ -538,3 +538,65 @@ class MissesSeenByTheBrain(unittest.TestCase):
                 self.assertEqual(self.counted, ["no_answer"])
                 self.main._missed_answer(300.0)         # asleep by then: not a missed answer
         self.assertEqual(self.counted, ["no_answer"])
+
+
+LAMP_ON = [("home", {"device": "lamp", "power": "on"})]
+
+
+class WhatWorkedAndWhatItTook(Base):
+    def test_a_request_he_acted_on_is_a_way_of_asking_that_works(self):
+        for _ in range(2):
+            self.day.turn("Alex", "Lamp on.", "Lamp is on.", now=NOON, calls=LAMP_ON)
+        self.day.turn("Alex", "what do you think of the weather we have had this whole long week", "Cold.", now=NOON)
+        r = self.record()
+        self.assertEqual(r["worked"], {"lamp on": {"did": "home(device=lamp, power=on)", "n": 2}})
+        self.assertEqual(r["counts"]["worked"], 2)
+
+    def test_tries_before_it_worked_are_a_chain_with_their_true_words(self):
+        self.day.turn("Alex", "my mom", "", passed=True, now=NOON, spoken_at=11.0)
+        self.day.turn("Alex", "my boss", "Your boss? Who is that?", now=NOON + 10, spoken_at=22.0)
+        self.day.turn("Alex", "lamp on", "Lamp is on.", now=NOON + 20, calls=LAMP_ON, spoken_at=33.0)
+        r = self.record()
+        self.assertEqual(r["counts"]["retried"], 1)
+        self.assertEqual(r["retries"][0]["worked"], "lamp on")
+        self.assertEqual([t["said"] for t in r["retries"][0]["tries"]], ["my mom", "my boss"])
+        self.assertIn("not for him", r["retries"][0]["tries"][0]["why"])
+        self.assertEqual(self.day.fixed(), [(11.0, "lamp on")])      # "my boss" was answered: may have been meant
+        self.assertEqual(self.day.fixed(), [])
+
+    def test_something_said_long_before_is_not_a_try(self):
+        self.day.turn("Alex", "my mom", "", passed=True, now=NOON)
+        self.day.turn("Alex", "lamp on", "Lamp is on.", now=NOON + study.TRY_S + 5, calls=LAMP_ON)
+        self.assertEqual(self.record().get("retries", []), [])
+
+    def test_the_wrong_thing_done_and_then_corrected_is_a_chain_too(self):
+        self.day.turn("Alex", "lamp off", "Lamp is off.", now=NOON, calls=[("home", {"device": "lamp", "power": "off"})])
+        self.day.turn("Alex", "no, I said lamp on", "Lamp is on.", now=NOON + 8, calls=LAMP_ON)
+        r = self.record()
+        self.assertEqual(r["retries"][0]["tries"], [{"said": "lamp off", "why": "the wrong thing done, then corrected"}])
+
+    def test_the_night_says_why_the_first_try_failed_and_keeps_what_worked(self):
+        self.day.turn("Alex", "my boss", "Your boss?", now=NOON)
+        for i in range(2):
+            self.day.turn("Alex", "lamp on", "Lamp is on.", now=NOON + 20 + i, calls=LAMP_ON)
+        seen = []
+        answer = {"score": "ok", "first_try": [{"said": "my boss", "meant": "lamp on", "why": "written_wrong"},
+                                               {"said": "x", "meant": "y", "why": "because"}]}
+        r = self.study.run(lambda prompt: seen.append(prompt) or json.dumps(answer), "2027-01-04", now=NEXT_4AM)
+        self.assertIn('"my boss" (answered, but nothing done); then "lamp on" worked: he did home(device=lamp, power=on)', seen[0])
+        self.assertIn('"lamp on" -> home(device=lamp, power=on) (2)', seen[0])
+        self.assertEqual(r["first_try"], [{"said": "my boss", "meant": "lamp on", "why": "written_wrong"}])
+        self.assertEqual(self.record()["retries"], [])           # the words are gone from the day once studied
+        self.assertEqual(self.record()["worked"], {})
+        self.assertIn('"lamp on" = home(device=lamp, power=on)', self.study.prompt())
+        again = Study(self.folder)
+        again.load()
+        self.assertEqual(again.worked["lamp on"]["n"], 2)
+
+    def test_nothing_sensitive_and_no_words_when_memory_keeps_none(self):
+        day = Day(self.folder, keep_words=False)
+        day.turn("Alex", "my boss", "Your boss?", now=NOON, spoken_at=1.0)
+        day.turn("Alex", "lamp on", "Lamp is on.", now=NOON + 5, calls=LAMP_ON)
+        r = self.record()
+        self.assertEqual((r.get("retries", []), r.get("worked", {}), day.fixed()), ([], {}, []))
+        self.assertEqual(r["counts"]["retried"], 1)

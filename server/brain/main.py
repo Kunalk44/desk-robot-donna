@@ -3437,7 +3437,7 @@ async def converse(question: str, ended_at: float | None = None, heard_at: float
         return False
     if reply.passed:
         print("  (it makes no sense as something said to him: he says nothing)")
-        study.day.turn(asked_by, question, "", passed=True)
+        study.day.turn(asked_by, question, "", passed=True, spoken_at=spoken_at)
         learning.for_him.outcome(False)     # he took it up, and it made no sense as said to him
         await send_to_robot({"type": "emotion", "name": "neutral"})
         if clear_request(question) and time.time() - _again_at > AGAIN_EVERY_S and times_put_to_sleep == sleeps:
@@ -3466,7 +3466,9 @@ async def converse(question: str, ended_at: float | None = None, heard_at: float
             "seconds": round(len(b"".join(reply.pcm)) / 32000, 1) if getattr(reply, "pcm", None) else None,
             "first_sound": round(tl.marks["first audio"] - tl.t0, 2) if "first audio" in tl.marks else None,
             "limit": learning.length.chosen[1] if learning.length.chosen else None},
-            calls=list(c) if isinstance(c := getattr(brain, "calls_made", None), list) else [])
+            calls=list(c) if isinstance(c := getattr(brain, "calls_made", None), list) else [], spoken_at=spoken_at)
+        for said_at, meant in study.day.fixed():    # tries this request put right: their clips get the true words
+            clips.store.correct(said_at, meant)
         learning.length.said(getattr(reply, "stopped", False))
         learning.mind.said(getattr(reply, "stopped", False))
         learning.for_him.outcome(True)                          # (if taking it up was his own call: it was right)

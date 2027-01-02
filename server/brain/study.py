@@ -52,6 +52,13 @@ SELF_CHARS = 160
 MAX_QUESTIONS = 6         # things he wants to ask the people at home, to get better; oldest go first
 ASK_DAYS = 2              # a question is offered on this many days, then dropped: he doesn't nag
 ASK_A_DAY = 3             # answers a day that may carry one
+TRY_S = 120               # tries this close before a request that worked were tries at the same thing
+MAX_RETRIES = 15          # such chains kept per day, with their words
+MAX_WORKED = 60           # ways of asking that worked, kept per day; and WORKED_KEEP of them for good
+WORKED_KEEP = 150
+WORKED_WORDS = 8          # only short requests: "lamp on", never a conversation
+PROMPT_WORKED = 10
+WHY_FIRST = ("not_heard", "written_wrong", "not_for_him", "too_slow", "wrong_action", "unclear")
 
 ENABLED = memory.ENABLED and (os.environ.get("STUDY") or "").strip().lower() not in ("off", "0", "false", "no")
 
@@ -83,7 +90,7 @@ _IGNORED = re.compile(
     r"i (?:just )?(?:told|asked) you|you ignored|hello\?+\s*$)", re.IGNORECASE)
 
 COUNTS = ("wakes", "empty_wakes", "requests", "passed", "cut_off", "sure_who", "unsure_who",
-          "corrections", "repeats", "not_understood", "repaired")
+          "corrections", "repeats", "not_understood", "repaired", "retried", "worked")
 # What an ability is given in someone's own words, not a word to look for in what was heard
 _FREE_TEXT = {"fact", "text", "query", "question", "what", "message", "note", "prompt", "name", "relation", "subject",
               "search", "url", "title", "say", "reason"}
@@ -107,6 +114,21 @@ def repaired(question: str, calls: list) -> str:
                 found.append(f"{name}({key}={value})")
     return ", ".join(found[:3])
 
+
+
+def did(calls: list) -> str:
+    """What he did, in short: "home(device=lamp, power=on)". Only short values, never free text."""
+    out = []
+    for call in calls or []:
+        try:
+            name, args = call
+        except (TypeError, ValueError):
+            continue
+        short = [f"{k}={v}" for k, v in (args or {}).items()
+                 if k not in _FREE_TEXT and isinstance(v, (str, int, float, bool)) and len(str(v).split()) <= 2] \
+            if isinstance(args, dict) else []
+        out.append(f"{name}({', '.join(short[:3])})")
+    return ", ".join(out[:3])
 
 
 def _date(now: float | None = None) -> str:
@@ -138,6 +160,8 @@ class Day:
         self.awake = False
         self.spoke_since_wake = False
         self.previous: tuple[float, str] | None = None   # (when, what was asked): in RAM only
+        self.tries: list[tuple] = []     # (when, what was written down, why nothing came of it, when it was spoken)
+        self.fixes: list[tuple] = []     # (when a try was spoken, what they had really said): for the clip store
 
     def _dir(self) -> Path:
         return (self.folder or memory.MEMORY_DIR) / FOLDER
@@ -160,6 +184,10 @@ class Day:
             self.data["by_hour"] = dict(data.get("by_hour") or {})
             self.data["trouble"] = [t for t in data.get("trouble") or [] if isinstance(t, dict)]
             self.data["turns"] = [t for t in data.get("turns") or [] if isinstance(t, dict)]
+            for key in ("missed", "worked"):
+                if isinstance(data.get(key), dict):
+                    self.data[key] = data[key]
+            self.data["retries"] = [t for t in data.get("retries") or [] if isinstance(t, dict)]
 
     def _save(self) -> None:
         try:
@@ -173,6 +201,46 @@ class Day:
     def _add(self, key: str, now: float) -> None:
         self._open(now)
         self.data["counts"][key] += 1
+
+    def _tried(self, question: str, kind: str | None, calls: list, before, now: float, spoken_at) -> None:
+        """What worked, and what it took. A request he acted on is remembered as a way of asking that works. If
+        tries came just before it that led to nothing (let pass, not understood, answered with nothing done, or the
+        wrong thing done and then corrected), they were tries at this: the chain is kept for the night, and each
+        try's true words are what finally worked (fixed())."""
+        done = did(calls)
+        safe = self.keep_words and not memory.sensitive(question)
+        if not done or kind == "not_understood":
+            if kind == "not_understood" or len(question.split()) <= WORKED_WORDS:
+                self.tries.append((now, question, "not understood" if kind == "not_understood"
+                                   else "answered, but nothing done", spoken_at))
+            return
+        tries = list(self.tries)
+        if kind == "correction" and before is not None and now - before[0] <= TRY_S and not tries:
+            tries = [(before[0], before[1], "the wrong thing done, then corrected", None)]
+        self.tries = []
+        if tries:
+            self._add("retried", now)
+            # (a short question he simply answered may have been just that: the night's study may judge it a try,
+            # but its clip isn't relabelled on a guess)
+            self.fixes += [(t[3], question) for t in tries if t[3] is not None and safe and not t[2].startswith("answered")]
+            del self.fixes[:-20]
+            if safe and len(self.data.setdefault("retries", [])) < MAX_RETRIES:
+                self.data["retries"].append({
+                    "at": time.strftime("%H:%M", time.localtime(now)), "worked": question[:MAX_CHARS], "did": done[:MAX_CHARS],
+                    "tries": [{"said": t[1][:MAX_CHARS], "why": t[2]} for t in tries[-4:] if not memory.sensitive(t[1])]})
+        if kind in (None, "repeat", "correction") and safe and len(question.split()) <= WORKED_WORDS:
+            self._add("worked", now)
+            worked = self.data.setdefault("worked", {})
+            key = memory._norm(_CORRECTION.sub("", question).strip(" ,.")) or memory._norm(question)
+            if key in worked or len(worked) < MAX_WORKED:
+                worked[key] = {"did": done[:MAX_CHARS], "n": int((worked.get(key) or {}).get("n", 0)) + 1}
+
+    def fixed(self) -> list[tuple]:
+        """(when a sentence was spoken, what they had really said), once each: tries that a later request put right.
+        main.py gives them to the clip store, so the sound of a misheard sentence gets its true words."""
+        with self.lock:
+            out, self.fixes = self.fixes, []
+        return out
 
     def missed(self, kind: str, n: int = 1, now: float | None = None) -> None:
         """Something he missed, from the part that noticed: one of MISSED. A number for the night's study, by the
@@ -226,7 +294,8 @@ class Day:
                 self._save()
 
     def turn(self, speaker: str | None, question: str, reply: str, passed: bool = False, cut_off: bool = False,
-             now: float | None = None, numbers: dict | None = None, calls: list | None = None) -> str | None:
+             now: float | None = None, numbers: dict | None = None, calls: list | None = None,
+             spoken_at: float | None = None) -> str | None:
         """One thing said to him and what came of it. Returns the kind of trouble it was, if any."""
         if not ENABLED or not (question or "").strip() or question.lstrip().startswith("("):
             return None   # (a note from the brain itself: not something said to him)
@@ -238,8 +307,10 @@ class Day:
             if _IGNORED.search(question) and len(question.split()) <= 12:
                 hours = self.data.setdefault("missed", {}).setdefault("said_ignored", {})
                 hours[str(time.localtime(now).tm_hour)] = hours.get(str(time.localtime(now).tm_hour), 0) + 1
+            self.tries = [t for t in self.tries if now - t[0] <= TRY_S]
             if passed:
                 self._add("passed", now)
+                self.tries.append((now, question, "taken as not for him, or as senseless", spoken_at))
                 self._save()
                 return None
             self._add("requests", now)
@@ -255,7 +326,8 @@ class Day:
             did = "" if kind else repaired(question, calls or [])
             if did:
                 kind = "repaired"       # it went right, but only because he guessed past a wrong word
-            self.previous = (now, question)
+            before, self.previous = self.previous, (now, question)
+            self._tried(question, kind, calls or [], before, now, spoken_at)
             if kind:
                 self._add({"correction": "corrections", "repeat": "repeats"}.get(kind, kind), now)
                 if self.keep_words and len(self.data["trouble"]) < MAX_TROUBLE \
@@ -276,12 +348,19 @@ his day and the exchanges that went wrong. Work out what he should do differentl
   "self": [{{"text": "one line Rocky would say about himself, in the first person, at most 25 words",
             "because": "what happened today that it comes from, at most 15 words",
             "revises": "the id of a line he already has that this replaces, or empty"}}],
+  "first_try": [{{"said": "what was written down at a first try", "meant": "what they were really saying",
+                 "why": "not_heard | written_wrong | not_for_him | too_slow | wrong_action | unclear"}}],
   "questions": [{{"ask": "one short question Rocky could ask the people at home, in plain words, at most 20 words",
                  "why": "what their answer would let him do better, at most 15 words"}}]}}
 Rules:
 - lessons: only what the exchanges below clearly show, at most 3. None if nothing is clear: []. Never repeat or \
 contradict a lesson he already has; improve on it only if the day shows it was wrong.
 - heard_as: only when a correction, a repeat or a "repaired" exchange shows the same words were misheard. "repaired" means he did the right thing although the recognizer wrote a word nobody said: what he did is given after "he did", and the wrong word is the one in what they said that sounds like it. Always keep a word of context on both sides ("lamp boil" = "lamp blue", never "boil" = "blue"), so the same word elsewhere stays as it is. At most 3.
+- first_try: one entry for each chain under "Asked more than once before it worked", at most 5: why the first try \
+failed. written_wrong = the recognizer wrote other words than they said (then it is a heard_as pair too, with a word \
+of context); not_for_him = he heard it and let it pass; wrong_action = he did something else; too_slow = they asked \
+again before he answered; not_heard = nothing like it was written down at all; unclear if the chain doesn't show it.
+- What worked is for you to know what goes well: never a lesson to change it.
 - suggestions: at most 2. He never changes anything himself; a person reads these.
 - Nothing about health, money, passwords or codes, and no guesses about people's private lives.
 - What he may have missed: many near misses of the speech detector, faint names or unknown faces at the hours \
@@ -314,6 +393,12 @@ What he may have missed (nobody knows for sure; numbers only):
 {missed}
 
 His answers: {answers}
+
+Asked more than once before it worked (tries, then what worked and what he did):
+{retries}
+
+What worked today, as it was said (times):
+{worked}
 
 Exchanges that went wrong ({n}):
 {trouble}"""
@@ -439,6 +524,7 @@ class Study:
         self.lock = threading.Lock()
         self.lessons: list[dict] = []
         self.heard_as: list[dict] = []
+        self.worked: dict[str, dict] = {}   # a way of asking that worked -> {"did", "n", "last"}
         self.questions: list[dict] = []     # what he wants to ask, to get better: {"id", "text", "why", "from", "days"}
         self.asked_today: list = ["", 0]    # (the day, answers that carried a question)
         self.reports: list[dict] = []
@@ -457,6 +543,7 @@ class Study:
             self.lessons = ok(data.get("lessons"), "text")
             self.heard_as = ok(data.get("heard_as"), "heard")
             self.questions = ok(data.get("questions"), "text")
+            self.worked = {str(k): v for k, v in (data.get("worked") or {}).items() if isinstance(v, dict) and v.get("did")}
             self.reports = ok(data.get("reports"), "date")
             self.loaded = True
         self._move_lessons()
@@ -478,7 +565,7 @@ class Study:
         self._dir().mkdir(parents=True, exist_ok=True)
         tmp = self._dir() / (LESSONS + ".part")
         tmp.write_text(json.dumps({"lessons": self.lessons, "heard_as": self.heard_as, "questions": self.questions,
-                                   "reports": self.reports},
+                                   "worked": self.worked, "reports": self.reports},
                                   indent=1, ensure_ascii=False))
         tmp.replace(self._dir() / LESSONS)
 
@@ -528,9 +615,11 @@ class Study:
             return None
         counts = day.get("counts") or {}
         trouble = [t for t in day.get("trouble") or [] if isinstance(t, dict)][:MAX_TROUBLE]
-        if trouble:   # the words have been read: they go now, the counts stay until tidy()
+        retries = [r for r in day.get("retries") or [] if isinstance(r, dict) and r.get("worked")][:MAX_RETRIES]
+        worked = {k: v for k, v in (day.get("worked") or {}).items() if isinstance(v, dict) and v.get("did")}
+        if trouble or retries or worked:   # the words have been read: they go now, the counts stay until tidy()
             try:
-                path.write_text(json.dumps(dict(day, trouble=[]), indent=1))
+                path.write_text(json.dumps(dict(day, trouble=[], retries=[], worked={}), indent=1))
             except OSError:
                 pass
         report = {"date": date, "at": now or time.time(), "score": plain_score(counts), "counts": counts,
@@ -538,7 +627,7 @@ class Study:
                              if k in MISSED},
                   "lessons": [], "heard_as": [], "suggestions": [], "self": []}
         data: dict = {}
-        if int(counts.get("requests", 0)) or trouble or report["missed"]:   # an empty day isn't worth a call
+        if int(counts.get("requests", 0)) or trouble or retries or report["missed"]:   # an empty day isn't worth a call
             with self.lock:
                 texts = [x["text"] for x in self.lessons]
             # (and those in his long memory, where study's go too: memory.py. A private one stays out)
@@ -553,6 +642,11 @@ class Study:
                     self="\n".join(f"- {n['id']}: {n['text']}" for n in self_notes()) or "- nothing yet",
                     happened=happened(date) or "- nothing kept", lessons=have, date=date, counts=_day_lines(counts), hours=hours or "none", n=len(trouble),
                     answers=answers_line(day.get("turns") or []), missed=missed_lines(day.get("missed")),
+                    retries="\n".join(
+                        "- " + "; then ".join(f"\"{t.get('said', '')}\" ({t.get('why', '')})" for t in r.get("tries") or [])
+                        + f"; then \"{r['worked']}\" worked: he did {r.get('did', '')}" for r in retries) or "- none",
+                    worked="\n".join(f"- \"{k}\" -> {v['did']} ({v.get('n', 1)})" for k, v in
+                                     sorted(worked.items(), key=lambda x: -int(x[1].get("n", 1)))[:20]) or "- nothing kept",
                     trouble=talk)))
             except Exception as e:   # no internet, no key: the counts still make a report
                 print(f"(study: the model couldn't be asked: {type(e).__name__})")   # never the words
@@ -590,6 +684,20 @@ class Study:
             del self.heard_as[:max(0, len(self.heard_as) - MAX_HEARD_AS)]
             report["suggestions"] = [s for s in (clean(x, 240) for x in (data.get("suggestions") or [])[:2])
                                      if s and not memory.sensitive(s)]
+            report["first_try"] = []
+            for f in (data.get("first_try") or [])[:5]:
+                if not isinstance(f, dict):
+                    continue
+                said, meant, why = clean(f.get("said"), 80), clean(f.get("meant"), 80), clean(f.get("why"), 20)
+                if meant and why in WHY_FIRST and not memory.sensitive(said + " " + meant):
+                    report["first_try"].append({"said": said, "meant": meant, "why": why})
+            report["retried"] = len(retries)
+            for key, v in worked.items():       # ways of asking that worked, kept for good (no model needed)
+                old = self.worked.get(key) or {}
+                self.worked[key] = {"did": str(v["did"])[:MAX_CHARS], "n": int(old.get("n", 0)) + int(v.get("n", 1)),
+                                    "last": date}
+            for key in sorted(self.worked, key=lambda k: (self.worked[k]["n"], self.worked[k]["last"]))[:max(0, len(self.worked) - WORKED_KEEP)]:
+                del self.worked[key]
             report["questions"] = []
             for q in (data.get("questions") or [])[:2]:
                 if not isinstance(q, dict):
@@ -629,13 +737,18 @@ class Study:
             lessons = self.lessons[-PROMPT_LESSONS:]
             heard = self.heard_as[-PROMPT_LESSONS:]
             last = self.reports[-1] if self.reports else None
-        if not lessons and not heard and not last:
+            worked = sorted(((k, v) for k, v in self.worked.items() if int(v.get("n", 0)) >= 2),
+                            key=lambda x: -int(x[1]["n"]))[:PROMPT_WORKED]
+        if not lessons and not heard and not last and not worked:
             return ""
         lines = ["", "", "What you learned from your own mistakes (you study your day each night; follow these):"]
         lines += [f"- {x['text']}" for x in lessons]
         if heard:
             lines.append("- Your ears often get these wrong. When you hear the first, they very likely said the second: "
                          + "; ".join(f"\"{x['heard']}\" = \"{x['meant']}\"" for x in heard) + ".")
+        if worked:
+            lines.append("- These went right before, said this way. When you hear one, or something that sounds like it, "
+                         "do the same: " + "; ".join(f"\"{k}\" = {v['did']}" for k, v in worked) + ".")
         if last:
             lines.append(f"- Your last study note ({last['date']}): {last['score']} Say it only if someone asks how you "
                          "did or what you learned.")
@@ -670,7 +783,7 @@ class Study:
     def status(self) -> dict:
         with self.lock:
             return {"on": ENABLED, "lessons": list(self.lessons), "heard_as": list(self.heard_as),
-                    "questions": list(self.questions),
+                    "questions": list(self.questions), "worked": dict(self.worked),
                     "reports": self.reports[-7:]}
 
 
