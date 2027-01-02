@@ -1054,6 +1054,28 @@ async def track_ability(args: dict) -> tuple:
 times_put_to_sleep = 0   # so an answer that was under way doesn't wake him up again as it ends
 
 
+_falling: int | None = None     # falling asleep since this many wakes (_wakes)
+_dozing_since = -1              # ... and the last time he did
+
+
+def _only_once(fall_asleep):
+    """Told to sleep, he's no longer awake, which doze_loop() takes for dozing off. That second call does nothing, or it
+    would put him to sleep before his head is back (2027-01-01)."""
+    async def once() -> None:
+        global _falling, _dozing_since, times_put_to_sleep
+        if _falling == _wakes or (_dozing_since == _wakes and (
+                _dozing is not None and not _dozing.done() or tracker is not None and tracker.asleep)):
+            times_put_to_sleep += 1
+            return
+        _falling = _dozing_since = _wakes
+        try:
+            await fall_asleep()
+        finally:
+            _falling = None
+    return once
+
+
+@_only_once
 async def fall_asleep() -> None:
     """Everything that goes with sleep: face tracking off and the head back to center (the robot centers it on
     `asleep` and its servos go quiet once they settle there), then eyes shut and the clock screen."""
@@ -1107,12 +1129,17 @@ HOME_CHECK_S = 14.0      # at most this long, to see whether his head came back 
 HOME_BREAK_S = 4.5       # not back yet: once more after this (the robot drives the motor for 1.5 s more, then it's off)
 HOME_RESTS = (6.0, 15.0, 40.0)   # still turned away, asleep by now: again after each of these (s)
 HOME_FROM = 20.0         # ... if it was turned at least this far (deg)
+STILL_S = 3.0            # a turn under way may take this long to end: only then can a picture from there be compared
 FRESH_PICTURE_S = 1.0    # he waits this long for one
 HOME_PICTURE_S = 10.0    # ... and the picture to compare with is at most this old, if he hasn't moved since
 
 
 async def _fresh_picture() -> None:
-    """A picture to compare with, if the last one is old (a sharp still stops the stream for a while)."""
+    """A picture to compare with, if the last one is old (a sharp still stops the stream for a while) or his head is
+    still turning."""
+    wakes, until = _wakes, time.time() + STILL_S
+    while time.time() < until and _wakes == wakes and (not tracker.view.still or tracker.turn_failed() is None):
+        await asyncio.sleep(0.05)
     until = time.time() + FRESH_PICTURE_S
     if time.time() - tracker.view.at > 1.0:
         await send_camera_rate()

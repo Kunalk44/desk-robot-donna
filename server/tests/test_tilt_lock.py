@@ -92,7 +92,7 @@ class TiltLockTests(unittest.TestCase):
             asyncio.run(go())
             self.assertEqual(self.socket.moves().count(("tilt", 0)), levels, (start, stays))
 
-    def asleep_from(self, start=-91.0, age=0.4, fresh=True, lost=0, wakes=False):
+    def asleep_from(self, start=-91.0, age=0.4, fresh=True, lost=0, wakes=False, moving=0.0):
         """What the log says when he goes to sleep. age: of each picture as it arrives."""
         self.socket.got.clear()
         now, out = [1000.0], io.StringIO()
@@ -106,10 +106,14 @@ class TiltLockTests(unittest.TestCase):
         self.slept = t
 
         def look():
-            there = self.socket.moves().count(("pan", 0)) > lost and now[0] - age >= 1000.0 + 0.9
-            t.view = View(t.view.seq + 1, now[0], True, gray=0.0 if there else start, taken=now[0] - age)
+            there = self.socket.moves().count(("pan", 0)) > lost and now[0] - age >= 1000.0 + 0.9 + moving
+            t.view = View(t.view.seq + 1, now[0], now[0] >= 1000.0 + moving, gray=0.0 if there else start,
+                          taken=now[0] - age)
+
+        real_sleep = asyncio.sleep
 
         async def sleep(seconds):
+            await real_sleep(0)                      # (whoever else is at work gets a turn)
             now[0] += seconds
             if fresh:
                 look()                           # (else his camera sends nothing)
@@ -140,6 +144,22 @@ class TiltLockTests(unittest.TestCase):
                            ({"fresh": False}, "can't check that his head comes back from about -91: his last picture is too old"),
                            ({"wakes": True}, "awake again before it was clear")):
             self.assertIn(says, self.asleep_from(**case), case)
+
+    def test_told_to_sleep_he_goes_to_sleep_once(self):
+        """2027-01-01, 20:55: doze_loop() put him to sleep a second time while his head was still on its way."""
+        asleep = main.fall_asleep
+
+        async def twice():
+            await asleep()
+            await asyncio.gather(asleep(), asleep())
+        with mock.patch.object(main, "fall_asleep", twice):
+            said = self.asleep_from()
+        self.assertEqual(said.count("first his head back"), 1, said)
+        self.assertEqual([m["type"] for m in self.socket.got if m["type"] in ("pan", "asleep")], ["pan", "asleep"])
+        self.assertIsNone(self.slept.unsure)
+
+    def test_a_turn_under_way_ends_before_he_looks_where_he_is(self):
+        self.assertIn("came back to the middle from about -91\n", self.asleep_from(moving=1.5))
 
     def test_late_pictures_of_the_old_view_dont_count(self):
         """They arrive after he's back, but were taken before: that's no reason to say that he's stuck."""
