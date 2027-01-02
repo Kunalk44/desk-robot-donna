@@ -467,7 +467,7 @@ class OverAShowTests(Listening):
         for turned, unsure in ((9, True), (1, True)):
             self.say("Hey Rocky, hello.", 0.025, wait=30)
             self.assertFalse(main._unsure)
-            self.assertTrue(self.counted("The other one of?", 0.02, wait=2, turned=turned))
+            self.assertTrue(self.counted("The other one?", 0.02, wait=2, turned=turned))
             self.assertTrue(main._unsure)
 
     def test_going_to_sleep_oneself_does_not_put_him_to_sleep(self):

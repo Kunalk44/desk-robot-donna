@@ -66,16 +66,31 @@ class SegmenterSensitivityTests(unittest.TestCase):
         turns = self.feed(0.05, self.segmenter.pause_chunks)
         self.assertEqual(len(turns), 1)
         self.assertFalse(self.segmenter.speaking)
+        self.segmenter._more_until = 0.0        # (right after a turn it does: they may go on)
         self.feed(0.3, 20)
         self.assertFalse(self.segmenter.speaking)
 
     def test_a_breath_after_his_name(self):
-        sure = type("Judge", (), {"last_ms": 0.0, "complete_probability": lambda self, sound: 0.9})()
+        sure = type("Judge", (), {"last_ms": 0.0, "complete_probability": lambda self, sound: 0.97})()
         for why, name, pause, turns in (("his name, a breath, the request", True, 18, 1), ("his name, and nothing for long", True, 40, 2),
                                         ("something else", False, 18, 2)):
             self.segmenter.judge, self.segmenter.only_name = sure, lambda sound: name
             got = self.feed(0.9, 15) + self.feed(0.0, pause) + self.feed(0.9, 50) + self.feed(0.0, 60)
             self.assertEqual(len(got), turns, why)
+
+    def test_in_doubt_he_waits_a_little_longer(self):
+        """"Can you look?" p=0.70, and "Cheap, quiet, air purifiers." p=0.92: both went on."""
+        for p, pause, turns in ((0.92, 18, 1), (0.92, 40, 2), (0.97, 18, 2)):
+            judge = type("Judge", (), {"last_ms": 0.0, "complete_probability": lambda self, sound: p})()
+            self.segmenter.judge = judge
+            got = self.feed(0.9, 50) + self.feed(0.0, pause) + self.feed(0.9, 50) + self.feed(0.0, 60)
+            self.assertEqual(len(got), turns, (p, pause))
+
+    def test_going_on_softly_right_after_a_turn(self):
+        self.segmenter.judge = None
+        self.assertEqual(len(self.feed(0.9, 20) + self.feed(0.0, 10)), 1)
+        self.feed(0.32)
+        self.assertTrue(self.segmenter.speaking)
 
     def test_live_threshold_changes_affect_an_open_turn(self):
         self.feed(0.45)
