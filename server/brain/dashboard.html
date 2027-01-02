@@ -2019,11 +2019,13 @@ const FaceKit = (() => {
 
   // ── memory ─────────────────────────────────────────────────────────────
   const HOME = "household";
-  const KIND = { fact: "Fact", like: "Likes", follow_up: "Follow up", date: "Date", lesson: "Lesson", talk: "Talk" };
+  const KIND = { fact: "Fact", like: "Likes", follow_up: "Follow up", date: "Date", lesson: "Lesson", self: "Rocky's own", talk: "Talk" };
   const mem = { who: null, kind: "all", q: "", shown: 12 };
   const same = (a, b) => (a || "").toLowerCase() === (b || "").toLowerCase();
   const monthDay = n => new Date(2000, n.month - 1, n.day).toLocaleDateString([], { month: "long", day: "numeric" });
-  const noteText = n => n.private ? "A private note" : n.text + (n.kind === "date" && n.month ? " (" + monthDay(n) + ")" : "");
+  const noteText = n => n.private ? "A private note" : n.text + (n.kind === "date" && n.month ? " (" + monthDay(n) + ")" : "")
+    + (n.kind === "self" && n.reason ? " (why: " + n.reason + ")" : "")     // his own lines say where they came from
+    + (n.kind === "self" && (n.was || []).length ? " (was: " + n.was.map(w => w.text).join(" / ") + ")" : "");
   const notesOn = (m, name) => m.notes.filter(n => same(n.about, name));
   function forgetNote(id) { act("memory", { delete: id }, "Deleted"); }
 

@@ -20,10 +20,13 @@ class Base(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
         self.addCleanup(self.dir.cleanup)
-        for p in (mock.patch.object(study, "ENABLED", True), mock.patch("builtins.print")):
+        self.folder = Path(self.dir.name)
+        # (long memory off here, so lessons stay in the study's own list, as they do then; MemoryLessons below)
+        for p in (mock.patch.object(study, "ENABLED", True), mock.patch("builtins.print"),
+                  mock.patch.object(memory, "store", memory.Memory(self.folder)),
+                  mock.patch.object(memory, "ENABLED", False)):
             p.start()
             self.addCleanup(p.stop)
-        self.folder = Path(self.dir.name)
         self.day = Day(self.folder, keep_words=True)
         self.study = Study(self.folder)
         self.study.load()
@@ -270,5 +273,131 @@ class TogetherTests(unittest.TestCase):
         asked.assert_called_once_with("Alex")
 
 
+
+
+class MemoryLessons(Base):
+    """With long memory on, lessons live there (notes of kind "lesson"), in one list with its dashboard delete."""
+
+    def test_a_nights_lessons_go_into_long_memory(self):
+        with mock.patch.object(memory, "ENABLED", True):
+            self.day.turn("Alex", "no, wrong", "Sorry.", now=NOON)
+            report = self.study.run(lambda p: json.dumps({"lessons": ["Use the home ability for cozy mode"]}),
+                                    "2027-01-04", NOON + 86400)
+        self.assertEqual(self.study.lessons, [])
+        kept = memory.store.select(kind="lesson")
+        self.assertEqual([(n["text"], n["about"], n["source"]) for n in kept],
+                         [("Use the home ability for cozy mode", memory.HOUSEHOLD, "study")])
+        self.assertEqual(report["lessons"][0]["id"], kept[0]["id"])
+
+    def test_older_lessons_move_over_once(self):
+        self.study.lessons = [{"id": "x1", "text": "Say less at night", "from": "2027-01-03", "created": NOON}]
+        self.study._save()
+        with mock.patch.object(memory, "ENABLED", True):
+            again = Study(self.folder)
+            again.load()
+        self.assertEqual(again.lessons, [])
+        self.assertEqual([n["text"] for n in memory.store.select(kind="lesson")], ["Say less at night"])
+        self.assertNotIn("Say less at night", (self.folder / "study" / study.LESSONS).read_text())
+
+
+class GrowsIntoMemory(Base):
+    """The night's lines about himself, through memory.py's real page (kind "self")."""
+
+    def test_new_and_changed_lines(self):
+        with mock.patch.object(memory, "ENABLED", True), mock.patch.object(study, "SELF", True):
+            kept = study.grow([{"text": "Rain on the window is my favorite sound", "because": "said so twice"}],
+                              "2027-01-04")
+            self.assertEqual(len(kept), 1)
+            mine = memory.store.select(about=memory.ROCKY, kind="self")
+            self.assertEqual(mine[0]["reason"], "2027-01-04: said so twice")
+            kept = study.grow([{"text": "Rain is good, snow is better", "because": "first snow today",
+                                "revises": mine[0]["id"]}], "2027-01-05")
+            self.assertEqual(kept[0]["was"], "Rain on the window is my favorite sound")
+            now = memory.store.select(about=memory.ROCKY, kind="self")[0]
+            self.assertEqual((now["text"], [w["text"] for w in now["was"]]),
+                             ("Rain is good, snow is better", ["Rain on the window is my favorite sound"]))
+            self.assertIn("Rain is good, snow is better", memory.store.prompt(memory.Context(None, [])))
+
+
 if __name__ == "__main__":
     unittest.main()
+
+
+class FakePage:
+    """Memory's side of the "who I am" page, as agreed: select, add(kind="self", reason=...), revise."""
+    def __init__(self):
+        self.page = [{"id": "aa11", "text": "I like jazz on Sundays.", "about": "rocky", "kind": "self"}]
+        self.added, self.revised = [], []
+
+    def select(self, about=None, kind=None):
+        return [dict(n) for n in self.page if (about is None or n["about"] == about) and (kind is None or n["kind"] == kind)]
+
+    def add(self, text, about, source="told", kind="fact", reason=None, **_):
+        note = {"id": f"n{len(self.added)}", "text": text, "about": about, "kind": kind, "reason": reason}
+        self.added.append(note)
+        return "kept", note
+
+    def revise(self, note_id, text, reason):
+        self.revised.append((note_id, text, reason))
+        return {"id": note_id, "text": text}
+
+
+class WhoHeBecomes(unittest.TestCase):
+    def setUp(self):
+        self.page = FakePage()
+        for target, name, value in ((study, "SELF", True), (study.memory, "ROCKY", "rocky")):
+            p = mock.patch.object(target, name, value, create=True)
+            p.start()
+            self.addCleanup(p.stop)
+        for name in ("select", "add", "revise"):
+            p = mock.patch.object(study.memory.store, name, getattr(self.page, name), create=True)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_a_new_line_is_kept_with_where_it_came_from(self):
+        kept = study.grow([{"text": "I think the lamp looks best in amber.", "because": "they kept it amber all evening"}],
+                          "2027-01-01")
+        self.assertEqual(len(kept), 1)
+        self.assertEqual(self.page.added[0]["kind"], "self")
+        self.assertEqual(self.page.added[0]["about"], "rocky")
+        self.assertEqual(self.page.added[0]["reason"], "2027-01-01: they kept it amber all evening")
+
+    def test_at_most_two_a_night(self):
+        kept = study.grow([{"text": f"Opinion number {i} of mine.", "because": "today"} for i in range(5)], "2027-01-01")
+        self.assertEqual(len(kept), 2)
+
+    def test_a_changed_mind_revises_the_old_line(self):
+        kept = study.grow([{"text": "I like jazz any evening.", "because": "asked for on a Tuesday", "revises": "aa11"}],
+                          "2027-01-01")
+        self.assertEqual(self.page.revised, [("aa11", "I like jazz any evening.", "2027-01-01: asked for on a Tuesday")])
+        self.assertEqual(kept[0]["was"], "I like jazz on Sundays.")
+        self.assertEqual(self.page.added, [])
+
+    def test_an_unknown_id_changes_nothing(self):
+        self.assertEqual(study.grow([{"text": "Something else.", "because": "today", "revises": "zz99"}], "2027-01-01"), [])
+        self.assertEqual(self.page.added + self.page.revised, [])
+
+    def test_nothing_about_them_as_a_couple_or_a_side_between_them(self):
+        for text in ("I think Alex should listen to Sandra more.", "Their marriage is a happy one.",
+                     "Sandra was right about the heating.", "They argue about the TV."):
+            self.assertEqual(study.grow([{"text": text, "because": "today"}], "2027-01-01"), [], text)
+        self.assertEqual(self.page.added, [])
+
+    def test_nothing_without_a_source_or_twice(self):
+        self.assertEqual(study.grow([{"text": "I like rain."}], "2027-01-01"), [])
+        self.assertEqual(study.grow([{"text": "i like jazz on sundays", "because": "again"}], "2027-01-01"), [])
+
+    def test_off_or_no_page_in_memory_means_no_change(self):
+        with mock.patch.object(study, "SELF", False):
+            self.assertEqual(study.grow([{"text": "I like rain.", "because": "today"}], "2027-01-01"), [])
+        with mock.patch.object(study.memory, "ROCKY", None, create=True):
+            self.assertEqual(study.grow([{"text": "I like rain.", "because": "today"}], "2027-01-01"), [])
+            self.assertEqual(study.self_notes(), [])
+
+    def test_only_that_days_summaries_and_never_a_private_one(self):
+        day = datetime.datetime(2027, 1, 1, 20).timestamp()
+        rows = [{"text": "They played a quiz with him.", "at": day},
+                {"text": "A surprise is planned.", "at": day, "private": True},
+                {"text": "The day before.", "at": day - 86400}]
+        with mock.patch.object(study.memory.store, "summaries", rows):
+            self.assertEqual(study.happened("2027-01-01"), "- They played a quiz with him.")
