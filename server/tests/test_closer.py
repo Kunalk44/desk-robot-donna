@@ -613,6 +613,13 @@ class RecognizerTests(unittest.TestCase):
 class WaitTests(unittest.TestCase):
     """main.py: a question about seeing waits for a still that's being looked at; a hello waits for a pause."""
 
+    def test_none_while_he_cools_down(self):
+        with mock.patch.object(main, "cooling", mock.Mock(active=True), create=True), \
+                mock.patch.object(main.eyes, "temperature", 50.0):
+            self.assertEqual((main.closer_look_budget(), main.closer_look_allowed()), (0, False))
+            main.cooling.active = False
+            self.assertEqual(main.closer_look_budget(), 3)
+
     def test_waits_for_who_is_in_the_picture(self):
         t = mock.Mock()
         t.closer.busy.side_effect = [True, True, False]

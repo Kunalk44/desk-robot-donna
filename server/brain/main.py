@@ -2283,9 +2283,14 @@ def ask_closer_look(size: str) -> None:
     asyncio.run_coroutine_threadsafe(send_to_robot({"type": "snapshot", "size": size}), main_loop)
 
 
+def cooling_down() -> bool:
+    """He's resting because he got too hot (brain/cooling.py, if this version has it)."""
+    return bool(getattr(globals().get("cooling"), "active", False))
+
+
 def closer_look_allowed() -> bool:
     """Not while anyone speaks: sending a still holds up the sound for a moment, his voice and theirs."""
-    return (robot_socket is not None and not speaking_now() and not thinking and not camera_pace.hot
+    return (robot_socket is not None and not speaking_now() and not thinking and not camera_pace.hot and not cooling_down()
             and not (ears is not None and (ears.hearing or ears.transcribing))
             and (time.time() < awake_until or facing_someone() or (finder is not None and finder.active))
             and not (dancer is not None and dancer.dancing) and time.time() - snapshot_asked_at > 1.5)
@@ -2293,6 +2298,8 @@ def closer_look_allowed() -> bool:
 
 def closer_look_budget() -> int:
     """How many sharp stills a minute: they warm him."""
+    if cooling_down():
+        return 0
     warm = eyes.temperature or 0.0
     return next((n for below, n in config.CLOSER_LOOKS_A_MINUTE if warm < below), 0)
 
@@ -2405,7 +2412,7 @@ def turn_ended() -> None:
     he's awake, and within the minute's few (closer.py): it warms him, and most of what he hears isn't about seeing.
     Asleep, or without one to spare, a question about seeing asks for its own once the words are known (best_picture)."""
     now = time.time()
-    if now < awake_until and not focus.active and tracker is not None and tracker.closer.spare(now):
+    if now < awake_until and not focus.active and not cooling_down() and tracker is not None and tracker.closer.spare(now):
         asyncio.ensure_future(request_snapshot(force=True))
 
 
