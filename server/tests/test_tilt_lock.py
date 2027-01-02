@@ -134,7 +134,7 @@ class TiltLockTests(unittest.TestCase):
 
     def test_the_log_always_says_how_the_check_ended(self):
         for case, says in (({}, "came back to the middle from about -91\n"),
-                           ({"lost": 1}, "from about -91, sent again after 2.5 s of rest"),
+                           ({"lost": 1}, "from about -91, sent again after 4.5 s of rest"),
                            ({"lost": 9}, "giving up"),
                            ({"start": 5.0}, "near the middle already (5)"),
                            ({"fresh": False}, "can't check that his head comes back from about -91: his last picture is too old"),
@@ -149,7 +149,7 @@ class TiltLockTests(unittest.TestCase):
         said = self.asleep_from(age=4.5)
         self.assertIn("no picture shows whether", said)
         self.assertIn("came too late", said)
-        self.assertEqual(self.socket.moves().count(("pan", 0)), 2)           # (once more, to be sure)
+        self.assertEqual(self.socket.moves().count(("pan", 0)), 3)           # (twice more, to be sure)
 
     def test_his_head_comes_back_before_he_sleeps(self):
         """2027-01-01: sent to the middle and put to sleep at once, he stayed turned to the sofa."""
@@ -163,7 +163,7 @@ class TiltLockTests(unittest.TestCase):
         for case in ({"lost": 9}, {"fresh": False}):             # still away, or unknown: he sleeps, then tries again
             self.asleep_from(**case)
             again = order()[order().index(("asleep", True)) + 1:]
-            self.assertEqual(again, [("pan", 0)] * (1 + len(main.HOME_RESTS) * ("lost" in case)), case)
+            self.assertEqual(again, [("pan", 0)] * (1 + len(main.HOME_RESTS) if "lost" in case else 2), case)
             self.assertEqual(round(self.slept.unsure), -91)      # (so he won't learn places by a wrong angle)
         self.assertIn("sent again after 15.0 s of rest", self.asleep_from(lost=4))
         self.assertIsNone(self.slept.unsure)

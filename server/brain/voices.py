@@ -386,6 +386,11 @@ class Recognizer:
             self._done.wait_for(done, timeout=wait)
             return self._turns[started_at] if done() else None
 
+    def so_far(self, started_at: float) -> Turn | None:
+        """The same for a turn that may still go on: what its voice tells by now."""
+        with self._done:
+            return self._turns.get(started_at)
+
     def _last(self) -> Turn | None:
         """The newest turn long enough to tell anything ("yes" after a question doesn't undo who asked it)."""
         with self._done:

@@ -91,12 +91,12 @@ class Bodies:
                  and not any(inside(b, s) >= 1 - STICKS_OUT for s in screens)]
         return sorted(found, key=lambda b: -b[2] * b[3])
 
-    def look(self, img) -> tuple[list[Box], list[Box]]:
-        """(people, screens), for screens.py: all people, also small and faint ones, and those on a screen."""
+    def look(self, img) -> tuple[list[Box], list[Box], list[Box]]:
+        """(people, TVs, laptops), for screens.py: all people, also small and faint ones, and those on a screen."""
         if self._net is None or img is None:
-            return [], []
+            return [], [], []
         out, scale = self._run(img)
-        return self._boxes(out, (0,), FAINT, scale), self._boxes(out, SCREENS, SCREEN_SURE, scale)
+        return (self._boxes(out, (0,), FAINT, scale), *(self._boxes(out, (kind,), SCREEN_SURE, scale) for kind in SCREENS))
 
     def _run(self, img) -> tuple[np.ndarray, float]:
         import cv2

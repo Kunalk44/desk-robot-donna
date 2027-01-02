@@ -402,7 +402,7 @@ class SleepSticksTests(unittest.TestCase):
 
             def think_and_speak(self, *a): pass
 
-            async def play(self, interruptible):
+            async def play(self, interruptible, hold_off=True):
                 if during:
                     await during()
                 return True

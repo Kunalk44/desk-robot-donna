@@ -248,6 +248,21 @@ class StoppingTests(unittest.TestCase):
         self.assertEqual(len(got), 1)
         self.assertLess(robot.audio, 100 * 3200 / 2)
 
+    def test_talk_before_his_first_sound_holds_him_off_only_if_it_may(self):
+        ears = SimpleNamespace(muted=threading.Event(), source="robot", talking=True)
+
+        async def run(hold_off):
+            reply = main.SpokenReply(asyncio.get_running_loop(), main.Timeline(time.time()))
+            reply._speak = mock.AsyncMock()
+            asyncio.get_running_loop().call_later(0.1, reply.audio.put, b"\0" * 320)
+            with mock.patch.object(reply, "_abort", lambda: reply.audio.put(None)):
+                done = await reply.play(hold_off=hold_off)
+            self.assertTrue(reply.interruptible)            # a raised hand stops him either way
+            return done, reply._speak.await_count
+        with mock.patch.multiple(main, ears=ears, _over_show=False, _last_said=None):
+            self.assertEqual(asyncio.run(run(True)), (False, 0))
+            self.assertEqual(asyncio.run(run(False)), (True, 1))
+
     def test_a_hand_held_up_stops_him(self):
         for may, stopped in ((True, 1), (False, 0)):
             reply = SimpleNamespace(interruptible=may, stopped=False, stop_talking=mock.AsyncMock())

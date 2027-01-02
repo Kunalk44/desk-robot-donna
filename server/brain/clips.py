@@ -90,7 +90,7 @@ class Clips:
             self.waiting.pop(key)
 
     # ── from the brain: this one was for him, and he knows whose it is ─────
-    def hold(self, started_at: float | None, print_, text: str = "") -> bool:
+    def hold(self, started_at: float | None, print_, text: str = "", try_: bool = False) -> bool:
         """He answered it but doesn't know whose it was. With a voice print it may wait (its HOLD_S from when it was
         heard) for a sure sentence in the same voice; without one it is dropped now."""
         if started_at is None:
@@ -103,7 +103,29 @@ class Clips:
                 self.waiting.pop(started_at)
                 return False
             held[1]["_print"], held[1]["_text"] = np.asarray(print_, dtype=np.float32), text
+            held[1]["_try"] = bool(try_)   # a sentence he let pass: kept only if a later request shows it was a try (fix)
         return True
+
+    def fix(self, started_at: float | None, meant: str, who: str | None, print_, lives_here: bool,
+            now: float | None = None) -> bool:
+        """A request that worked shows that the sentence at `started_at`, shortly before, was a try at the same
+        thing. If its clip is kept already, it gets its true words. If he had let it pass and it still waits, it is
+        kept now, with those words: only when he is sure who made the later request, they live here, and the try
+        is in the same voice. Otherwise it stays as it was (and goes when its time is up)."""
+        meant = " ".join((meant or "").split())[:200]
+        if started_at is None or not meant or memory.sensitive(meant):
+            return False
+        with self.lock:
+            held = self.waiting.get(started_at)
+            waits = held is not None and held[1].get("_try") and held[1].get("_print") is not None
+        if not waits:
+            return self.correct(started_at, meant)
+        if print_ is None or not who or not lives_here:
+            return False
+        mine = np.asarray(print_, dtype=np.float32)
+        if held[1]["_print"].shape != mine.shape or float(held[1]["_print"] @ mine) < SAME_VOICE:
+            return False
+        return self.keep(started_at, who, lives_here, "", now, by="a try, put right by a later request", meant=meant)
 
     def settle(self, who: str, print_, lives_here: bool, now: float | None = None) -> int:
         """He is sure `who` just spoke, in this voice: answered sentences still waiting that sound the same are
@@ -115,12 +137,12 @@ class Clips:
         with self.lock:
             self._drop_old(now)
             same = [k for k, (_, info, _) in self.waiting.items()
-                    if info.get("_print") is not None and info["_print"].shape == mine.shape
+                    if info.get("_print") is not None and not info.get("_try") and info["_print"].shape == mine.shape
                     and float(info["_print"] @ mine) >= SAME_VOICE]
         return sum(self.keep(k, who, lives_here, "", now, by="the same voice as a sure sentence") for k in same)
 
     def keep(self, started_at: float | None, who: str | None, lives_here: bool, text: str = "",
-             now: float | None = None, by: str = "sure") -> bool:
+             now: float | None = None, by: str = "sure", meant: str = "") -> bool:
         """He answered the sentence that began at `started_at`, and is sure `who` said it. Queued for writing if
         they live here and it isn't sensitive; in every other case the sound is dropped now."""
         if started_at is None:
@@ -136,7 +158,7 @@ class Clips:
             return False
         meta = {"who": who, "at": started_at, "seconds": round(len(sound) / RATE, 2),
                 "level": info.get("level"), "score": info.get("score"), "written": info.get("written") or "",
-                "text": info.get("text") or text or "", "how": info.get("how") or "", "meant": "", "by": by}
+                "text": info.get("text") or text or "", "how": info.get("how") or "", "meant": meant, "by": by}
         self.jobs.put((sound, meta, now or time.time()))
         if self.threaded:
             self._start()

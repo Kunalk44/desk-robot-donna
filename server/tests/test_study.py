@@ -480,3 +480,166 @@ class TheNightsModel(unittest.TestCase):
         with mock.patch.object(self.main.config, "STUDY_MODEL", ""):
             self.main._ask_for_study("p")
         self.assertEqual([c["model"] for c in self.calls], ["everyday"])
+
+
+class WhatHeMissed(Base):
+    def test_a_miss_is_a_number_by_the_hour_and_nothing_else(self):
+        self.day.missed("faint_name", now=NOON)
+        self.day.missed("faint_name", now=NOON)
+        self.day.missed("unknown_face", now=NOON)
+        self.day.missed("something_else", now=NOON)
+        self.assertEqual(self.record()["missed"], {"faint_name": {"12": 2}, "unknown_face": {"12": 1}})
+
+    def test_you_did_not_answer_me_is_counted(self):
+        for said in ("Rocky, you didn't answer me", "are you listening?", "hello?"):
+            self.day.turn("Alex", said, "Sorry, here now.", now=NOON)
+        self.day.turn("Alex", "did you hear about the storm coming tomorrow over the whole east coast tonight", "No.", now=NOON)
+        self.assertEqual(self.record()["missed"]["said_ignored"], {"12": 3})
+
+    def test_the_night_is_told_and_a_day_of_only_misses_is_still_studied(self):
+        for _ in range(11):
+            self.day.missed("speech_almost", now=NOON)
+        seen = []
+        r = self.study.run(lambda prompt: seen.append(prompt) or '{"score": "He missed a lot at noon."}', "2027-01-04",
+                           now=NEXT_4AM)
+        self.assertIn("11 times the speech detector nearly took a sound for speech", seen[0])
+        self.assertIn("12h: 11", seen[0])
+        self.assertEqual(r["missed"], {"speech_almost": 11})
+        self.assertEqual(r["score"], "He missed a lot at noon.")
+
+
+class MissesSeenByTheBrain(unittest.TestCase):
+    """main.py's part: which sounds and turns count as missed."""
+    def setUp(self):
+        from brain import main, voices
+        self.main, self.voices = main, voices
+        self.counted = []
+        for p in (mock.patch.object(main.study.day, "missed", lambda kind, *a, **k: self.counted.append(kind)),
+                  mock.patch.object(main, "_log_missed", lambda *a, **k: None), mock.patch.object(main, "_missed_at", 0.0),
+                  mock.patch.object(main, "tracker", None)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_only_a_sound_the_detector_nearly_took_for_speech(self):
+        for seconds, score in ((0.4, 0.34), (0.2, 0.34), (0.6, 0.1), (0.6, 0.45)):
+            self.main.sound_missed((seconds, 0.01, 0.005, score))
+        self.assertEqual(self.counted, ["speech_almost"])
+
+    def turn(self, score):
+        return self.voices.Turn(100.0, 102.0, 1.5, None, self.voices.Guess("Alex", score, False), True)
+
+    def test_no_answer_only_while_awake_and_in_a_voice_like_someone_from_home(self):
+        with mock.patch.object(self.main, "awake_until", 200.0):
+            with mock.patch.object(self.main.voices.recognizer, "turn", lambda *a, **k: self.turn(0.2)):
+                self.main._missed_answer(100.0)
+            self.assertEqual(self.counted, [])
+            with mock.patch.object(self.main.voices.recognizer, "turn", lambda *a, **k: self.turn(0.4)):
+                self.main._missed_answer(100.0)
+                self.assertEqual(self.counted, ["no_answer"])
+                self.main._missed_answer(300.0)         # asleep by then: not a missed answer
+        self.assertEqual(self.counted, ["no_answer"])
+
+
+LAMP_ON = [("home", {"device": "lamp", "power": "on"})]
+
+
+class WhatWorkedAndWhatItTook(Base):
+    def test_a_request_he_acted_on_is_a_way_of_asking_that_works(self):
+        for _ in range(2):
+            self.day.turn("Alex", "Lamp on.", "Lamp is on.", now=NOON, calls=LAMP_ON)
+        self.day.turn("Alex", "what do you think of the weather we have had this whole long week", "Cold.", now=NOON)
+        r = self.record()
+        self.assertEqual(r["worked"], {"lamp on": {"did": "home(device=lamp, power=on)", "n": 2}})
+        self.assertEqual(r["counts"]["worked"], 2)
+
+    def test_tries_before_it_worked_are_a_chain_with_their_true_words(self):
+        self.day.turn("Alex", "lamb one", "", passed=True, now=NOON, spoken_at=11.0)
+        self.day.turn("Alex", "my boss", "Your boss? Who is that?", now=NOON + 10, spoken_at=22.0)
+        self.day.turn("Alex", "lamp on", "Lamp is on.", now=NOON + 20, calls=LAMP_ON, spoken_at=33.0)
+        r = self.record()
+        self.assertEqual(r["counts"]["retried"], 1)
+        self.assertEqual(r["retries"][0]["worked"], "lamp on")
+        self.assertEqual([t["said"] for t in r["retries"][0]["tries"]], ["lamb one", "my boss"])
+        self.assertIn("not for him", r["retries"][0]["tries"][0]["why"])
+        self.assertEqual(self.day.fixed(), [(11.0, "lamp on")])      # "my boss" was answered: may have been meant
+        self.assertEqual(self.day.fixed(), [])
+
+    def test_a_sentence_he_let_pass_that_looks_nothing_like_it_is_only_counted(self):
+        self.day.turn(None, "and that is why the detective never came back", "", passed=True, now=NOON, spoken_at=11.0)
+        self.day.turn("Alex", "lamp on", "Lamp is on.", now=NOON + 20, calls=LAMP_ON, spoken_at=33.0)
+        r = self.record()
+        self.assertEqual((r.get("retries", []), r["counts"]["retried"], r["counts"]["passed_before"]), ([], 0, 1))
+        self.assertEqual(self.day.fixed(), [])
+
+    def test_said_to_him_by_name_it_is_a_try_but_its_clip_is_not_relabelled_unless_alike(self):
+        self.day.turn("Alex", "Rocky, my mom", "", passed=True, now=NOON, spoken_at=11.0)
+        self.day.turn("Alex", "lamp on", "Lamp is on.", now=NOON + 20, calls=LAMP_ON, spoken_at=33.0)
+        self.assertEqual([t["said"] for t in self.record()["retries"][0]["tries"]], ["Rocky, my mom"])
+        self.assertEqual(self.day.fixed(), [])
+
+    def test_a_question_he_did_not_understand_does_not_get_another_questions_words(self):
+        self.day.turn("Alex", "how tall is the tower", "I do not understand.", now=NOON, spoken_at=11.0)
+        self.day.turn("Alex", "lamp on", "Lamp is on.", now=NOON + 20, calls=LAMP_ON, spoken_at=33.0)
+        self.assertEqual(self.day.fixed(), [])
+
+    def test_nothing_that_switches_off_is_done_on_a_likeness(self):
+        self.study.worked = {"lamp off": {"did": "home(device=lamp, power=off)", "n": 5, "last": "2027-01-04"},
+                             "good night": {"did": "home(scene=night)", "n": 5, "last": "2027-01-04"},
+                             "lamp blue": {"did": "home(device=lamp, color=blue)", "n": 2, "last": "2027-01-04"}}
+        line = self.study.prompt()
+        self.assertIn("lamp blue", line)
+        self.assertNotIn("lamp off", line)
+        self.assertNotIn("good night", line)
+
+    def test_something_said_long_before_is_not_a_try(self):
+        self.day.turn("Alex", "lamb one", "", passed=True, now=NOON)
+        self.day.turn("Alex", "lamp on", "Lamp is on.", now=NOON + study.TRY_S + 5, calls=LAMP_ON)
+        self.assertEqual(self.record().get("retries", []), [])
+
+    def test_the_wrong_thing_done_and_then_corrected_is_a_chain_too(self):
+        self.day.turn("Alex", "lamp off", "Lamp is off.", now=NOON, calls=[("home", {"device": "lamp", "power": "off"})])
+        self.day.turn("Alex", "no, I said lamp on", "Lamp is on.", now=NOON + 8, calls=LAMP_ON)
+        r = self.record()
+        self.assertEqual(r["retries"][0]["tries"], [{"said": "lamp off", "why": "the wrong thing done, then corrected"}])
+
+    def test_the_night_says_why_the_first_try_failed_and_keeps_what_worked(self):
+        self.day.turn("Alex", "my boss", "Your boss?", now=NOON)
+        for i in range(2):
+            self.day.turn("Alex", "lamp on", "Lamp is on.", now=NOON + 20 + i, calls=LAMP_ON)
+        seen = []
+        answer = {"score": "ok", "first_try": [{"said": "my boss", "meant": "lamp on", "why": "written_wrong"},
+                                               {"said": "x", "meant": "y", "why": "because"}]}
+        r = self.study.run(lambda prompt: seen.append(prompt) or json.dumps(answer), "2027-01-04", now=NEXT_4AM)
+        self.assertIn('"my boss" (answered, but nothing done); then "lamp on" worked: he did home(device=lamp, power=on)', seen[0])
+        self.assertIn('"lamp on" -> home(device=lamp, power=on) (2)', seen[0])
+        self.assertEqual(r["first_try"], [{"said": "my boss", "meant": "lamp on", "why": "written_wrong"}])
+        self.assertEqual(self.record()["retries"], [])           # the words are gone from the day once studied
+        self.assertEqual(self.record()["worked"], {})
+        self.assertIn('"lamp on" = home(device=lamp, power=on)', self.study.prompt())
+        again = Study(self.folder)
+        again.load()
+        self.assertEqual(again.worked["lamp on"]["n"], 2)
+
+    def test_nothing_sensitive_and_no_words_when_memory_keeps_none(self):
+        day = Day(self.folder, keep_words=False)
+        day.turn("Alex", "my boss", "Your boss?", now=NOON, spoken_at=1.0)
+        day.turn("Alex", "lamp on", "Lamp is on.", now=NOON + 5, calls=LAMP_ON)
+        r = self.record()
+        self.assertEqual((r.get("retries", []), r.get("worked", {}), day.fixed()), ([], {}, []))
+        self.assertEqual(r["counts"]["retried"], 1)
+
+
+class PairsFromRetries(Base):
+    def test_the_phrase_lessons_hear_of_a_pair_only_the_second_day_and_never_for_everything_off(self):
+        from brain import phrases
+        with mock.patch.object(phrases.phrases, "correct", return_value=True) as correct:
+            self.study._seen_twice("cosy mowed", "cozy mode", "2027-01-04")
+            self.study._seen_twice("cosy mowed", "cozy mode", "2027-01-04")
+            correct.assert_not_called()
+            self.study._seen_twice("cosy mowed", "cozy mode", "2027-01-05")
+            correct.assert_called_once_with("cosy mowed", "cozy mode", "")
+            self.study._seen_twice("cosy mowed", "cozy mode", "2027-01-06")
+            self.assertEqual(correct.call_count, 1)
+            for day in ("2027-01-04", "2027-01-05"):
+                self.study._seen_twice("turn every thin of", "turn everything off", day)
+            self.assertEqual(correct.call_count, 1)

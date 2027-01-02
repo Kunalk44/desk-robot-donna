@@ -168,9 +168,9 @@ class ConversationTests(unittest.TestCase):
         self.model.reset_mock()
         held, now = [], time.time()
 
-        async def converse(question, *a, interruptible=True, **k):
+        async def converse(question, *a, hold_off=True, **k):
             self.question = question
-            if len(held) < len(then) and interruptible and (main._last_said is not None or not show):
+            if len(held) < len(then) and hold_off and (main._last_said is not None or not show):
                 held.append(question)
                 return False
             return True
@@ -197,10 +197,35 @@ class ConversationTests(unittest.TestCase):
         self.assertLessEqual(self.joined(talk, show=False)[1], main.JOINS + 1)        # nor others talking on and on
         self.assertEqual(self.joined(talk, room=NEAR)[0], "quiet air purifiers")      # no louder than the show was before
 
+    def test_a_lively_room_cannot_keep_him_from_answering(self):
+        """Talk that all seems to be for him, without a pause long enough: four times and 20 s in a real one."""
+        for gap, times in ((5, 2), (3, 3), (1, 8)):       # (short pieces close together: still the same question)
+            held, now = [], time.time()
+
+            async def converse(question, *a, interruptible=True, hold_off=True, **k):
+                self.assertTrue(interruptible)      # a raised hand still stops him
+                if hold_off and len(held) < 9:
+                    held.append(question)
+                    return False
+                return True
+
+            async def go():
+                main.heard = asyncio.Queue()
+                for i in range(9):
+                    main.heard.put_nowait(("and then we went there", now + gap * i, now + gap * (i + 1), now, NEAR))
+                await main._answer("what should we cook", now, now, now - 2, True)
+            with self.subTest(gap), mock.patch.object(main, "heard", None), mock.patch.object(main, "converse", converse), \
+                    mock.patch.object(main, "_over_show", False), mock.patch.object(main, "_last_said", (now, NEAR)), \
+                    mock.patch.object(main, "_meant", lambda *a: "anything counts"), \
+                    mock.patch.object(main, "_dropped_as_faraway", lambda *a: False):
+                asyncio.run(go())
+                self.assertEqual(len(held), times)
+
     def test_another_voice_is_not_more_of_the_question(self):
-        said = lambda name, score, sure: main.voices.Turn(0, 0, 2, object(), main.voices.Guess(name, score, sure, sure), True)
+        said = lambda name, score, sure: main.voices.Turn(0, 0, 2, np.eye(2)[int(score < 0.2)], main.voices.Guess(name, score, sure, sure), True)
         him, tv, her = said("Alex", 0.6, True), said("Alex", 0.1, False), said("Sandra", 0.6, True)
-        for show, other, joined in ((True, tv, False), (True, her, False), (False, her, False), (True, him, True), (False, tv, True)):
+        for show, other, joined in ((True, tv, False), (True, her, False), (False, her, False), (True, him, True), (False, tv, False),
+                                  (False, tv._replace(seconds=1.0), True)):      # (too little to tell)
             question, _ = self.joined([("Under $200.", NEAR)], show, {-2: him, 1: other})
             self.assertEqual("200" in question, joined, (show, other.guess))
 

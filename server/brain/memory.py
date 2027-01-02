@@ -854,6 +854,8 @@ Most conversations have none: then []. Don't repeat what is already kept (listed
 too much), a note of kind "lesson": a short rule for Rocky in the second person, e.g. "When they say cozy mode, they \
 mean the living room lights". Only when the correction is clear; never blame, never about health or money.
 - Nothing about visitors who aren't one of: {known}. Don't name them in the summary either.
+- Lines of "Someone (not sure who)" may be a visitor's. Nothing personal from them, in the summary or the notes: only what \
+was asked of Rocky or concerns the home.
 - private: true only if it was said as a secret or "just between us"; "private" on the summary likewise.
 - Never keep anything about health, money, passwords or codes, and nothing that sounds like it came from a TV, film \
 or video playing in the room.
@@ -892,6 +894,11 @@ class Notebook:
         with self.lock:
             self.turns.append((speaker, question.strip(), reply.strip()))
             self.last_at = now or time.time()
+
+    def forget_unsure(self) -> None:
+        """There are visitors: what he isn't sure who said may be theirs."""
+        with self.lock:
+            self.turns = [t for t in self.turns if t[0]]
 
     def due(self, now: float | None = None) -> bool:
         now = now or time.time()
