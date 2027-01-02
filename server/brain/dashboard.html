@@ -974,6 +974,7 @@
         <div class="row">
           <div class="choices" role="radiogroup" aria-label="how he looks">
             <label><input type="radio" name="lookhow" value="search" checked> Quick search (seconds, a few cents)</label>
+            <label><input type="radio" name="lookhow" value="shop"> <span>Shop (price, sales, codes, pickup)</span></label>
             <label id="lookbrowse"><input type="radio" name="lookhow" value="browser"> <span>Use his browser (minutes, up to <span id="looklimit">$0.50</span>)</span></label>
           </div>
           <label class="check"><input type="checkbox" id="lookaloud"> Say the answer out loud</label>
@@ -2264,7 +2265,7 @@ const FaceKit = (() => {
       const typical = kind => { const t = items.filter(i => i.kind === kind && !i.why && i.took).map(i => i.took).sort((a, b) => a - b); return t.length ? t[t.length >> 1] : 0; };
       const quick = typical("search"), slow = typical("browser");
       $("webstats").replaceChildren(
-        stat("Right now", now ? (now.kind === "browser" ? "Browsing" : "Searching") : o.on ? "Ready" : "Off", o.browser ? "search and his own browser" : "search only", now),
+        stat("Right now", now ? (now.kind === "browser" ? "Browsing" : now.kind === "shop" ? "Shopping" : "Searching") : o.on ? "Ready" : "Off", o.browser ? "search and his own browser" : "search only", now),
         stat("This week", String(week.length), !week.length ? "no lookups" : week.some(i => i.why) ? week.filter(i => i.why).length + " came up empty" : "all answered"),
         stat("Last 30 days", money(month.reduce((a, i) => a + (i.usd || 0), 0)), "about, on your Anthropic key"),
         stat("Typical wait", quick || slow ? fmtTime(Math.round(quick || slow)) : "–", quick && slow ? "his browser: " + fmtTime(Math.round(slow)) : slow ? "in his browser" : "for a quick search"));
@@ -2341,7 +2342,7 @@ const FaceKit = (() => {
   function drawScreen(i, now) {
     const box = $("screenbody"), out = [];
     $("screen").classList.toggle("busy", !i && !!now);
-    $("screenkind").textContent = i ? (i.kind === "browser" ? "his browser" : "quick search") : now ? (now.kind === "browser" ? "in his browser" : "searching") : "nothing open";
+    $("screenkind").textContent = i ? (i.kind === "browser" ? "his browser" : i.kind === "shop" ? "shopping" : "quick search") : now ? (now.kind === "browser" ? "in his browser" : now.kind === "shop" ? "shopping" : "searching") : "nothing open";
     $("screenmeta").textContent = i ? [dayName(i.at) + ", " + clockOf(i.at), i.took ? fmtTime(Math.round(i.took)) : "", i.usd != null ? "about " + money(i.usd) : ""].filter(Boolean).join("  ·  ") : "";
     if (!i && !now) out.push(el("p", "answer none", "Nothing looked up yet. Type a question above, or ask him out loud."));
     else if (!i) {
@@ -2381,7 +2382,7 @@ const FaceKit = (() => {
     const row = (on, title, sub, go, del) => { const b = button("open", el("span", "", title), go); b.append(el("small", "", sub)); b.setAttribute("aria-current", !!on); return el("li", "", b, del); };
     $("pastnote").textContent = found.length === items.length ? "" : `${found.length} of ${items.length}`;
     box.replaceChildren(...(now && !q ? [row(!pick, now.task, "looking now…", () => { web.pick = null; renderOnline(status); })] : []),
-      ...found.map(i => row(pick && pick.id === i.id, i.task, [dayName(i.at) + ", " + clockOf(i.at), i.why ? "nothing found" : i.kind === "browser" ? "his browser" : "search"].join("  ·  "),
+      ...found.map(i => row(pick && pick.id === i.id, i.task, [dayName(i.at) + ", " + clockOf(i.at), i.why ? "nothing found" : i.kind === "browser" ? "his browser" : i.kind === "shop" ? "shopping" : "search"].join("  ·  "),
         () => { web.pick = i.id; renderOnline(status); }, old ? null : button("x", "×", () => act("online", { do: "delete", id: i.id }, "Deleted"), "Delete this lookup"))));
     if (!box.children.length) box.append(el("li", "", el("p", "empty", items.length ? "Nothing like that." : "No lookups yet.")));
     box.scrollTop = top;

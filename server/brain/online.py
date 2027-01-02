@@ -510,7 +510,7 @@ class Online:
             return {"now": {"since": job.began, **job.live.page(int(payload.get("after") or 0))} if job else None}
         if do == "look":
             task = " ".join(str(payload.get("task") or "").split())[:600]
-            how = "browser" if payload.get("how") == "browser" else "search"
+            how = payload["how"] if payload.get("how") in KINDS else "search"
             if not task:
                 raise ValueError("what should he look up?")
             if not available() or (how == "browser" and not can_browse()):
