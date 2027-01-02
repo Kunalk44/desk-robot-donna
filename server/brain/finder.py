@@ -44,6 +44,7 @@ from .places import REMEMBER_S, Places
 from .tracker import Face, Tracker, View, say
 
 FIRST_PICTURE_S = 3.0     # the camera is off while he sleeps: this long for its first picture
+HOME_S = 1.5              # ... or only this long, to see whether his head is where he thinks
 NEXT_PICTURE_S = 4.5      # (a picture that doesn't change after a turn is given up on after 4 s: tracker.LAG_MAX_S)
 LISTEN_S = 4.0            # looking for them, he waits this long in all for people to finish what they're saying
 NAME_S = 1.2              # a face in view gets this long to be recognized ...
@@ -241,7 +242,21 @@ class Finder:
         try:
             if self.started is not None:
                 await self.started()
+            waited = 0.0                     # nobody saw his head come back before he slept: first look where it is
+            while t.unsure is not None and t.home_from is not None and waited < HOME_S:
+                await self.sleep(0.05)
+                waited += 0.05
             async with self.hold():
+                if t.unsure is not None:
+                    # Still not known. Sent there he ends up there, whether he had come back or not: then it's known.
+                    say(f"(no one knows whether his head came back from {t.unsure:.0f}: he begins there)")
+                    there = abs(t.unsure) / 100 + 0.6        # (if he has to go there)
+                    at = t.pan_in(t.unsure)
+                    servo = config.pan_in(at + math.copysign(t.motion["pan"].play / 2, at))     # (the head stays behind)
+                    t.put(at)
+                    await self.send({"type": "pan", "deg": servo})
+                    t.note_pose(pan=servo, judge=False)
+                    await self.sleep(there)
                 start = (t.pan, t.tilt)
                 seen: list[float] = []       # directions looked in
                 self._bodies, self._empty_looks = [], EMPTY_LOOKS

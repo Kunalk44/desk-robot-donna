@@ -1075,7 +1075,8 @@ async def fall_asleep() -> None:
 _dozing: asyncio.Task | None = None      # (kept, so it isn't thrown away half-way)
 _wakes = 0                               # how often he was woken: going to sleep ends there
 _camera_on_until = 0.0                   # dozing off, but his camera is needed until then
-HOME_CHECK_S = 12.0      # at most this long, to see whether his head came back to the middle
+HOME_CHECK_S = 14.0      # at most this long, to see whether his head came back to the middle
+HOME_BREAK_S = 4.5       # not back yet: once more after this (the robot drives the motor for 1.5 s more, then it's off)
 HOME_RESTS = (6.0, 15.0, 40.0)   # still turned away, asleep by now: again after each of these (s)
 HOME_FROM = 20.0         # ... if it was turned at least this far (deg)
 FRESH_PICTURE_S = 1.0    # he waits this long for one
@@ -1125,8 +1126,9 @@ async def _settle_asleep(high: tuple | None, turned: tuple, wakes: int) -> None:
     await send_to_robot({"type": "asleep", "on": True})
     if not home and turned[0] is not None:
         tracker.home_from = turned               # (the first picture after he wakes may tell)
-    if not home:                                 # not known to be back: once more when the servo has let go
-        await asyncio.sleep(config.TILT_AGAIN_S)
+    # Not known to be back: once more when the servo has let go, and if no picture can tell, again after a longer rest.
+    for rest in () if home else (HOME_BREAK_S,) if home is False else (HOME_BREAK_S, 15.0):
+        await asyncio.sleep(rest)
         if tracker.asleep and _wakes == wakes and abs(tracker.pan) <= 1:
             print("asleep: his head sent to the middle again, to be sure")
             await send_to_robot({"type": "pan", "deg": 0})
@@ -1142,7 +1144,7 @@ async def _settle_asleep(high: tuple | None, turned: tuple, wakes: int) -> None:
         await _level_asleep(*high)
 
 
-async def _home_first(before, start: float, wakes: int, rests: tuple = (0.0, config.TILT_AGAIN_S)) -> bool | None:
+async def _home_first(before, start: float, wakes: int, rests: tuple = (0.0, HOME_BREAK_S)) -> bool | None:
     """Is his head back in the middle? The neck sometimes misses a turn. If the pictures show him where he was, he's sent
     there again, each time after that long a rest (0: it's on its way already). None: they can't tell."""
     for rest in rests:

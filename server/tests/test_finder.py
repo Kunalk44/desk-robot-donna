@@ -221,10 +221,10 @@ class HintTests(unittest.TestCase):
         sim = self.sim([], stuck_at=5)                 # his head doesn't turn
         sim.find()
         self.assertEqual(self.told, [])
-        sim = self.sim([Person("Alex", 0)])            # nobody knows where his head is
+        sim = self.sim([Person("Alex", 20)])           # nobody knows where his head is: he finds that out first
         sim.tracker.unsure = 40.0
         sim.find()
-        self.assertEqual(self.told, [])
+        self.assertAlmostEqual(self.told[0][1], 20, delta=5)
         sim = self.sim([Person("Alex", 0)])            # an error there is no reason not to find them
         sim.finder.searched = lambda *a: 1 / 0
         self.assertEqual(sim.find()[0], "Alex")

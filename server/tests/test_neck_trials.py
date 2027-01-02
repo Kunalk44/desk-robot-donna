@@ -109,6 +109,55 @@ class RestTests(unittest.TestCase):
         self.assertLess(again - back, 7.5)
 
 
+class NeverCameBackTests(unittest.TestCase):
+    """2027-01-01, 19:47: he slept with his head still at the far left, no picture showed it, and he woke believing that he
+    looked ahead. Sent to the far left, nothing moved: "the head didn't turn", and he recognized nobody."""
+
+    def asleep_at_the_far_left(self, people, tells):
+        sim = Sim(people)
+        with contextlib.redirect_stdout(io.StringIO()):
+            sim.turn("pan", -95)
+            sim.tracker.note_pose(pan=-95)
+            sim.run(4)
+        t = sim.tracker
+        before, start = t.view.gray, t.motion["pan"].head
+        t.put(0.0)
+        t.unsure, t.home_from = start, (before, start) if tells else None
+        return sim
+
+    def test_finds_out_where_his_head_is(self):
+        for tells in (True, False):
+            sim = self.asleep_at_the_far_left([Person("Alex", -60)] if tells else [Person("Alex", -95)], tells)
+            sim.finder.memory.last["Alex"] = (-95.0, 15.0, sim.now - 300)
+            found, _ = sim.find()
+            self.assertEqual(found, "Alex", tells)
+            self.assertEqual(sim.tracker.fails, [], tells)
+            self.assertIsNone(sim.tracker.unsure, tells)
+            self.assertLess(abs(sim.tracker.motion["pan"].head - sim.head()), 8, tells)
+
+    def test_nor_if_he_did_come_back_after_all(self):
+        sim = self.asleep_at_the_far_left([Person("Alex", 20)], False)
+        with contextlib.redirect_stdout(io.StringIO()):
+            sim.turn("pan", 0)
+            sim.run(3)
+        found, took = sim.find()
+        self.assertEqual(found, "Alex")
+        self.assertLess(took, 9)
+        self.assertLess(abs(sim.tracker.motion["pan"].head - sim.head()), 8)
+
+    def test_told_to_turn_there_he_is_there_already(self):
+        sim = self.asleep_at_the_far_left([], False)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            sim.run(2)
+            sim.tracker._seen_it = True
+            sim.turn("pan", -95)
+            sim.tracker.note_pose(pan=-95)
+            sim.run(7)
+        self.assertIn("he was at about -91 already", out.getvalue())
+        self.assertEqual((sim.tracker.fails, sim.tracker.pan, sim.tracker.unsure), ([], -95, None))
+
+
 class TrialsTests(unittest.TestCase):
     def test_a_good_neck_passes_and_never_leaves_its_range(self):
         head = Head()

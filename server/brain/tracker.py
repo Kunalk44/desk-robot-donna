@@ -851,6 +851,11 @@ class Tracker:
         want = mv.want - mv.was
         if not self.judging or not mv.sure or abs(want) < 5.0:
             return
+        if self.unsure is not None and abs(real) < 5 and abs(mv.want - self.unsure) < 25:
+            # Nobody saw him come back from there, now he was sent there and nothing moved: he was there all along.
+            say(f"neck: he was at about {self.unsure:.0f} already: he never came back to the middle")
+            self.unsure, self._good_pan, self._move, self._unmoved = None, self.pan, None, 0
+            return
         if abs(want) < 16.0:              # it may all have gone into the play, once
             self._unmoved += 1
             if self._unmoved < 2:
@@ -859,7 +864,8 @@ class Tracker:
         self.fails = [t for t in self.fails if now - t < 1800] + [now]
         # Back to where it really is, so the motor doesn't push and the angles are true again. The robot thinks that its
         # head got there, so it works its way back first, and lets go only after that: the rest begins then.
-        back, meant = self._good_pan if abs(real) < 5 else round(
+        away = self.unsure is not None and abs(real) < 5     # (never seen to have come back from there: he's still there)
+        back, meant = config.pan_in(self.unsure) if away else self._good_pan if abs(real) < 5 else round(
             config.pan_in(mv.was + real - self.offset[0]), 1), self.pan
         rest = max(RESTS[min(len(self.fails), len(RESTS)) - 1],
                    self._way_back(back) + LETS_GO_S + OFF_S)
@@ -945,6 +951,9 @@ class Tracker:
         real = (self._clear(before, gray) or (None,))[0]
         if real is not None:
             return real * -math.copysign(1, start) >= 0.5 * abs(start)
+        across, up = self.measure(before, gray), self.tilted(before, gray)
+        if across is not None and abs(across) < 4 and up is not None and abs(up) < 10:
+            return False             # (people who move fill most of the picture, but what is left of the room is where it was)
         # Nothing in common: that's a big turn, if it isn't the light that changed.
         return True if alike is False and abs(start) > 35 and self.elsewhere(before, gray) else None
 
@@ -1081,6 +1090,7 @@ class Tracker:
             m.advance(now)
         rested = seen_at >= self._late_until and all(m.rested(seen_at - late - 0.1)
                                                      for m in self.motion.values())
+        self._check_home(gray, rested)
         if self.walking:
             still, taken = False, seen_at - late          # the head as it was when this was taken
             head = {axis: m.head_at(taken) for axis, m in self.motion.items()}
@@ -1088,7 +1098,6 @@ class Tracker:
             still = self._settled(gray, seen_at, rested, now, None if taken_at is None else seen_at - late)
             head = {axis: m.head if still or rested else m.head_at(seen_at - late) for axis, m in self.motion.items()}
         self._img, self._taken = img, seen_at - late
-        self._check_home(gray, rested)
         if self._check is not None and rested and still and self._move is None:
             self._judge(self._check, gray, now)
         self._watch_down(gray, seen_at, rested, now)
