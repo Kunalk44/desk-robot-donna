@@ -170,7 +170,7 @@ class ConversationTests(unittest.TestCase):
 
         async def converse(question, *a, interruptible=True, **k):
             self.question = question
-            if len(held) < len(then) and interruptible and (main._last_said is not None or not show):
+            if len(held) < len(then) and interruptible and not main._firm and (main._last_said is not None or not show):
                 held.append(question)
                 return False
             return True
@@ -183,7 +183,7 @@ class ConversationTests(unittest.TestCase):
                 main._last_said = None if guessing else (now, main._more_level(NEAR, now - 2))
                 await main._answer("quiet air purifiers", now, now, now - 2, True)
         with mock.patch.object(main, "heard", None), mock.patch.object(main, "converse", converse), \
-                mock.patch.object(main, "_last_said", None), mock.patch.object(main, "_meant", lambda *a: ""), \
+                mock.patch.object(main, "_last_said", None), mock.patch.object(main, "_firm", False), mock.patch.object(main, "_meant", lambda *a: ""), \
                 mock.patch.object(main, "_background", lambda at: room), \
                 mock.patch.object(main, "_dropped_as_faraway", lambda *a: False), \
                 mock.patch.object(main.voices.recognizer, "turn", lambda at, wait=0: (turns or {}).get(round(at - now))):
@@ -198,9 +198,10 @@ class ConversationTests(unittest.TestCase):
         self.assertEqual(self.joined(talk, room=NEAR)[0], "quiet air purifiers")      # no louder than the show was before
 
     def test_another_voice_is_not_more_of_the_question(self):
-        said = lambda name, score, sure: main.voices.Turn(0, 0, 2, object(), main.voices.Guess(name, score, sure, sure), True)
+        said = lambda name, score, sure: main.voices.Turn(0, 0, 2, np.eye(2)[int(score < 0.2)], main.voices.Guess(name, score, sure, sure), True)
         him, tv, her = said("Alex", 0.6, True), said("Alex", 0.1, False), said("Sandra", 0.6, True)
-        for show, other, joined in ((True, tv, False), (True, her, False), (False, her, False), (True, him, True), (False, tv, True)):
+        for show, other, joined in ((True, tv, False), (True, her, False), (False, her, False), (True, him, True), (False, tv, False),
+                                  (False, tv._replace(seconds=1.0), True)):      # (too little to tell)
             question, _ = self.joined([("Under $200.", NEAR)], show, {-2: him, 1: other})
             self.assertEqual("200" in question, joined, (show, other.guess))
 

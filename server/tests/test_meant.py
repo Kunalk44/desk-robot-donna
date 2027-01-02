@@ -32,7 +32,7 @@ class Listening(unittest.TestCase):
             return True
 
         async def converse(question, *a, keep_up=True, interruptible=True, **k):
-            if self.cut_off and interruptible:
+            if self.cut_off and interruptible and not main._firm:
                 main.heard.put_nowait(self.cut_off.pop(0))
                 return False
             self.answered.append(question)
@@ -49,7 +49,7 @@ class Listening(unittest.TestCase):
                 (main, "music_down", nothing), (main, "_music_talking", mock.AsyncMock(return_value=False)),
                 (main, "ears", FakeEars()), (main, "tracker", self.tracker), (main, "finder", None),
                 (main, "awake_until", 0.0), (main, "_call_until", 0.0), (main, "_call_floor", 0.0),
-                (main, "_crowd_floor", 0.0), (main, "_called_at", 0.0), (main, "_reply_until", 0.0),
+                (main, "_crowd_floor", 0.0), (main, "_called_at", 0.0), (main, "_reply_until", 0.0), (main, "_spoke_from", 0.0), (main, "_firm", False), (main, "_visitors_until", 0.0),
                 (main, "_stopped_him_at", 0.0), (main, "_unsure", False), (main, "_replies", 0), (main, "_asked_until", 0.0), (main, "_answer_turn", -1.0),
                 (main, "_guessing", False), (main, "_in_talk", False), (main, "_named_turn", -1.0), (main, "drawing_until", 0.0),
                 (config, "NEARBY_LEVEL", 0.0), (config, "FOLLOW_UPS", "signs"),
@@ -128,6 +128,41 @@ class MeantTests(Listening):
             self.view.append((self.now + i / 5, False, False))
         self.hear("Hey Rocky, play some jazz.")
         self.assertEqual(self.answered, ["play some jazz."])
+
+    def test_what_others_said_while_he_was_thinking_is_no_reply_to_him(self):
+        self.hear("Hey Rocky, play some jazz.")
+        main._call_until, main._spoke_from, main._reply_until = 0.0, self.now - 1, self.now + 5
+        self.look(4)
+        self.assertEqual(main._meant("did you buy the onions", self.now - 2, self.now - 1.5), "")
+        self.assertEqual(main._meant("and some blues", self.now + 1, self.now + 2), "a reply")
+
+    def test_his_name_told_to_someone_else(self):
+        self.hear("If you say hey Rocky, he wakes up.", "You just say, hey Rocky.", turned=True, face=True)
+        self.assertEqual((self.answered, main.awake_until <= self.now), ([], True))
+        self.hear("Hey Rocky, hello.")
+        main._named_turn = self.now + 1          # (the ears caught it in the middle of the sentence)
+        self.hear("When you say hey Rocky, he looks at you.", turned=True, face=True)
+        self.assertEqual(self.answered, ["hello."])
+        self.hear("Just say hey Rocky. Hey Rocky, play some jazz.")
+        self.assertEqual(self.answered[1:], ["play some jazz."])
+        self.hear("I said, hey Rocky, lamp on!")
+        self.assertEqual(self.answered[2:], ["lamp on!"])
+
+    def test_nothing_of_visitors_is_kept(self):
+        turn = lambda score: main.voices.Turn(1.0, 3.0, 2.0, np.ones(2), main.voices.Guess("Alex", score, False, False), True)
+        book = main.memory.Notebook(main.memory.store)
+        with mock.patch.object(main.memory, "notebook", book), mock.patch.object(main.memory, "SUMMARIES", True), \
+                mock.patch.object(main.voices.recognizer, "turn", lambda at, wait=0: turn(at)), \
+                mock.patch.object(main.memory.store, "may_keep", lambda name: name == "Alex"), \
+                mock.patch.object(main.who.asker, "current", lambda: None):
+            self.assertFalse(main.visitor_spoke(0.3, None))         # not sure who, but no sign of anyone else
+            book.heard("Alex", "I like jazz.", "Good."), book.heard(None, "I work at a bank.", "Good.")
+            self.assertTrue(main.visitor_spoke(0.05, None))
+            self.assertEqual([t[0] for t in book.turns], ["Alex"])  # what nobody in particular said goes, too
+            self.assertTrue(main.visitor_spoke(0.3, None))          # they're here: he keeps only what he's sure of
+            self.assertFalse(main.visitor_spoke(0.3, "Alex"))
+            self.now += main.VISITORS_S + 1
+            self.assertFalse(main.visitor_spoke(0.3, None))
 
     # ── for him ──
     def test_facing_him_needs_no_name_even_much_later(self):

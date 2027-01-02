@@ -319,8 +319,9 @@ class Day:
 
     def turn(self, speaker: str | None, question: str, reply: str, passed: bool = False, cut_off: bool = False,
              now: float | None = None, numbers: dict | None = None, calls: list | None = None,
-             spoken_at: float | None = None) -> str | None:
-        """One thing said to him and what came of it. Returns the kind of trouble it was, if any."""
+             spoken_at: float | None = None, words: bool = True) -> str | None:
+        """One thing said to him and what came of it. Returns the kind of trouble it was, if any. words=False (it may be a
+        visitor's): only the counts."""
         if not ENABLED or not (question or "").strip() or question.lstrip().startswith("("):
             return None   # (a note from the brain itself: not something said to him)
         now = now or time.time()
@@ -335,7 +336,8 @@ class Day:
             if passed:
                 self._add("passed", now)
                 # (mostly the TV or people talking to each other: whether it was a try shows only in what follows)
-                self.tries.append((now, question, "taken as not for him, or as senseless", spoken_at, True))
+                if words:
+                    self.tries.append((now, question, "taken as not for him, or as senseless", spoken_at, True))
                 self._save()
                 return None
             self._add("requests", now)
@@ -352,10 +354,13 @@ class Day:
             if did:
                 kind = "repaired"       # it went right, but only because he guessed past a wrong word
             before, self.previous = self.previous, (now, question)
-            self._tried(question, kind, calls or [], before, now, spoken_at)
+            if words:
+                self._tried(question, kind, calls or [], before, now, spoken_at)
+            else:
+                self.tries = []
             if kind:
                 self._add({"correction": "corrections", "repeat": "repeats"}.get(kind, kind), now)
-                if self.keep_words and len(self.data["trouble"]) < MAX_TROUBLE \
+                if words and self.keep_words and len(self.data["trouble"]) < MAX_TROUBLE \
                         and not memory.sensitive(question) and not memory.sensitive(reply):
                     self.data["trouble"].append({"at": time.strftime("%H:%M", time.localtime(now)), "why": kind,
                                                  "said": question[:MAX_CHARS], "reply": reply[:MAX_CHARS],

@@ -17,6 +17,7 @@ you sound mid-thought he keeps listening.
 from __future__ import annotations
 
 import contextlib
+import itertools
 import queue
 import re
 import sys
@@ -599,12 +600,30 @@ def _wake_pattern() -> re.Pattern:
 _WAKE_RE = _wake_pattern()
 
 
+# "If you say hey Rocky, he wakes up", "just say, hey Rocky": his name told to someone else. ("I said hey Rocky" is a call again.)
+_TOLD = re.compile(r"(?:\b(?:if|when|whenever|once|until|unless|after|before|every time|each time|how)\b[^.!?]*\b(?:say|says|said|saying|yell|call|shout)|"
+                   r"\b(?:you|just|to|can|could|must|should|don't|she|he|they|people|and|then|or) (?:just |only |always )?(?:say|says|saying|yell|shout)|^\W*(?:say|saying)|"
+                   r"\b(?:the )?(?:words?|phrase)(?: is| are)?)\W*$", re.IGNORECASE)
+
+
+def _told(before: str) -> bool:
+    return _TOLD.search(before) is not None and not re.search(r"\b(?:what|did|does) [^.!?]*$", before, re.IGNORECASE)
+
+
+def told_to_others(text: str) -> bool:
+    """His name is in it, but only as what someone else should say."""
+    return not strip_wake_word(text)[0] and not addressed(text)[0] and any(
+        _told(text[:m.start()]) for m in itertools.chain(_WAKE_RE.finditer(text), _NAME_RE.finditer(text)))
+
+
 def strip_wake_word(text: str) -> tuple[bool, str]:
     """('Hey Rocky, what's 9 times 16?') -> (True, "what's 9 times 16?").
     The question keeps its digits, punctuation and case — the brain needs
     them. Returns (False, text) when no wake phrase is present."""
     for m in _WAKE_RE.finditer(text):
         # ("a rocky" is often "hey Rocky", but not in "we had a rocky start")
+        if _told(text[:m.start()]):
+            continue
         if normalize(m.group()) != "a rocky" or (not text[:m.start()].strip() and not _NOT_HIM.match(normalize(text[m.end():]))):
             return True, text[m.end():].strip()
     return False, text.strip()
@@ -706,17 +725,18 @@ def addressed(text: str) -> tuple[str, str]:
     text = text.strip()
     m = _BEGINS.search(text) or (_BEGINS_HI.search(text) if config.MULTILINGUAL and config.ROBOT_NAME == "Rocky" else None)
     if m is None:
-        m = next((m for m in _INSIDE.finditer(text) if not _ABOUT.search(text[:m.start()])), None)
+        m = next((m for m in _INSIDE.finditer(text) if not _ABOUT.search(text[:m.start()]) and not _told(text[:m.start()])), None)
     if m is not None:
         rest = text[m.end():].strip()
         return ("after", text) if not rest and text[:m.start()].strip() else ("begins", rest)
-    return "ends" if _ENDS.search(text) else "", text
+    return "ends" if (m := _ENDS.search(text)) and not _told(text[:m.start() + 1]) else "", text
 
 
 def called_by_name(text: str) -> bool:
     """Whether a glance() has a call to him in it. Stricter than strip_wake_word: TV talk gets many more of these
     looks, and "a rocky start" or "hey, rocket..." shouldn't wake him."""
-    return (any(normalize(m.group()) not in ("a rocky", "hey rocket", "hey rocking") for m in _WAKE_RE.finditer(text))
+    return (any(normalize(m.group()) not in ("a rocky", "hey rocket", "hey rocking")
+                and not _told(text[:m.start()]) for m in _WAKE_RE.finditer(text))
             or addressed(text)[0] in ("begins", "after"))
 
 
@@ -862,6 +882,11 @@ class Ears:
     def talking(self) -> bool:
         """Speech has been going on for at least CANCEL_MIN_SPEECH."""
         return self._segmenter.talking
+
+    @property
+    def talking_since(self) -> float:
+        """When the turn began that's being said now (or the last one)."""
+        return self._segmenter.started_at
 
     def push_audio(self, pcm16: bytes) -> None:
         """Robot mic frame (16 kHz mono s16le) from the WebSocket."""

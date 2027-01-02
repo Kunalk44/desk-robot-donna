@@ -60,7 +60,7 @@ from .body import Body
 from .dance import Dancer, length as dance_length
 from .thinking import Interrupted, RobotBrain, from_us
 from .ears import BrightVAD, GOES_ON_LEVEL, GOES_ON_S, WEAK_NAME, Ears, addressed, almost_his_name, asks_quiet, asks_sleep, clear_request, clock, crowd_gate
-from .ears import like_his_name, normalize, strip_wake_word
+from .ears import like_his_name, normalize, strip_wake_word, told_to_others
 from .eyes import Eyes, rotate_jpeg, upright
 from . import closer, neck_trials, places
 from .finder import Finder
@@ -2073,7 +2073,7 @@ class SpokenReply:
         self.interruptible = interruptible
         get = asyncio.ensure_future(self._next())
         while not get.done():
-            if interruptible and (_goes_on() or not _over_show and (speech_started.is_set() or (ears is not None and ears.talking))):
+            if interruptible and not _firm and (_goes_on() or not (_over_show or _last_said) and (speech_started.is_set() or (ears is not None and ears.talking))):
                 self._abort()
                 await get
                 return False
@@ -2085,9 +2085,9 @@ class SpokenReply:
             return True  # nothing to say
         # About to speak, and his ears will be closed: did they just begin to go on? A moment shows if it's words.
         until = time.time() + 0.4
-        while interruptible and _goes_on(begun=True) and not _goes_on() and time.time() < until:
+        while interruptible and not _firm and _goes_on(begun=True) and not _goes_on() and time.time() < until:
             await asyncio.sleep(0.05)
-        if interruptible and _goes_on():
+        if interruptible and not _firm and _goes_on():
             self._abort()
             return False
         async with _one_voice():
@@ -2097,9 +2097,10 @@ class SpokenReply:
         return True
 
     async def _speak(self, first: bytes) -> None:
-        global speech_now, _reply_until
+        global speech_now, _reply_until, _spoke_from
         self.speaking = True
         began, awake = time.time(), awake_until
+        _spoke_from = began
         if ears is not None:
             ears.muted.set()
         speech_now = self.track
@@ -2384,6 +2385,7 @@ async def best_picture(since: float | None = None, wait: float = 1.0) -> bytes |
 _last_said: tuple[float, float] | None = None    # when the sentence he's answering ended, and how loud it was
 
 
+_firm = False                # he has waited enough: talk nearby doesn't hold this answer up again (he can still be stopped)
 JOINS, JOINS_SHOW = 3, 1     # so many pauses in one question, without and with the Apple TV on: a show never stops talking
 JOIN_WAIT_SHOW_S = 6.0       # ... and there he waits this long at most for the rest
 TV_VOICE = 0.23              # 95% of TV voices were less like someone from the home than this
@@ -2394,12 +2396,26 @@ def _more_level(level: float, started_at: float) -> float:
     return max(level, 1.2 * _background(started_at) / GOES_ON_LEVEL) if _over_show else level
 
 
-def _someone_else(first: float, then: float) -> bool:
-    """Whether the turn that began at `then` is another voice than the one at `first`, as far as voices tell (a few words don't)."""
-    a, b = (voices.recognizer.turn(t, wait=0) for t in (first, then))
+VISITOR_S = 1.5              # this much speech tells that a voice is nobody's from the home ...
+VISITOR_VOICE = 0.20         # ... if it's less like theirs than this (HOME_VOICE)
+OTHER_VOICE = 0.25           # two turns less alike than this are two people
+
+
+def _strangers_voice(a, b) -> bool:
+    """`a` is likely someone from the home, and `b` is surely none of them: visitors talk as loud as they do."""
+    return (a.print is not None and a.guess.score >= voices.MAYBE and b.print is not None and b.seconds >= VISITOR_S
+            and b.guess.name is not None and b.guess.score < VISITOR_VOICE and float(a.print @ b.print) < OTHER_VOICE)
+
+
+def _someone_else(first: float, then: float, so_far: bool = False) -> bool:
+    """Whether the turn that began at `then` is another voice than the one at `first`, as far as voices tell (a few words don't).
+    so_far: the second one is still talking."""
+    a = voices.recognizer.turn(first, wait=0)
+    b = voices.recognizer.so_far(then) if so_far else voices.recognizer.turn(then, wait=0)
     if a is None or b is None or b.print is None:
         return False
     return (a.guess.sure and b.guess.sure and a.guess.name != b.guess.name
+            or _strangers_voice(a, b) or _strangers_voice(b, a)
             or _over_show and a.guess.score >= SHOW_VOICE and b.guess.score < TV_VOICE)
 
 
@@ -2763,6 +2779,28 @@ def sure_speaker(spoken_at: float | None) -> str | None:
     if spoken_at is None or s is None or s.started_at != spoken_at or s.confidence < who.SURE or not s.name:
         return None
     return None if people.recognizer.hides(s.name) else s.name
+
+
+VISITORS_S = 20 * 60.0    # after the voice of someone who isn't from the home he takes it that there are visitors
+_visitors_until = 0.0
+
+
+def visitor_spoke(spoken_at: float | None, asked_by: str | None) -> bool:
+    """May this be a visitor's sentence? Then none of it is kept (memory's summaries, the night's study): about guests only
+    what they agreed to (memory `meet`). While there are visitors only what he's sure who said is kept, and what was said
+    just before by nobody in particular goes, too."""
+    global _visitors_until
+    if spoken_at is None or (asked_by and memory.store.may_keep(asked_by)):
+        return False
+    turn, s = voices.recognizer.turn(spoken_at, wait=0), who.asker.current()
+    said = said_who(spoken_at, s) or (s.name if s is not None and s.started_at == spoken_at and s.how.startswith("said") else None)
+    if (turn is not None and turn.guess.name and turn.seconds >= VISITOR_S and turn.guess.score < VISITOR_VOICE) or (
+            said and not memory.store.may_keep(said)):
+        if time.time() >= _visitors_until:
+            print("  (a voice that's nobody's from the home: what visitors say isn't kept)")
+        _visitors_until = time.time() + VISITORS_S
+        memory.notebook.forget_unsure()
+    return time.time() < _visitors_until
 
 
 HOME_YES_S = 45.0    # s after one of the crew asked him something that a short "yes" is still theirs
@@ -3499,7 +3537,8 @@ async def converse(question: str, ended_at: float | None = None, heard_at: float
         return False
     if reply.passed:
         print("  (it makes no sense as something said to him: he says nothing)")
-        study.day.turn(asked_by, question, "", passed=True, spoken_at=spoken_at)
+        study.day.turn(asked_by, question, "", passed=True, spoken_at=spoken_at,
+                       words=not visitor_spoke(spoken_at, asked_by))
         hold_try(spoken_at, question)
         learning.for_him.outcome(False)     # he took it up, and it made no sense as said to him
         await send_to_robot({"type": "emotion", "name": "neutral"})
@@ -3522,14 +3561,16 @@ async def converse(question: str, ended_at: float | None = None, heard_at: float
         if spoken_at is not None:
             near = memory.context.in_view
             opener.talked(time.time(), asked_by or (near[0] if len(near) == 1 else ""))
-        memory.notebook.heard(asked_by, question, reply.text)   # in RAM until the conversation is summarized
+        if not (visitor := visitor_spoke(spoken_at, asked_by)):
+            memory.notebook.heard(asked_by, question, reply.text)   # in RAM until the conversation is summarized
         _answered_at = time.time()
         study.day.turn(asked_by, question, reply.text, numbers={   # counts; words only if it went wrong (study.py)
             "words": len(reply.text.split()),
             "seconds": round(len(b"".join(reply.pcm)) / 32000, 1) if getattr(reply, "pcm", None) else None,
             "first_sound": round(tl.marks["first audio"] - tl.t0, 2) if "first audio" in tl.marks else None,
             "limit": learning.length.chosen[1] if learning.length.chosen else None},
-            calls=list(c) if isinstance(c := getattr(brain, "calls_made", None), list) else [], spoken_at=spoken_at)
+            calls=list(c) if isinstance(c := getattr(brain, "calls_made", None), list) else [], spoken_at=spoken_at,
+            words=not visitor)
         fix_clips(spoken_at, asked_by)              # tries this request put right: their clips get the true words
         learning.length.said(getattr(reply, "stopped", False))
         learning.mind.said(getattr(reply, "stopped", False))
@@ -4405,6 +4446,7 @@ _asked_until = 0.0   # until then he waits for the answer to what he asked
 _corrected_turn = -1.0     # the turn that put right what he had heard: "no, I said lamp on"
 _answer_turn = -1.0  # the turn that only counted as that, with a show on
 _reply_until = 0.0   # what someone begins to say until then answers what he just said
+_spoke_from = 0.0    # ... unless they began before he did: then it was said to someone else, or by someone he knows
 _in_talk = False     # what he's answering was said to him, by a sign that holds when he sees: see lives_here()
 _guessing = False    # he's answering something that only counted for that reason: his answer doesn't buy another
 _NAMED = re.compile(rf"(?:{re.escape(normalize(config.ROBOT_NAME))}\b.*|.*\b{re.escape(normalize(config.ROBOT_NAME))})")
@@ -4516,7 +4558,7 @@ def _meant(norm: str, started_at: float, ended_at: float, level: float = 0.0) ->
         return "he can't see"         # no camera: he can't be choosy
     if turned >= 2 and turned >= 0.4 * looks:
         return "facing him"
-    return "a reply" if started_at < _reply_until else ""
+    return "a reply" if started_at < _reply_until and (started_at >= _spoke_from or _surely_home(started_at)) else ""
 
 
 _HARD = ("anything counts", "he can't see", "just called", "his name, or go to sleep", "his name, over the TV",
@@ -4570,9 +4612,10 @@ def _not_for_him() -> None:
         awake_until = min(awake_until, now + config.UNSEEN_S)
 
 
-async def _next_heard(longest: float = 30.0, quiet: float = 4.0) -> tuple[str, float, float, float, float] | None:
+async def _next_heard(longest: float = 30.0, quiet: float = 4.0, first: float | None = None) -> tuple[str, float, float, float, float] | None:
     """Wait for the rest of an interrupted question. Keeps waiting while the
-    ears still hear speech nearby; gives up after a few quiet seconds."""
+    ears still hear speech nearby; gives up after a few quiet seconds, or as soon as it's clear that whoever talks now isn't
+    the one whose question began at `first`."""
     started = time.monotonic()
     while True:
         try:
@@ -4583,6 +4626,9 @@ async def _next_heard(longest: float = 30.0, quiet: float = 4.0) -> tuple[str, f
             waited = time.monotonic() - started
             hearing = ears is not None and ears.talking
             if (not hearing and waited >= quiet) or waited >= longest:
+                return None
+            if hearing and first is not None and isinstance(ears, Ears) and _someone_else(first, ears.talking_since, so_far=True):
+                print("  (that's someone else talking)")
                 return None
 
 
@@ -4655,12 +4701,15 @@ def put_right(question: str) -> str:
 async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
     global awake_until, _called_at, _music_down_until, _guessing, _in_talk, _checking_until, _checks, _doubts, _unsure, _weak_at, _replies
     global _answer_turn, _asked_until
-    global _last_said, _last_question, _corrected_turn
+    global _last_said, _last_question, _corrected_turn, _firm
     _guessing = _in_talk = _unsure = False
     text, started_at, ended_at, heard_at, level = item
     opener.sound(ended_at)   # people are talking, to him or not
     woke, question = strip_wake_word(text)
     question = put_right(question)
+    if not woke and told_to_others(text):
+        print("(his name, but told to someone else: dropped, its words not kept)")
+        return
     if not woke and started_at == _named_turn:
         woke = True     # the ears caught his name in it, though the whole of it reads differently
     how, weak = "", False
@@ -4940,14 +4989,14 @@ async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
         _last_said = None if _guessing else (ended_at, _more_level(level, started_at))
         await _answer(question, ended_at, heard_at, started_at, called or answer or game.playing or stay)
     finally:
-        _last_said = None
+        _last_said, _firm = None, False
         # the music: back at once if it was about the music, else after time for a follow-up
         about_music = time.monotonic() - music.controller.used_at < time.time() - heard_at
         _music_down_until = time.time() + (1.0 if about_music else MUSIC_DOWN_S)
 
 
 async def _answer(question: str, ended_at: float, heard_at: float, started_at: float, named: bool) -> None:
-    global awake_until, _unsure, _last_said
+    global awake_until, _unsure, _last_said, _firm
     asked_at = first = started_at
     joins = 0
     if unfinished := _UNFINISHED.search(normalize(question)) is not None:
@@ -4956,12 +5005,13 @@ async def _answer(question: str, ended_at: float, heard_at: float, started_at: f
     while not finished:
         # He was cut off while thinking: wait for the rest of the sentence
         # and answer the whole thing once.
-        item = await _next_heard(JOIN_WAIT_SHOW_S if _over_show else 30.0, 2.0 if unfinished else 4.0)
+        item = await _next_heard(JOIN_WAIT_SHOW_S if _over_show else 30.0, 2.0 if unfinished else 4.0, first)
         unfinished = False
         if item is None:
             print("  (didn't catch the rest — answering what I heard)")
             _last_said = None
-            finished = await converse(question, keep_up=named, spoken_at=started_at)
+            _firm = True         # (in a room full of people someone is always talking)
+            finished = await converse(question, keep_up=named, spoken_at=asked_at)
             continue
         text, started_at, ended_at, heard_at, level = item
         more_of_it = _last_said is not None and 0 <= started_at - _last_said[0] < GOES_ON_S and level >= GOES_ON_LEVEL * _last_said[1] \
@@ -4969,14 +5019,17 @@ async def _answer(question: str, ended_at: float, heard_at: float, started_at: f
         joins += 1
         # (as loud as the first part: else a show could take over, each sentence measured by the one before)
         _last_said = (ended_at, _last_said[1]) if _last_said and joins < (JOINS_SHOW if _over_show else JOINS) else None
+        _firm = joins >= JOINS
         again, more = strip_wake_word(text)
         if not again and addressed(text)[0] == "begins":
             again, more = True, addressed(text)[1]
         again = again or started_at == _named_turn
-        if not (again or more_of_it or game.playing) and not _meant(normalize(text), started_at, ended_at, level):
+        if not (again or more_of_it or game.playing) and (
+                _someone_else(first, started_at) or not _meant(normalize(text), started_at, ended_at, level)):
             # Others talking while he was thinking: he answers what he was asked, and they can't cut that off again.
             print("(heard talk that doesn't seem to be for him: dropped, its words not kept)")
-            finished = await converse(question, keep_up=named, spoken_at=asked_at, interruptible=False)
+            _firm = True
+            finished = await converse(question, keep_up=named, spoken_at=asked_at)
             continue
         asked_at = started_at
         if asks_sleep(text, again) or asks_quiet(text, again):
