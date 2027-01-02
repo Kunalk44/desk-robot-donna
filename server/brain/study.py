@@ -49,6 +49,9 @@ MAX_TURNS = 400           # answers a day whose numbers are kept (length, time t
 PROMPT_LESSONS = 12
 SELF_A_NIGHT = 2          # lines about himself he may add or change in one night: he grows slowly
 SELF_CHARS = 160
+MAX_QUESTIONS = 6         # things he wants to ask the people at home, to get better; oldest go first
+ASK_DAYS = 2              # a question is offered on this many days, then dropped: he doesn't nag
+ASK_A_DAY = 3             # answers a day that may carry one
 
 ENABLED = memory.ENABLED and (os.environ.get("STUDY") or "").strip().lower() not in ("off", "0", "false", "no")
 
@@ -238,7 +241,9 @@ his day and the exchanges that went wrong. Work out what he should do differentl
   "suggestions": ["a setting or habit a person might change, in plain words, with the reason"],
   "self": [{{"text": "one line Rocky would say about himself, in the first person, at most 25 words",
             "because": "what happened today that it comes from, at most 15 words",
-            "revises": "the id of a line he already has that this replaces, or empty"}}]}}
+            "revises": "the id of a line he already has that this replaces, or empty"}}],
+  "questions": [{{"ask": "one short question Rocky could ask the people at home, in plain words, at most 20 words",
+                 "why": "what their answer would let him do better, at most 15 words"}}]}}
 Rules:
 - lessons: only what the exchanges below clearly show, at most 3. None if nothing is clear: []. Never repeat or \
 contradict a lesson he already has; improve on it only if the day shows it was wrong.
@@ -246,6 +251,9 @@ contradict a lesson he already has; improve on it only if the day shows it was w
 - suggestions: at most 2. He never changes anything himself; a person reads these.
 - Nothing about health, money, passwords or codes, and no guesses about people's private lives.
 - A day with few requests proves little: say so in the score rather than drawing conclusions.
+- questions: what a person would simply ask to get better at this, when the day leaves something open that only they \
+can answer in a sentence: which of two things they meant, whether his answers are too long, what they want when they \
+say a certain phrase. At most 2, none when nothing is open: []. Never one he already has, never about private matters.
 - self: who Rocky is becoming by living here: a taste, an opinion, a running joke, a shared story, something he has \
 learned about life in this home. Only from "What happened today" below, at most 2, and none on most days: []. An \
 opinion is his own and may differ from theirs, kindly. Revise a line only when today shows he has changed his mind. \
@@ -380,6 +388,8 @@ class Study:
         self.lock = threading.Lock()
         self.lessons: list[dict] = []
         self.heard_as: list[dict] = []
+        self.questions: list[dict] = []     # what he wants to ask, to get better: {"id", "text", "why", "from", "days"}
+        self.asked_today: list = ["", 0]    # (the day, answers that carried a question)
         self.reports: list[dict] = []
         self.loaded = False
 
@@ -395,6 +405,7 @@ class Study:
         with self.lock:
             self.lessons = ok(data.get("lessons"), "text")
             self.heard_as = ok(data.get("heard_as"), "heard")
+            self.questions = ok(data.get("questions"), "text")
             self.reports = ok(data.get("reports"), "date")
             self.loaded = True
         self._move_lessons()
@@ -415,7 +426,8 @@ class Study:
     def _save(self) -> None:
         self._dir().mkdir(parents=True, exist_ok=True)
         tmp = self._dir() / (LESSONS + ".part")
-        tmp.write_text(json.dumps({"lessons": self.lessons, "heard_as": self.heard_as, "reports": self.reports},
+        tmp.write_text(json.dumps({"lessons": self.lessons, "heard_as": self.heard_as, "questions": self.questions,
+                                   "reports": self.reports},
                                   indent=1, ensure_ascii=False))
         tmp.replace(self._dir() / LESSONS)
 
@@ -525,6 +537,18 @@ class Study:
             del self.heard_as[:max(0, len(self.heard_as) - MAX_HEARD_AS)]
             report["suggestions"] = [s for s in (clean(x, 240) for x in (data.get("suggestions") or [])[:2])
                                      if s and not memory.sensitive(s)]
+            report["questions"] = []
+            for q in (data.get("questions") or [])[:2]:
+                if not isinstance(q, dict):
+                    continue
+                ask_, why = clean(q.get("ask"), 160), clean(q.get("why"), 120)
+                if not ask_ or not why or memory.sensitive(ask_ + " " + why) or _BETWEEN_THEM.search(ask_) \
+                        or any(memory._norm(ask_) == memory._norm(x["text"]) for x in self.questions):
+                    continue
+                item = {"id": uuid.uuid4().hex[:8], "text": ask_, "why": why, "from": date, "days": []}
+                self.questions.append(item)
+                report["questions"].append(item)
+            del self.questions[:max(0, len(self.questions) - MAX_QUESTIONS)]
             report["self"] = grow(data.get("self"), date)
             self.reports = [r for r in self.reports if r["date"] != date] + [report]
             self.reports.sort(key=lambda r: r["date"])
@@ -535,10 +559,11 @@ class Study:
     def delete(self, item_id: str) -> bool:
         """The dashboard's delete button on a lesson or a heard-as pair."""
         with self.lock:
-            before = len(self.lessons) + len(self.heard_as)
+            before = len(self.lessons) + len(self.heard_as) + len(self.questions)
             self.lessons = [x for x in self.lessons if x.get("id") != item_id]
             self.heard_as = [x for x in self.heard_as if x.get("id") != item_id]
-            changed = len(self.lessons) + len(self.heard_as) != before
+            self.questions = [x for x in self.questions if x.get("id") != item_id]
+            changed = len(self.lessons) + len(self.heard_as) + len(self.questions) != before
             if changed:
                 self._save()
         return changed
@@ -563,9 +588,36 @@ class Study:
                          "did or what you learned.")
         return "\n".join(lines)
 
+    def ask(self, now: float | None = None) -> str:
+        """A line for his prompt: one thing he'd like to ask, to get better. The oldest open question, on at most
+        ASK_DAYS days and ASK_A_DAY answers a day; then it's dropped. The caller decides whether the moment is one
+        (someone who lives here, a calm talk)."""
+        if not ENABLED:
+            return ""
+        today = time.strftime("%Y-%m-%d", time.localtime(now or time.time()))
+        with self.lock:
+            open_ = [q for q in self.questions if today in q.get("days", []) or len(q.get("days", [])) < ASK_DAYS]
+            if len(open_) != len(self.questions):
+                self.questions = open_
+                self._save()
+            if self.asked_today[0] != today:
+                self.asked_today = [today, 0]
+            if not open_ or self.asked_today[1] >= ASK_A_DAY:
+                return ""
+            q = open_[0]
+            self.asked_today[1] += 1
+            if today not in q.setdefault("days", []):
+                q["days"].append(today)
+                self._save()
+        return (f"\n- Something you'd like to know, to get better: \"{q['text']}\" (why: {q['why']}). If the talk is "
+                "relaxed and it fits, ask it once, in your own words, after answering what they asked. Never in the "
+                "middle of a task, and not if they seem busy. If they answer, keep what you learned with `memory` "
+                "(kind lesson) and don't ask again.")
+
     def status(self) -> dict:
         with self.lock:
             return {"on": ENABLED, "lessons": list(self.lessons), "heard_as": list(self.heard_as),
+                    "questions": list(self.questions),
                     "reports": self.reports[-7:]}
 
 

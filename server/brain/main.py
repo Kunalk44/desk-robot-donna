@@ -2972,6 +2972,18 @@ def clip_speaker(spoken_at: float, asked_by: str | None) -> tuple[str | None, st
     return None, ""
 
 
+def wants_to_ask() -> str:
+    """One thing he may ask in this answer: something to get to know them (knowing.py), or else something that
+    would make him better at his job (study.py, from his night's study). Only someone who lives here. Never raises."""
+    try:
+        line = knowing.ability.hint()
+        if line or not knowing.ability.lives_here(memory.context.speaker):
+            return line
+        return study.study.ask()
+    except Exception:
+        return ""
+
+
 def speak_mind() -> str:
     """A line for this answer: may he say what he thinks, unasked? (learning.Opinions: learned from how it's met.)
     Only once he has views of his own (memory notes of kind "self"). Never raises."""
@@ -4822,7 +4834,7 @@ async def main() -> None:
         wordless=lambda: {"pictionary"} if game.playing else (
             {"home", "home_device"} if devices.controller.wanted() and (
                 home.about_home(n := normalize(eyes.last_heard or "")) or devices.about_one(n)) else set()),
-        extra_prompt=lambda: first_hello.persona() + memory.store.prompt(memory.context) + knowing.ability.hint()
+        extra_prompt=lambda: first_hello.persona() + memory.store.prompt(memory.context) + wants_to_ask()
         + study.study.prompt() + habits.store.prompt(memory.context) + speak_mind())
     if learning.ENABLED:
         brain.seconds_limit = learning.length.limit      # how long an answer may take to say, learned (learning.py)
