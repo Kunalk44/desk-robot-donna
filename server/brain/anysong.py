@@ -53,7 +53,9 @@ KINDS = ("song", "artist", "album", "playlist", "genre")
 
 PROMPT = """You operate one Sonos system through its tools, for a home robot. Do exactly one thing: start the music \
 described in the request, on the speaker or group named there, then stop.
-- Use the music service named in the request, if a tool lets you choose one.
+- A genre: an endless station of it if a tool offers one, else a well-known playlist.
+- Use the music service named in the request, if a tool lets you choose one. If that service can't do it, try once without \
+naming a service.
 - First look up whatever ids the tools need. Use only names and ids that the tools gave you.
 - Replace what is playing now. Never change volume, grouping, rooms, sound settings, favorites or playlists.
 - If it isn't found, try once more with a simpler spelling (it was heard by speech recognition), then give up.
@@ -68,6 +70,10 @@ class Failed(Exception):
 
 class SignedOut(Failed):
     pass
+
+
+class Dropped(Failed):
+    """They asked for something else meanwhile."""
 
 
 # ── The sign-in (OAuth with PKCE; Sonos needs no key or registration beforehand) ──
@@ -307,8 +313,9 @@ class AnySong:
     def ready(self) -> bool:
         return self.login.there()
 
-    def play(self, name: str, kind: str = "song", artist: str = "", room: str = "", service: str = "") -> str:
-        """Start it. Returns what Sonos says is playing; raises Failed."""
+    def play(self, name: str, kind: str = "song", artist: str = "", room: str = "", stop=None) -> str:
+        """Start it. Returns what Sonos says is playing; raises Failed. `stop()` true: it isn't wanted any more, and
+        nothing more is asked of Sonos."""
         from . import config
         from .thinking import reasoning_switch
         start = time.monotonic()
@@ -321,7 +328,7 @@ class AnySong:
             "name": t["name"], "description": str(t.get("description") or "")[:4000],
             "parameters": t.get("inputSchema") or {"type": "object", "properties": {}}}} for t in offered]
         want = {"kind": kind, "name": name, **({"artist": artist} if artist else {}),
-                "service": service or os.environ.get("MUSIC_SERVICE", "").strip() or "Spotify", "speaker": room}
+                "service": os.environ.get("MUSIC_SERVICE", "").strip() or "Spotify", "speaker": room}
         messages = [{"role": "system", "content": PROMPT}, {"role": "user", "content": "Request: " + json.dumps(want)}]
         client, calls = self._client or self._model(), 0
         used: list[str] = []
@@ -342,6 +349,8 @@ class AnySong:
                      "function": {"name": c.function.name, "arguments": c.function.arguments or "{}"}}
                     for c in m.tool_calls]})
                 for c in m.tool_calls:
+                    if stop is not None and stop():
+                        raise Dropped("it was dropped for something else")
                     calls += 1
                     if calls > CALLS:
                         raise Failed("Sonos couldn't find it")

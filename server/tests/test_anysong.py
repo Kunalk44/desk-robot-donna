@@ -168,6 +168,11 @@ class RequestTests(WithSonos):
         for secret in ("access1", "refresh0", "refresh1"):
             self.assertNotIn(secret, self.log.getvalue())
 
+    def test_dropped_before_anything_is_asked_of_a_tool(self):
+        with self.assertRaises(anysong.Dropped):
+            anysong.AnySong(self.login, Model(("start_it", "{}"), "DONE: x")).play("x", stop=lambda: True)
+        self.assertNotIn("tools/call", [g[0] for g in self.srv.got])
+
     def test_not_signed_in(self):
         self.login.file.unlink()
         a = anysong.AnySong(self.login, Model("DONE: x"))
@@ -244,7 +249,7 @@ class MusicTests(unittest.TestCase):
         self.addCleanup(p.stop)
         self.speaker, self.asked, self.signed_in, self.error, self.starts = Speaker(), [], True, None, True
 
-        def play(name, kind, artist, room):
+        def play(name, kind, artist, room, stop=None):
             self.asked.append((name, kind, artist, room, self.speaker.volume))
             if self.error:
                 raise self.error
@@ -312,7 +317,7 @@ class MusicTests(unittest.TestCase):
         f = music.tools(self.c)[0]["function"]
         self.assertIn("any song, artist, album or playlist", f["description"])
         self.assertIn("Anyone in the room may ask", f["description"])
-        self.assertEqual(f["parameters"]["properties"]["kind"]["enum"], ["favorite", *anysong.KINDS])
+        self.assertEqual(f["parameters"]["properties"]["kind"]["enum"], ["favorite", "mix", *anysong.KINDS])
 
 
 if __name__ == "__main__":
