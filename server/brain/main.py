@@ -164,6 +164,8 @@ async def send_to_robot(payload: dict, sure: bool = False) -> bool:
             return False
     if kind == "emotion":
         current_emotion = payload.get("name", current_emotion)
+        if current_emotion in faces.OLDER and not fw_at_least(robot_fw, MARK_FW):
+            payload = {**payload, "name": faces.OLDER[current_emotion]}
         if body is not None:
             body.feel(current_emotion)
     if kind == "asleep" and tracker is not None:
@@ -3752,6 +3754,7 @@ def console_state() -> dict:
         **dict(zip(("level_recent", "speech_recent", "voice_recent"), ears.recent() if ears is not None else (0.0, 0.0, False))),
         "speaking": ears.muted.is_set() if ears is not None else False,
         "thinking": thinking,
+        "listening_mark": listening_mark,     # the "!" on his face: off, on or hears
         "awake": now < awake_until,
         "awake_for": max(0.0, awake_until - now),
         "emotion": current_emotion,
@@ -4198,6 +4201,78 @@ def facing_someone() -> bool:
     return (tracker is not None and tracker.attending and tracker.tracking and now - tracker.known_at < 15
             and awake_until <= now < awake_until + config.STAY_UP_S
             and (eyes.temperature is None or eyes.temperature < config.STAY_UP_MAX_C))
+
+
+MARK_FW = (0, 4, 8)          # the firmware that can show the "!" and the newer faces
+MARK_AGAIN_S = 2.0           # said again this often while it's on (the robot puts it out after 5 s without)
+MARK_FACING_S = 1.5          # someone turned to him this recently counts as facing him: their blink doesn't put it out
+listening_mark = ""          # the "!" on his face now: "" (off), "on", or "hears" (someone is talking, and it's for him)
+_waiting_for_rest = False    # he was cut off while thinking, and waits for the rest of the sentence
+_music_on = False            # music was playing when last asked (only asked while it matters, mark_loop)
+_mark_turn = False           # the sentence being said now began while the "!" was up
+
+
+def takes_in(now: float) -> bool:
+    """Whether what someone begins to say now, without his name, is for him, as far as that can be told beforehand:
+    the same rules as _handle_heard and _meant go by once it has been said."""
+    if now >= awake_until or focus.active or first_hello.delivering:
+        return False
+    if now - _called_at < CALLED_S or now < _call_until or now - _stopped_him_at < CALLED_S:
+        return True                       # his name was just said
+    if music.controller.wanted() and not music.controller.hushed and _music_on:
+        return False                      # over the music at its normal volume he wants his name (_music_talking)
+    if now < _reply_until or now < _asked_until or game.playing or lesson.active or phrase_lesson.active:
+        return True                       # he just said something, or asked
+    if config.FOLLOW_UPS == "any" or ears is None or ears.source != "robot":
+        return True
+    looks, _, turned = _in_view(now - MARK_FACING_S, now)
+    if _over_show:
+        return turned >= 3 and turned >= 0.6 * looks and _doubts < 2
+    return turned >= 2 and turned >= 0.4 * looks      # (no pictures: _meant lets talk through, but it's no promise)
+
+
+def mark_now(now: float) -> str:
+    """What the "!" on his face should be: up exactly while he listens. Not asleep, not while he talks or thinks, and
+    down as soon as he has your sentence, so you see that he got it."""
+    global _mark_turn
+    if (ears is None or not getattr(ears, "alive", True) or speaking_now()
+            or ((thinking or _answering) and not _waiting_for_rest) or getattr(ears, "transcribing", False)):
+        _mark_turn = False
+        return ""
+    talking = bool(ears.talking)
+    if not talking:
+        _mark_turn = False
+    if _mark_turn or _waiting_for_rest or takes_in(now):
+        _mark_turn = talking              # (a long sentence keeps it up to its end)
+        return "hears" if talking else "on"
+    return ""
+
+
+async def mark_loop() -> None:
+    """Keeps the "!" on his face true."""
+    global listening_mark, _music_on
+    sent_to, sent_at, failed_at, music_at = None, 0.0, -1e9, 0.0
+    while True:
+        await asyncio.sleep(0.1)
+        try:
+            now = time.time()
+            if now < awake_until and now - music_at >= 2 and music.controller.wanted() and not music.controller.hushed:
+                music_at = now
+                _music_on = await asyncio.get_running_loop().run_in_executor(None, music.controller.is_playing)
+            mark = mark_now(now)
+            changed = mark != listening_mark or robot_socket is not sent_to
+            listening_mark = mark
+            if robot_socket is None or not fw_at_least(robot_fw, MARK_FW):
+                sent_to = None
+                continue
+            if changed or (mark and now - sent_at >= MARK_AGAIN_S):
+                sent_to, sent_at = robot_socket, now
+                await send_to_robot({"type": "listening", "on": bool(mark), "hears": mark == "hears"})
+        except Exception as e:            # a nice-to-have: never take the brain down
+            if time.time() - failed_at > 60:
+                failed_at = time.time()
+                print(f"(the \"!\" on his face: {type(e).__name__}: {e})")
+            await asyncio.sleep(1)
 
 
 async def doze_loop() -> None:
@@ -4675,20 +4750,25 @@ async def _next_heard(longest: float = 30.0, quiet: float = 4.0, first: float | 
     """Wait for the rest of an interrupted question. Keeps waiting while the
     ears still hear speech nearby; gives up after a few quiet seconds, or as soon as it's clear that whoever talks now isn't
     the one whose question began at `first`."""
+    global _waiting_for_rest
     started = time.monotonic()
-    while True:
-        try:
-            item = await asyncio.wait_for(heard.get(), timeout=0.5)
-            if not _dropped_as_faraway(item, strip_wake_word(item[0])[0] or bool(addressed(item[0])[0]) or item[1] == _named_turn):
-                return item
-        except asyncio.TimeoutError:
-            waited = time.monotonic() - started
-            hearing = ears is not None and ears.talking
-            if (not hearing and waited >= quiet) or waited >= longest:
-                return None
-            if hearing and first is not None and isinstance(ears, Ears) and _someone_else(first, ears.talking_since, so_far=True):
-                print("  (that's someone else talking)")
-                return None
+    _waiting_for_rest = True      # (the "!" on his face: go on)
+    try:
+        while True:
+            try:
+                item = await asyncio.wait_for(heard.get(), timeout=0.5)
+                if not _dropped_as_faraway(item, strip_wake_word(item[0])[0] or bool(addressed(item[0])[0]) or item[1] == _named_turn):
+                    return item
+            except asyncio.TimeoutError:
+                waited = time.monotonic() - started
+                hearing = ears is not None and ears.talking
+                if (not hearing and waited >= quiet) or waited >= longest:
+                    return None
+                if hearing and first is not None and isinstance(ears, Ears) and _someone_else(first, ears.talking_since, so_far=True):
+                    print("  (that's someone else talking)")
+                    return None
+    finally:
+        _waiting_for_rest = False
 
 
 def look_for_talker(called: bool, question: str = "") -> bool:
@@ -5252,6 +5332,7 @@ async def main() -> None:
                                 origins=["file://", None]):
         voice_task = asyncio.create_task(voice_loop())
         doze_task = asyncio.create_task(doze_loop())
+        mark_task = asyncio.create_task(mark_loop())
         head_task = asyncio.create_task(head_loop())
         rate_task = asyncio.create_task(camera_rate_loop())
         mic_task = asyncio.create_task(mic_watch())
@@ -5269,6 +5350,7 @@ async def main() -> None:
         finally:
             voice_task.cancel()
             doze_task.cancel()
+            mark_task.cancel()
             head_task.cancel()
             rate_task.cancel()
             mic_task.cancel()

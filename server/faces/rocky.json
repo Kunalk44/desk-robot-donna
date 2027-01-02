@@ -29,7 +29,8 @@
       "cheek": 16,
       "fx": [
         "blush"
-      ]
+      ],
+      "smile": 3
     },
     "sad": {
       "w": 32,
@@ -40,7 +41,8 @@
       "lid": 4,
       "fx": [
         "tear"
-      ]
+      ],
+      "smile": -3
     },
     "angry": {
       "w": 34,
@@ -51,7 +53,8 @@
       "fx": [
         "steam",
         "shake"
-      ]
+      ],
+      "smile": -3
     },
     "surprised": {
       "w": 38,
@@ -130,7 +133,8 @@
         "sparkle",
         "bounce"
       ],
-      "pop": 0.25
+      "pop": 0.25,
+      "smile": 3
     },
     "love": {
       "w": 36,
@@ -142,7 +146,8 @@
         "hearts",
         "blush"
       ],
-      "pop": 0.2
+      "pop": 0.2,
+      "smile": 3
     },
     "confused": {
       "w": 32,
@@ -162,6 +167,84 @@
         "question",
         "wobble"
       ]
+    },
+    "amazed": {
+      "w": 40,
+      "h": 44,
+      "rt": 20,
+      "rb": 20,
+      "fx": [
+        "stars",
+        "sparkle",
+        "pop"
+      ],
+      "pop": 0.3,
+      "smile": 3
+    },
+    "laughing": {
+      "w": 36,
+      "h": 30,
+      "rt": 15,
+      "rb": 12,
+      "cheek": 19,
+      "dy": -6,
+      "fx": [
+        "grin",
+        "bounce",
+        "blush"
+      ],
+      "pop": 0.25,
+      "smile": 3
+    },
+    "playful": {
+      "w": 36,
+      "h": 38,
+      "rt": 13,
+      "rb": 13,
+      "dy": -4,
+      "right": {
+        "w": 36,
+        "h": 22,
+        "rt": 11,
+        "rb": 10,
+        "cheek": 15,
+        "dy": 0
+      },
+      "fx": [
+        "grin"
+      ],
+      "pop": 0.2,
+      "smile": 3
+    },
+    "proud": {
+      "w": 38,
+      "h": 34,
+      "rt": 12,
+      "rb": 12,
+      "lid": 12,
+      "cheek": 9,
+      "dy": -4,
+      "fx": [
+        "grin",
+        "sparkle"
+      ],
+      "pop": 0.15,
+      "smile": 3
+    },
+    "worried": {
+      "w": 32,
+      "h": 34,
+      "rt": 13,
+      "rb": 14,
+      "st": -12,
+      "gaze": [
+        0,
+        2
+      ],
+      "fx": [
+        "sweat"
+      ],
+      "smile": -3
     }
   }
 }

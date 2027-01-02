@@ -220,8 +220,9 @@ Do this before WiFi. It proves the face and the neck work.
    ```
    help                 list commands
    sleep off            wake him: the face replaces the clock
-   emo happy            change the face (twelve: neutral, happy, sad, angry, surprised, sleepy,
-                        thinking, curious, skeptical, excited, love, confused)
+   emo happy            change the face (neutral, happy, sad, angry, surprised, sleepy, thinking,
+                        curious, skeptical, excited, love, confused, amazed, laughing, playful,
+                        proud, worried)
    demo on              cycle through the faces on his own
    pan 30               turn the head, -95 (his left)..95 (his right), 0 = center
    tilt 15              nod the head, -85 (down)..85 (up), 0 = level
@@ -390,6 +391,11 @@ while the rest is still being written. If you start talking again before he
 speaks, he drops the reply and answers the whole thing once. Once he is
 speaking he finishes the line, because his microphone is muted while his
 own voice plays.
+
+A small "!" in the top right corner of his face says he's listening: what you
+say while it's there, he takes in, without his name. It hops while you talk,
+and goes out when he has your sentence, while he thinks or talks, and when he
+sleeps. No "!"? Say his name first. (Needs firmware 0.4.8.)
 
 While he talks his head moves a little with how he feels: a happy bounce, a
 surprised pull-back, a sad droop, a curious lean, a confused look from side to
@@ -1100,9 +1106,9 @@ there; it is saved in `server/faces/custom/` (git-ignored). **Export** gives
 you the file to share and **Import** takes someone else's.
 
 A pack is one JSON file (the format is at the top of
-`server/brain/faces.py`). Each of the twelve emotions (neutral, happy, sad,
+`server/brain/faces.py`). Each of the 17 emotions (neutral, happy, sad,
 angry, surprised, sleepy, thinking, curious, skeptical, excited, love,
-confused) gives each eye a size, corner rounding, slanted top and bottom
+confused, amazed, laughing, playful, proud, worried) gives each eye a size, corner rounding, slanted top and bottom
 edges, an upper lid and a cheek, plus where the eyes look and which
 flourishes play. The robot keeps the pack in flash. To share a pack with
 everyone, put it in `server/faces/` and open a pull request.

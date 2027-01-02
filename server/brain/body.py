@@ -62,10 +62,16 @@ GESTURES: dict[str, Moves] = {
     "confused":  [(0, 6, 0.45), (0, -4, 0.45), (0, 2, 0.24), (0, 0, 0.1)],           # up, down: what?
     "angry":     [(0, -7, 0.24), (0, 1, 0.22), (0, -7, 0.24), (0, 2, 0.24), (0, 0, 0.1)],   # two short jabs
     "love":      [(0, 6, 0.8), (0, 0, 0.2)],                                         # a slow lift
+    "amazed":    [(0, 8, 0.9), (0, 0, 0.2)],                                         # up, and stays there a moment
+    "laughing":  [(0, 6, 0.24), (0, 0, 0.22), (0, 6, 0.24), (0, 0, 0.22), (0, 5, 0.24), (0, 0, 0.2)],   # ha ha ha
+    "playful":   [(0, 6, 0.3), (0, 0, 0.2)],                                         # a quick lift with the wink
+    "proud":     [(0, 7, 1.1), (0, 0, 0.2)],                                         # chin up
+    "worried":   [(0, -6, 1.0), (0, 2, 0.24), (0, 0, 0.1)],                          # shrinks a little
 }
 # The small moves in between: (size, pause between them) relative to neutral. None = none.
 STYLE: dict[str, tuple[float, float] | None] = {
     "excited": (1.3, 0.7), "happy": (1.2, 0.8), "love": (0.9, 1.2), "sad": (0.8, 1.5), "angry": (1.1, 0.8),
+    "amazed": (1.2, 0.8), "laughing": (1.3, 0.7), "playful": (1.1, 0.9), "worried": (0.8, 1.3),
     "sleepy": None,
 }
 SMALL: list[Moves] = [
