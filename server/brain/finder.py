@@ -231,6 +231,7 @@ class Finder:
         self.note_places()
         before, was_on = (t.who, t.guess), t.attending
         self._passed, self.unsure, self.far, self.blind = [], False, False, False
+        self._someone: Face | None = None    # someone he recognized, but not the one he takes to be talking
         self._began, self._looks, self._scored = began, [], []
         self._avoid = t.motion["pan"].head if self._other else None
         if self._other:
@@ -329,6 +330,12 @@ class Finder:
                         began += await self._let_them_finish()
                         goal = there
                         moved = await self._turn(*self._aimed(*there)) or moved
+                    found = await self._from_still() or (None if self._asked else self._someone)
+                    if found is not None:    # ("look at me" in someone else's voice: he says he didn't find them)
+                        # Not the one whose voice he thinks he heard, perhaps, but better than facing no one.
+                        await self._face_them(found)
+                        self._report(found, began)
+                        return self._stay(found, began)
                     self.blind = t.view.seq == first_seq
                     why = ("where he began" if self._for or not (self._bodies or first) else
                            "where someone was" if self._bodies else
@@ -449,11 +456,13 @@ class Finder:
             if not faces:
                 if view.faces:
                     look["why"] = ", but one that turns along with his head: a reflection, say"
+                if self._still_told():
+                    return None                    # _from_still() has the rest
                 empty += 1
                 late = max(t._lags) > 0.15         # (late pictures: this one may be from before he got here)
                 if empty < self._empty_looks + late or (until is not None and self.clock() - seen_at < BLINK_S):
                     continue
-                if seen_at and t.closer.busy(self.clock()):
+                if self._still_coming():
                     continue                       # a small face comes and goes, but a sharp still of it is on its way
                 if last_face is not None and not self._for:
                     # Someone was there, gone before he could tell who: if he finds no one else, he goes back to them.
@@ -490,6 +499,7 @@ class Finder:
                 return face
             face = max((f for f in faces if not f.name), key=_size, default=None)
             if face is None:                       # only people it isn't
+                self._someone = max(named, key=_size, default=self._someone)
                 return None
             if until is None:
                 until = self.clock() + (SURE_S if not self._for and (who or not self.knows()) else NAME_S)
@@ -513,14 +523,37 @@ class Finder:
         """A sharp still taken in this look round showed someone he knows, too small or dim for the ordinary pictures
         (closer.py): turn to them."""
         t, who = self.tracker, self._who()
+        while self._still_coming() and not self._still_told():
+            # (if he turned away now, it would be blurred, or show somewhere else)
+            await self.sleep(0.05)
         self._note_still()
         got, t.recognized = t.recognized, None
-        if got is None or got[0] < self._began or who not in (None, got[1].name) or self._not_there(got[1]):
+        if got is None or got[0] < self._began:
             return None
-        face = got[1]
+        faces = [f for f in (t.in_still[1] if t.in_still[0] == got[0] else [got[1]]) if not self._not_there(f)]
+        face = next((f for f in faces if who in (None, f.name)), None)
+        if face is None:
+            if faces:
+                say(f"(a sharp still showed {faces[0].name}, but he's looking for {who})")
+                self._someone = faces[0]
+            return None
+        await self._face_them(face)
+        return face
+
+    def _still_told(self) -> bool:
+        """A sharp still showed someone he knows in this look round."""
+        got = self.tracker.recognized
+        return got is not None and got[0] >= self._began
+
+    def _still_coming(self) -> bool:
+        """A sharp still that he asked for in this look round is on its way."""
+        c = self.tracker.closer
+        return c.busy(self.clock()) and not 0 < c._asked < self._began
+
+    async def _face_them(self, face: Face) -> None:
+        t = self.tracker
         face.off_pan, face.off_tilt = face.pan - t.motion["pan"].head, face.tilt - t.motion["tilt"].head
         await self._turn(*t.aim_at(face))
-        return face
 
     def _not_there(self, face: Face) -> bool:
         """They told him that whoever he was looking at isn't the one."""

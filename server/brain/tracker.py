@@ -55,6 +55,9 @@ FAR_S = 30.0         # he looks for tiny faces too for this long after he last s
 TILT_ZONE = 14.0     # after tilting one way and back: a face this little above or below the middle is fine (deg)
 TILT_FLIP_S = 20.0   # the other way within this long was too far
 TILT_CALM_S = 60.0   # up, down, up, down: no tilting after a face for this long
+STILL_TAKES_S = 0.2   # the robot takes a still at least this long after he asked for one (the third picture at that size) ...
+STILL_SENT_S = 0.2    # ... which takes at least this long to get here ...
+STILL_MOST_S = 3.0    # ... and no more than this in all (closer.WAIT_S)
 STILL_S = 1.5        # a sharp still was taken at most this long before it arrived
 WIFI_S = 0.15        # what the WiFi and the servo add to the age that the robot gives a picture
 BODY_S = 15.0        # going by someone's body alone: this long after his last look at their face
@@ -87,7 +90,7 @@ def say(line: str) -> None:
 
 class Motion:
     """One neck axis as the firmware moves it (ServoNeck::update: 50 Hz, speed and acceleration limited), so we can
-    tell where the head was pointing at any moment of the last two seconds."""
+    tell where the head was pointing at any moment of the last four seconds."""
 
     DT = 0.02
 
@@ -97,8 +100,8 @@ class Motion:
         self.head = 0.0       # where the head itself is: dragged along by pos, once the play is used up
         self.t = time.time()
         self.moved_at = 0.0   # when it was last on its way
-        self.hist: deque[tuple[float, float]] = deque([(self.t, 0.0)], maxlen=100)
-        self.heads: deque[tuple[float, float]] = deque([(self.t, 0.0)], maxlen=100)   # the same for the head
+        self.hist: deque[tuple[float, float]] = deque([(self.t, 0.0)], maxlen=200)
+        self.heads: deque[tuple[float, float]] = deque([(self.t, 0.0)], maxlen=200)   # the same for the head
 
     def set_target(self, deg: float, now: float) -> None:
         self.advance(now)
@@ -301,6 +304,7 @@ class Tracker:
         #                          how far he was turned, until it's clear that he got there
         self._size = (0, 0)
         self.people = None   # main.py: people.recognizer, which says who each face is
+        self.in_still: tuple[float, list[Face]] = (-1e9, [])   # everyone he knows in the last sharp still, and when
         self.recognized: tuple[float, Face] | None = None   # whom the last sharp still that told showed, and when
         self.closer = Closer()   # sharp stills for faces he can't place, and who sits where
         self._lost_reported = True
@@ -1110,6 +1114,7 @@ class Tracker:
                     best = max(known, key=lambda f: f.box[2] * f.box[3])
                     best.box = tuple(int(v * small) for v in best.box)
                     self.recognized = now, best
+            self._whom_it_showed(got[1], boxes, [n for n, *_ in who], w, h, rested, img, now)
             say(f"closer look ({w}x{h}, light {img.mean():.0f}): " + (", ".join(
                 f"{n or 'can not tell'} ({score:.2f}, {px} px, {'facing' if to else 'turned away'}, {k} together)"
                 for (n, score, _, _, k), px, to in zip(who, sizes, facing)) or "no face"))
@@ -1123,6 +1128,44 @@ class Tracker:
         off_pan = float(neck.bearing(x + fw / 2, w, neck.pan_fov())) * config.TRACK_PAN_SIGN
         off_tilt = -float(neck.bearing(y + fh / 2, h, neck.tilt_fov())) * config.TRACK_TILT_SIGN
         return Face(box, pan + off_pan, tilt + off_tilt, off_pan, off_tilt, name)
+
+    def _whom_it_showed(self, came: float, boxes: list, names: list, w: int, h: int, rested: bool, img, now: float) -> None:
+        """Everyone he knows in a still, each where they are in the room, also if his head has turned since or had just
+        arrived: then by where it was when the still was taken."""
+        if not any(names) or self.walking:
+            return
+        pose = (self.motion["pan"].head, self.motion["tilt"].head) if rested else self._pose_of(came, img)
+        if pose is None:
+            say("closer look: his head was turning then, so he can't tell where that was")
+            return
+        small = 1.0 if self.view.gray is None else self.view.gray.shape[1] / w
+        known = [self._face(b, w, h, *pose, n) for b, n in zip(boxes, names) if n]
+        for f in known:
+            f.box = tuple(int(v * small) for v in f.box)
+        known.sort(key=lambda f: -f.box[2] * f.box[3])
+        self.in_still = now, known
+        if not rested:
+            self.recognized = now, known[0]
+            say(f"closer look: taken with his head at {pose[0]:.0f}, so {known[0].name} is at about {known[0].pan:.0f}")
+
+    def _pose_of(self, came: float, img) -> tuple[float, float] | None:
+        """Where his head was for a still that came at `came`: where it stood still between the asking and the sending (a face
+        he can recognize isn't from a moving head). Two places: the one that looks like it, by the room. None: no telling."""
+        asked = max((t for t in list(self.closer._asks) if t <= came), default=came - STILL_MOST_S)
+        begin, end = max(asked + STILL_TAKES_S, came - STILL_MOST_S), came - STILL_SENT_S
+        pan, tilt = self.motion["pan"], self.motion["tilt"]
+        places: list[tuple[float, float]] = []
+        for t in np.arange(begin, end, 0.04):
+            if pan.at(t) != pan.at(t - 0.06) or tilt.at(t) != tilt.at(t - 0.06):
+                continue
+            at = pan.head_at(t), tilt.head_at(t)
+            if all(math.dist(at, p) > 5 for p in places):
+                places.append(at)
+        if len(places) > 1 and self.view.gray is not None:
+            gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+            here = self.where(cv2.resize(gray, self.view.gray.shape[::-1], interpolation=cv2.INTER_AREA))
+            places = [p for p in places if here is not None and abs(p[0] - here) < 12]
+        return places[0] if len(places) == 1 else None
 
     def observe(self, boxes: list, w: int, h: int, gray, now: float, seen_at: float, looked: bool,
                 img=None, taken_at: float | None = None):

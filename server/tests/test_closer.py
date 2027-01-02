@@ -1,6 +1,8 @@
 """Closer looks: sharp stills for faces he can't place, and names that stay with a place. No camera, no robot."""
 
 import asyncio
+import contextlib
+import io
 import time
 import unittest
 from unittest import mock
@@ -247,7 +249,44 @@ class TrackerTests(unittest.TestCase):
         ok, jpeg = cv2.imencode(".jpg", np.zeros((1200, 1600, 3), np.uint8))
         t.closer.arrived(jpeg.tobytes(), now)
         t._sharp_still(now)
-        self.assertEqual((len(t.people.stills), t.closer.spots, t.recognized), (1, [], None))
+        self.assertEqual((len(t.people.stills), t.closer.spots), (1, []))
+        here = t.recognized[1].pan - t.recognized[1].off_pan
+        self.assertLess(abs(here), 1)                   # where it was before
+
+    def late(self, asked, left, came, where=None, start=-80.0):
+        """A still asked for with the head at `start`, which it leaves for 0 after `left` s (None: it stays)."""
+        t = Tracker(Eyes(), lambda *a: None)
+        t.people, now, pan = FakePeople(), 1000.0, t.motion["pan"]
+        t.view.gray = np.zeros((640, 480), np.uint8)
+        t.where = lambda gray: where
+        pan.pos = pan.target = pan.head = start
+        for m in t.motion.values():
+            m.t = now - 3
+            m.hist.clear(), m.heads.clear()
+            m.hist.append((m.t, m.pos)), m.heads.append((m.t, m.head))
+        t.closer.spent(now)
+        if left is not None:
+            pan.set_target(0.0, now + left)
+        for m in t.motion.values():
+            m.advance(now + came)
+        jpeg = cv2.imencode(".jpg", np.zeros((1200, 1600, 3), np.uint8))[1]
+        t.closer.arrived(jpeg.tobytes(), now + came)
+        t._sharp_still(now + came)
+        return t
+
+    def test_a_still_that_comes_after_he_turned_on_still_tells_where(self):
+        """2027-01-01 23:15: two stills showed people he knows, and the look round ended with "did not find anyone"."""
+        stayed = self.late(0, None, 1.8).recognized[1]
+        t = self.late(0, 1.0, 1.8)
+        self.assertEqual((t.recognized[1].name, t.in_still[1][0].name), ("Alex", "Alex"))
+        self.assertAlmostEqual(t.recognized[1].pan, stayed.pan, delta=0.5)
+        self.assertAlmostEqual(t.recognized[1].tilt, stayed.tilt, delta=0.5)
+
+    def test_two_places_it_may_be_from(self):
+        self.assertIsNone(self.late(0, 0.4, 2.6).recognized)               # no telling
+        before = self.late(0, 0.4, 2.6, where=-78.0).recognized[1]         # the room tells
+        after = self.late(0, 0.4, 2.6, where=3.0).recognized[1]
+        self.assertGreater(after.pan - before.pan, 60)
 
 
 class StillSim(Sim):
@@ -279,6 +318,44 @@ class StillSim(Sim):
                     known[0].name = next(p.name for p in seen if p.name)
                     t.recognized = self.now, known[0]
         super().step(dt)
+
+
+class FacelessSim(StillSim):
+    """Only bodies in the small pictures: the faces are too small and dim. A still shows them."""
+    def picture(self):
+        _, pose, bodies = super().picture()
+        return [], pose, bodies
+
+    def step(self, dt=0.01):
+        t = self.tracker
+        if t.eager and t.view.still and self.due is None and not t.closer.busy(self.now) and len(self.stills) < 3 \
+                and abs(self.people[0].pan - t.motion["pan"].head) < 30 and t.view.at > self.now - 0.05:
+            t.closer._asked = self.now           # (as look() does for a body)
+            t.closer.spent(self.now)
+            t.closer.ask("uxga")
+        super().step(dt)
+
+
+class BodyStillTests(unittest.TestCase):
+    def find(self, who=None):
+        sim = FacelessSim([Person("Alex", -75)], see_bodies=True)
+        sim.finder.speaker = lambda: who
+        sim.run(1)
+        with contextlib.redirect_stdout(io.StringIO()) as log:
+            found, took = sim.find()
+        return sim, found, took, log.getvalue()
+
+    def test_waits_for_the_still_and_ends_there(self):
+        sim, found, took, log = self.find()
+        self.assertEqual(found, "Alex", log)
+        self.assertLess(took, 10)
+        self.assertLess(abs(sim.head() + 75), 20)
+
+    def test_someone_else_than_he_heard_is_better_than_no_one(self):
+        sim, found, took, log = self.find("Sam")
+        self.assertEqual(found, "Alex", log)
+        self.assertIn("looking for Sam", log)
+        self.assertLess(abs(sim.head() + 75), 20)
 
 
 class FadingSim(StillSim):
