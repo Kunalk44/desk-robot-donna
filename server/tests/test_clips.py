@@ -186,3 +186,41 @@ class LabelsLimitsDelete(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def voice(*v):
+    a = np.array(v, dtype=np.float32)
+    return a / np.linalg.norm(a)
+
+
+class ATryPutRight(Base):
+    """A sentence he let pass is kept only when a request that works right after shows it was a try, in the same voice."""
+    def setUp(self):
+        super().setUp()
+        self.c.heard(sound(), info(T0, written="my mom", text="my mom"), now=T0 + 2)
+        self.c.hold(T0, voice(1, 0, 0), "my mom", try_=True)
+
+    def test_kept_with_the_words_that_worked_when_sure_and_the_same_voice(self):
+        self.assertTrue(self.c.fix(T0, "lamp on", "Alex", voice(0.9, 0.1, 0), True, now=T0 + 20))
+        e = self.c.index()[0]
+        self.assertEqual((e["who"], e["text"], e["meant"]), ("Alex", "my mom", "lamp on"))
+        self.assertIn("a try", e["by"])
+
+    def test_not_in_another_voice_not_for_a_guest_not_when_unsure(self):
+        self.assertFalse(self.c.fix(T0, "lamp on", "Alex", voice(0, 1, 0), True, now=T0 + 20))
+        self.assertFalse(self.c.fix(T0, "lamp on", "Priya", voice(1, 0, 0), False, now=T0 + 20))
+        self.assertFalse(self.c.fix(T0, "lamp on", None, voice(1, 0, 0), False, now=T0 + 20))
+        self.assertEqual(self.files() if (self.folder / "clips").exists() else [], [])
+
+    def test_being_in_their_voice_alone_is_not_enough(self):
+        self.assertEqual(self.c.settle("Alex", voice(1, 0, 0), True, now=T0 + 20), 0)   # it may not have been for him
+
+    def test_it_goes_when_its_time_is_up(self):
+        self.c.heard(sound(), info(T0 + clips.HOLD_S + 50), now=T0 + clips.HOLD_S + 52)
+        self.assertFalse(self.c.fix(T0, "lamp on", "Alex", voice(1, 0, 0), True, now=T0 + clips.HOLD_S + 60))
+
+    def test_a_kept_clip_just_gets_its_true_words(self):
+        self.c.heard(sound(), info(T0 + 10), now=T0 + 12)
+        self.c.keep(T0 + 10, "Alex", True, now=T0 + 13)
+        self.assertTrue(self.c.fix(T0 + 10, "turn on cozy mode", None, None, False))
+        self.assertEqual(self.c.index()[0]["meant"], "turn on cozy mode")

@@ -600,3 +600,19 @@ class WhatWorkedAndWhatItTook(Base):
         r = self.record()
         self.assertEqual((r.get("retries", []), r.get("worked", {}), day.fixed()), ([], {}, []))
         self.assertEqual(r["counts"]["retried"], 1)
+
+
+class PairsFromRetries(Base):
+    def test_the_phrase_lessons_hear_of_a_pair_only_the_second_day_and_never_for_everything_off(self):
+        from brain import phrases
+        with mock.patch.object(phrases.phrases, "correct", return_value=True) as correct:
+            self.study._seen_twice("cosy mowed", "cozy mode", "2027-01-04")
+            self.study._seen_twice("cosy mowed", "cozy mode", "2027-01-04")
+            correct.assert_not_called()
+            self.study._seen_twice("cosy mowed", "cozy mode", "2027-01-05")
+            correct.assert_called_once_with("cosy mowed", "cozy mode", "")
+            self.study._seen_twice("cosy mowed", "cozy mode", "2027-01-06")
+            self.assertEqual(correct.call_count, 1)
+            for day in ("2027-01-04", "2027-01-05"):
+                self.study._seen_twice("turn every thin of", "turn everything off", day)
+            self.assertEqual(correct.call_count, 1)

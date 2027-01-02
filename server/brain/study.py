@@ -524,6 +524,7 @@ class Study:
         self.lock = threading.Lock()
         self.lessons: list[dict] = []
         self.heard_as: list[dict] = []
+        self.pairs: dict[str, list] = {}    # "written|meant" from retries -> the days it turned up
         self.worked: dict[str, dict] = {}   # a way of asking that worked -> {"did", "n", "last"}
         self.questions: list[dict] = []     # what he wants to ask, to get better: {"id", "text", "why", "from", "days"}
         self.asked_today: list = ["", 0]    # (the day, answers that carried a question)
@@ -544,6 +545,7 @@ class Study:
             self.heard_as = ok(data.get("heard_as"), "heard")
             self.questions = ok(data.get("questions"), "text")
             self.worked = {str(k): v for k, v in (data.get("worked") or {}).items() if isinstance(v, dict) and v.get("did")}
+            self.pairs = {str(k): list(v) for k, v in (data.get("pairs") or {}).items() if isinstance(v, list)}
             self.reports = ok(data.get("reports"), "date")
             self.loaded = True
         self._move_lessons()
@@ -565,7 +567,7 @@ class Study:
         self._dir().mkdir(parents=True, exist_ok=True)
         tmp = self._dir() / (LESSONS + ".part")
         tmp.write_text(json.dumps({"lessons": self.lessons, "heard_as": self.heard_as, "questions": self.questions,
-                                   "worked": self.worked, "reports": self.reports},
+                                   "worked": self.worked, "pairs": self.pairs, "reports": self.reports},
                                   indent=1, ensure_ascii=False))
         tmp.replace(self._dir() / LESSONS)
 
@@ -691,6 +693,8 @@ class Study:
                 said, meant, why = clean(f.get("said"), 80), clean(f.get("meant"), 80), clean(f.get("why"), 20)
                 if meant and why in WHY_FIRST and not memory.sensitive(said + " " + meant):
                     report["first_try"].append({"said": said, "meant": meant, "why": why})
+                    if said and why == "written_wrong":
+                        self._seen_twice(said, meant, date)
             report["retried"] = len(retries)
             for key, v in worked.items():       # ways of asking that worked, kept for good (no model needed)
                 old = self.worked.get(key) or {}
@@ -716,6 +720,25 @@ class Study:
             del self.reports[:max(0, len(self.reports) - MAX_REPORTS)]
             self._save()
         return report
+
+    def _seen_twice(self, said: str, meant: str, date: str) -> None:
+        """Written as `said` when they meant `meant`: worked out from a retry, so weaker than "no, I said ...". Only
+        when the same pair turns up on two separate days is it offered to the phrase lessons (phrases.py, which
+        takes its own few phrases and refuses words too unlike them). Never for switching everything off."""
+        key = f"{memory._norm(said)}|{memory._norm(meant)}"
+        days = self.pairs.setdefault(key, [])
+        if date not in days:
+            days.append(date)
+        for old in sorted(self.pairs, key=lambda k: self.pairs[k][-1])[:max(0, len(self.pairs) - 100)]:
+            del self.pairs[old]
+        if len(days) != 2 or "everything off" in memory._norm(meant):
+            return
+        try:
+            from . import phrases
+            if phrases.phrases.correct(said, meant, ""):
+                print("(study: a way of saying one of his phrases, learned from two retries)")   # never the words
+        except Exception as e:
+            print(f"(study: the phrase lessons couldn't be told: {type(e).__name__})")
 
     def delete(self, item_id: str) -> bool:
         """The dashboard's delete button on a lesson or a heard-as pair."""
