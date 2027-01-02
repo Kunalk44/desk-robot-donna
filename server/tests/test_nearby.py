@@ -145,6 +145,24 @@ class ConversationTests(unittest.TestCase):
                 asyncio.run(go())
                 self.assertEqual(self.asked()[-1], "quiet air purifiers" + (" No, under $200." if joined else ""))
 
+    def test_can_you_look_waits_for_the_rest(self):
+        for said, rest, asked in (("can you look?", "up the news", ["can you look? up the news"]), ("can you look?", None, ["can you look?"]),
+                                  ("what time is it?", None, ["what time is it?"])):
+            self.model.reset_mock()
+
+            async def go():
+                main.heard = asyncio.Queue()
+                now = time.time()
+                if rest:
+                    main.heard.put_nowait((rest, now + 1, now + 2, now + 2, NEAR))
+                await main._answer(said, now, now, now - 2, True)
+            with self.subTest(said), mock.patch.object(main, "heard", None), mock.patch.object(main, "_last_said", (time.time(), NEAR)):
+                asyncio.run(go())
+                self.assertEqual(self.asked(), asked)
+        for said, want in (("turn on the", True), ("turn it on", False), ("can you find me", True), ("can you look at me", False),
+                           ("turn on the lamp and", True), ("what are you looking at", False), ("who am i", False)):
+            self.assertEqual(main._UNFINISHED.search(said) is not None, want, said)
+
     def joined(self, then, show=True, turns=None, guessing=False, room=0.0):
         """What he's asked in the end, when sentences follow each other 1 s apart and each one holds him back if it may."""
         self.model.reset_mock()
@@ -203,6 +221,8 @@ class ConversationTests(unittest.TestCase):
             e._last_turn = turn if not open_ else (8.0, 0.02)
             e._segmenter = SimpleNamespace(talking=open_, started_at=turn[0], levels=[turn[1]] * 9)
             self.assertEqual(e.goes_on(10.0, 0.02), want, why)
+        e._last_turn, e._segmenter = (8.0, 0.02), SimpleNamespace(talking=False, speaking=True, started_at=11.0, levels=[0.02])
+        self.assertEqual((e.goes_on(10.0, 0.02), e.goes_on(10.0, 0.02, begun=True)), (False, True))     # (one syllable so far)
 
     def test_off_or_on_the_computers_mic_everything_counts(self):
         with mock.patch.object(config, "NEARBY_LEVEL", 0.0):

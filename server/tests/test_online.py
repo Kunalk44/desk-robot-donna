@@ -1,7 +1,10 @@
 """Looking things up (brain/online.py), with a made-up Anthropic."""
+import json
+import tempfile
 import threading
 import time
 import unittest
+from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest import mock
 
@@ -53,6 +56,20 @@ class SearchTests(unittest.TestCase):
         for a in (answer(SEARCHED), answer(text("I can't"), stop="refusal")):
             with self.assertRaises(online.NotFound):
                 online.search("x", threading.Event(), api(a))
+
+
+class HintTests(unittest.TestCase):
+    def test_what_changes_is_looked_up_without_asking(self):
+        with mock.patch.object(online, "available", return_value=True):
+            for q in ("What's the biggest news story of today?", "Who won the game last night?", "How much is a PlayStation?",
+                      "When does the pharmacy close?", "Is the pharmacy open today?", "What's the price of gold?"):
+                self.assertIn("without asking first", online.hint(q), q)
+            for q in ("Turn on cozy mode", "Is the door open now?", "Tell me a story", "What is a weekend?", "Open Spotify",
+                      "How are you today?", "(From the web, the news is here.)"):
+                self.assertEqual(online.hint(q), "", q)
+            self.assertIn("never ask whether", online.tools()[0]["function"]["description"])
+        with mock.patch.object(online, "available", return_value=False):
+            self.assertEqual(online.hint("What's the news?"), "")
 
 
 class OnlineTests(unittest.TestCase):
@@ -118,6 +135,86 @@ class OnlineTests(unittest.TestCase):
             self.o.ability({"how": "browser", "task": "a"})
             self.finish()
         self.assertIn("a lot", self.o.ability({"how": "browser", "task": "a"})[0])
+
+    # ── the dashboard's Browser page ──
+
+    def look_up(self, *tasks, how="search"):
+        for task in tasks:
+            self.o.ability({"how": how, "task": task})
+            self.finish()
+
+    def items(self, o=None):
+        return (o or self.o).page({"do": "history"})["items"]
+
+    def test_the_history_is_newest_first_with_what_failed(self):
+        self.look_up("a", "nothing")
+        newest, first = self.items()
+        self.assertEqual((newest["task"], newest["why"]), ("nothing", "the search took too long"))
+        self.assertEqual((first["task"], first["say"], first["links"], first["usd"]), ("a", "answer to a", ["https://a.example"], 0.02))
+
+    def test_the_history_outlives_a_restart_and_can_be_deleted(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.o.folder = Path(d)
+            self.look_up("a", "b", "c")
+            again = online.Online(folder=Path(d))
+            again.load()
+            self.assertEqual([i["task"] for i in self.items(again)], ["c", "b", "a"])
+            before = again.status()["changed"]
+            again.page({"do": "delete", "id": self.items(again)[1]["id"]})
+            self.assertGreater(again.status()["changed"], before)
+            self.assertEqual([h["task"] for h in json.loads((Path(d) / online.HISTORY_FILE).read_text())], ["a", "c"])
+            with self.assertRaises(ValueError):
+                again.page({"do": "delete", "id": "gone"})
+            again.page({"do": "clear"})
+            self.assertEqual(json.loads((Path(d) / online.HISTORY_FILE).read_text()), [])
+            (Path(d) / online.HISTORY_FILE).write_text("{broken")
+            online.Online(folder=Path(d)).load()      # nothing to read: he starts anyway
+
+    def test_a_deleted_answer_is_forgotten(self):
+        self.look_up("a")
+        self.o.page({"do": "delete", "id": self.items()[0]["id"]})
+        self.assertIn("haven't looked", self.o.ability({"how": "last"})[0])
+
+    def test_private_matters_are_not_written_down(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.o.folder = Path(d)
+            self.look_up("symptoms of the flu", "air purifiers under $200", "lamps under 60 dollars")
+            self.assertEqual(len(self.items()), 3)
+            kept = [h["task"] for h in json.loads((Path(d) / online.HISTORY_FILE).read_text())]
+            self.assertEqual(kept, ["air purifiers under $200", "lamps under 60 dollars"])
+            with mock.patch.object(online.memory, "ENABLED", False):
+                self.look_up("b")
+            self.assertEqual(json.loads((Path(d) / online.HISTORY_FILE).read_text()), [])
+
+    def test_looking_something_up_from_the_page(self):
+        self.o.page({"do": "look", "task": "a"})
+        with self.assertRaisesRegex(ValueError, "still looking"):
+            self.o.page({"do": "look", "task": "b"})
+        self.finish()
+        self.assertEqual(self.told, [])               # on the page, not out loud
+        self.o.page({"do": "look", "task": "b", "aloud": True})
+        self.finish()
+        self.assertEqual(len(self.told), 1)
+        for bad in ({"do": "look", "task": " "}, {"do": "buy"}, {}):
+            with self.assertRaises(ValueError):
+                self.o.page(bad)
+        with mock.patch.object(online, "can_browse", return_value=False), self.assertRaisesRegex(ValueError, "browser"):
+            self.o.page({"do": "look", "task": "b", "how": "browser"})
+
+    def test_the_hours_limit_holds_for_the_page(self):
+        self.look_up(*"abcdef", how="browser")
+        with self.assertRaisesRegex(ValueError, "an hour"):
+            self.o.page({"do": "look", "task": "x", "how": "browser"})
+
+    def test_the_pages_he_opens(self):
+        self.o.opened("https://a.example", "nobody asked")
+        self.o.ability({"how": "browser", "task": "a"})
+        for url, title in (("about:blank", ""), ("https://a.example", ""), ("https://a.example", "A"), ("https://b.example", "B")):
+            self.o.opened(url, title)
+        trail = [{"url": "https://a.example", "title": "A"}, {"url": "https://b.example", "title": "B"}]
+        self.assertEqual(self.o.status()["now"]["trail"], trail)
+        self.finish()
+        self.assertEqual(self.items()[0]["trail"], trail)
 
     def test_tools(self):
         c = computer.Computer()

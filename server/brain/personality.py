@@ -240,6 +240,10 @@ FIND_NAMED_LINES = {
 }
 
 # "Stop starting conversations", and "you can start conversations" (opener.py).
+NECK_LINES = {
+    "end": "This is as far as my neck go.",                          # "turn around": he can't face right behind himself
+    "rests": "My neck rests. I not can look that far now.",          # he was told to turn, tried twice, and didn't
+}
 OPENER_LINES = {"off": "Understand. I wait for you to talk first.", "on": "Yes yes yes! You look, I talk."}
 
 # Learning someone's voice (voices.py). {name}: whose.
