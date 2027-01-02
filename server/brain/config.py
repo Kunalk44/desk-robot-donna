@@ -526,10 +526,12 @@ TRACK_LATENCY_S = 0.4      # camera -> brain delay plus servo lag, seconds (meas
 TRACK_PAN_SPEED, TRACK_PAN_ACCEL = 150.0, 450.0     # = PAN_MAX_SPEED, PAN_ACCEL
 TRACK_TILT_SPEED, TRACK_TILT_ACCEL = 160.0, 600.0   # = TILT_MAX_SPEED, TILT_ACCEL
 NECK_REST_S = 30.0         # the neck failed to turn three times in a row: only one try this often (tracker.RESTS)
-PAN_JAM_FAILS = 2          # this many times in a row ...
+PAN_JAM_FAILS = 3          # this many times in a row ...
 PAN_JAM_FROM = 40.0        # it failed to turn from this far out or further: that side ends ...
 PAN_JAM_LESS = 20.0        # ... this many deg before that spot ...
-PAN_JAM_S = 1800.0         # ... for this long
+PAN_JAM_S = 120.0          # ... for this long, or until someone says his name or where to turn (the people may be there,
+                           # and the camera alone can be wrong: 2027-01-01 half an hour of it kept him from the sofa)
+DIRECTION_HOLD_S = 60.0    # told where to turn he stays there this long: he doesn't look for whoever talks meanwhile
 
 # Facing whoever talks to him (finder.py): spoken to and no one he knows in view, he looks round until he finds them,
 # then stays on them. Off until switched on: Settings > Vision, or "look at us when we talk".

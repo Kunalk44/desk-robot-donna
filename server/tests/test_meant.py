@@ -148,8 +148,8 @@ class MeantTests(Listening):
 
     def test_his_name_without_the_hey(self):
         self.hear("Hey Rocky, hello.")
-        self.hear("Rocky, turn your head left.", wait=30)
-        self.assertEqual(self.answered[-1], "turn your head left.")
+        self.hear("Rocky, turn up the heat.", wait=30)
+        self.assertEqual(self.answered[-1], "turn up the heat.")
         self.assertTrue(main._meant("what do you think rocky", self.now, self.now))
         with mock.patch.object(main, "_reply_until", 0.0):
             self.now += 20
@@ -213,7 +213,7 @@ class MeantTests(Listening):
     def called_from_the_sofa(self, looks_for, found, then, show=False, level=LEVEL, slept=False):
         """"Rocky." He looks round this long, and finds them or not; they speak `then` s after he stopped looking."""
         began, ends = self.now, self.now + 1 + looks_for
-        finder = type("Finder", (), {"active": property(lambda f: began < self.now < ends), "ended_at": 0.0, "stop": lambda f: None,
+        finder = type("Finder", (), {"active": property(lambda f: began < self.now < ends), "ended_at": 0.0, "failed_at": -1e9, "stop": lambda f: None,
                                      "facing": lambda f: found and self.now >= ends, "spoken_to": lambda f, called: None})()
         nap = asyncio.sleep
 

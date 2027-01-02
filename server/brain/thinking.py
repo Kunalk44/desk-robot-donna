@@ -159,7 +159,8 @@ TOOLS = [
                 "(\"this capacitor\", \"which way does this LED go\") and asks how it works or how to "
                 "use it, answer from what you know without looking. Always call it when asked, even if you think "
                 "you are already there: the result tells you where your head really "
-                "is and whether it is at a limit. With see true you get a fresh camera image "
+                "is and whether it is at a limit. Never say that you turned, or how far, unless you called it for this request "
+                "and it says so. With see true you get a fresh camera image "
                 "afterwards; describe only what that image shows. With see false there is "
                 "no picture: just say where your head went, nothing about the room. Your neck turns up "
                 f"to {config.PAN_REACH:.0f} degrees left or right and tilts up to "
@@ -175,10 +176,11 @@ TOOLS = [
                 "properties": {
                     "direction": {
                         "type": "string",
-                        "enum": ["left", "right", "up", "down", "level", "center", "person", "other_side"],
+                        "enum": ["left", "right", "up", "down", "level", "center", "behind", "person", "other_side"],
                         "description": (
                             "person = search for whoever is talking to you, or for the person in name, and face them; "
                             "other_side = the same, but not where you look now: on the other side first; "
+                            "behind = as far round as your neck goes (you can't look right behind you: say so briefly); "
                             "left/right turn the head only (no nod); up/down/level nod only (no turn); "
                             "center = straight ahead and level"
                         ),
