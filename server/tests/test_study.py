@@ -440,3 +440,43 @@ class AsksToGetBetter(Base):
         r = self.night([{"ask": "Are my answers too long in the evening?", "why": "to fit the moment"}])
         self.assertTrue(self.study.delete(r["questions"][0]["id"]))
         self.assertEqual(self.study.ask(now=NEXT_4AM), "")
+
+
+class TheNightsModel(unittest.TestCase):
+    """main._ask_for_study: a stronger STUDY_MODEL is asked without "reasoning off"; if it fails, the everyday one."""
+    def setUp(self):
+        from brain import main
+        self.main = main
+        self.calls = []
+        self.fail = False
+
+        def create(**kw):
+            self.calls.append(kw)
+            if self.fail and kw["model"] == "strong":
+                raise RuntimeError("no")
+            return mock.Mock(choices=[mock.Mock(message=mock.Mock(content='{"score": "ok"}'))])
+        brain = mock.Mock(_extra={"reasoning": {"enabled": False}})
+        brain.client.chat.completions.create = create
+        for p in (mock.patch.object(main, "brain", brain), mock.patch.object(main.config, "MODEL", "everyday"),
+                  mock.patch("builtins.print")):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_the_strong_model_gets_room_to_think_and_no_reasoning_switch(self):
+        with mock.patch.object(self.main.config, "STUDY_MODEL", "strong"):
+            self.assertEqual(self.main._ask_for_study("p"), '{"score": "ok"}')
+        self.assertEqual([c["model"] for c in self.calls], ["strong"])
+        self.assertNotIn("extra_body", self.calls[0])
+        self.assertGreaterEqual(self.calls[0]["max_tokens"], 4000)
+
+    def test_if_it_cannot_be_reached_the_everyday_model_studies(self):
+        self.fail = True
+        with mock.patch.object(self.main.config, "STUDY_MODEL", "strong"):
+            self.assertEqual(self.main._ask_for_study("p"), '{"score": "ok"}')
+        self.assertEqual([c["model"] for c in self.calls], ["strong", "everyday"])
+        self.assertIn("extra_body", self.calls[1])
+
+    def test_without_one_nothing_changes(self):
+        with mock.patch.object(self.main.config, "STUDY_MODEL", ""):
+            self.main._ask_for_study("p")
+        self.assertEqual([c["model"] for c in self.calls], ["everyday"])
