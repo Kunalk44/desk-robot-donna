@@ -31,8 +31,8 @@ class Listening(unittest.TestCase):
         async def nothing(*a, **k):
             return True
 
-        async def converse(question, *a, keep_up=True, interruptible=True, **k):
-            if self.cut_off and interruptible and not main._firm:
+        async def converse(question, *a, keep_up=True, hold_off=True, **k):
+            if self.cut_off and hold_off:
                 main.heard.put_nowait(self.cut_off.pop(0))
                 return False
             self.answered.append(question)
@@ -49,7 +49,7 @@ class Listening(unittest.TestCase):
                 (main, "music_down", nothing), (main, "_music_talking", mock.AsyncMock(return_value=False)),
                 (main, "ears", FakeEars()), (main, "tracker", self.tracker), (main, "finder", None),
                 (main, "awake_until", 0.0), (main, "_call_until", 0.0), (main, "_call_floor", 0.0),
-                (main, "_crowd_floor", 0.0), (main, "_called_at", 0.0), (main, "_reply_until", 0.0), (main, "_spoke_from", 0.0), (main, "_firm", False), (main, "_visitors_until", 0.0),
+                (main, "_crowd_floor", 0.0), (main, "_called_at", 0.0), (main, "_reply_until", 0.0), (main, "_spoke_from", 0.0), (main, "_visitors_until", 0.0),
                 (main, "_stopped_him_at", 0.0), (main, "_unsure", False), (main, "_replies", 0), (main, "_asked_until", 0.0), (main, "_answer_turn", -1.0),
                 (main, "_guessing", False), (main, "_in_talk", False), (main, "_named_turn", -1.0), (main, "drawing_until", 0.0),
                 (config, "NEARBY_LEVEL", 0.0), (config, "FOLLOW_UPS", "signs"),
@@ -146,7 +146,7 @@ class MeantTests(Listening):
             self.view.append((self.now + i / 5, True, True))
         with mock.patch.object(main.voices.recognizer, "turn", lambda at, wait=0: guest if at == began else him):
             self.hear("Hey Rocky, play some jazz.")
-        self.assertEqual((self.answered, len(self.cut_off), main._firm), (["play some jazz."], 1, False))
+        self.assertEqual((self.answered, len(self.cut_off)), (["play some jazz."], 1))
 
     def test_his_name_told_to_someone_else(self):
         self.hear("If you say hey Rocky, he wakes up.", "You just say, hey Rocky.", turned=True, face=True)

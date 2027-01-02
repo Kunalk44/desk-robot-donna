@@ -168,9 +168,9 @@ class ConversationTests(unittest.TestCase):
         self.model.reset_mock()
         held, now = [], time.time()
 
-        async def converse(question, *a, interruptible=True, **k):
+        async def converse(question, *a, hold_off=True, **k):
             self.question = question
-            if len(held) < len(then) and interruptible and not main._firm and (main._last_said is not None or not show):
+            if len(held) < len(then) and hold_off and (main._last_said is not None or not show):
                 held.append(question)
                 return False
             return True
@@ -183,7 +183,7 @@ class ConversationTests(unittest.TestCase):
                 main._last_said = None if guessing else (now, main._more_level(NEAR, now - 2))
                 await main._answer("quiet air purifiers", now, now, now - 2, True)
         with mock.patch.object(main, "heard", None), mock.patch.object(main, "converse", converse), \
-                mock.patch.object(main, "_last_said", None), mock.patch.object(main, "_firm", False), mock.patch.object(main, "_meant", lambda *a: ""), \
+                mock.patch.object(main, "_last_said", None), mock.patch.object(main, "_meant", lambda *a: ""), \
                 mock.patch.object(main, "_background", lambda at: room), \
                 mock.patch.object(main, "_dropped_as_faraway", lambda *a: False), \
                 mock.patch.object(main.voices.recognizer, "turn", lambda at, wait=0: (turns or {}).get(round(at - now))):
