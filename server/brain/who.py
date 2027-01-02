@@ -9,6 +9,7 @@ people say about it themselves ("no, I'm Sandra"), with how sure he is.
     0.80         a sure voice while someone else is in view: the voice decides (with two people there, only one talks)
     0.75         they said who they are, and the voice doesn't say otherwise
     0.70         a likely voice, and that person's face
+    0.65         a likely voice, and a face too small or dim to tell that looks most like the same person
     0.60         a likely voice of whoever spoke a moment ago; or they said who they are, but it sounds like someone else
     below 0.60   he doesn't know: name is None, and `maybe` is his guess, if he has one
 
@@ -142,6 +143,8 @@ class Asker:
         if g.name and g.score >= voices.MAYBE and g.clear:
             if g.name in view:
                 return g.name, 0.70, "likely voice, face"
+            if not view and people.recognizer.leaning(started_at, turn.ended_at) == g.name:
+                return g.name, 0.65, "likely voice, likely face"     # (two weak signs that agree, and have nothing to do with each other)
             if g.name == before and g.score >= LIKELY:
                 return g.name, 0.60, "likely voice, just spoke"
         if sound is None:               # too short to tell ("yes"), or no voice recognition

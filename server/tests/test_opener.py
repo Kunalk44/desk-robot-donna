@@ -334,7 +334,7 @@ class MainTests(unittest.TestCase):
         self.hear("Can you be quiet please")
         self.o._sound_at = self.o._talk_at = 0.0
         self.run_loop()
-        self.assertEqual(len(self.asked), 1)       # only the answer to that
+        self.assertEqual(len(self.asked), 0)       # no answer to that either
 
     def test_switching_by_voice(self):
         self.hear("Hey Rocky, stop starting conversations.")

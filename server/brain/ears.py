@@ -578,7 +578,7 @@ _LIGHTS_OFF = (r"(?:(?:turn|switch|shut) (?:it|everything|all|the lights?)(?: al
                r"(?:turn|switch|shut) off (?:everything|it all|the lights?))")
 _SLEEP_HIM = rf"(?:{re.escape(normalize(config.ROBOT_NAME))}|buddy|my friend)"
 _SLEEP_LEAD = (rf"(?:(?:{_SLEEP_HIM}|hey|hi|ok|okay|alright|all right|well|so|no|yes|yeah|oh|and|now|then|just|please|thanks|thank you|"
-               rf"that ?'?s (?:all|it|enough)|we ?'?re done|never ?mind|enough|{_LIGHTS_OFF}|(?:can|could|will|would) you|i said) )*")
+               rf"that ?'?s (?:all|it|enough)|we ?'?re done|never ?mind|nothing|forget it|it ?'?s (?:fine|okay|ok|nothing)|sorry|just|enough|{_LIGHTS_OFF}|(?:can|could|will|would) you|i said) )*")
 _SLEEP_TAIL = (rf"(?: (?:{_SLEEP_HIM}|{_LIGHTS_OFF}|now|please|then|again|for now|for tonight|tonight|everyone|thanks|thank you|okay|ok|"
                r"sleep well|see you tomorrow|time for bed|(?:i ?'?m|we ?'?re) going to (?:bed|sleep)))*")
 _ASKS_SLEEP = re.compile(rf"{_SLEEP_LEAD}{_SLEEP}{_SLEEP_TAIL}")
@@ -587,12 +587,15 @@ _CLAUSE = re.compile(r"[.!?;:,]+(?:\s+|$)")
 
 
 def asks_sleep(text: str, named: bool) -> bool:
-    """He's told to go to sleep. `named`: they were talking to him by name, so it may come after something else too."""
+    """He's told to go to sleep. `named`: they were talking to him by name, so it may come anywhere in what they say."""
     norm = normalize(text)
     if not any(p in norm for p in config.SLEEP_PHRASES) and not (named and re.search(r"\bsleep\b", norm)):
         return False
     if (_ASKS_SLEEP_NAMED if named else _ASKS_SLEEP).fullmatch(norm):
         return True
+    clauses = [normalize(c) for c in _CLAUSE.split(text) if c.strip()]
+    if clauses and _ASKS_SLEEP.fullmatch(clauses[-1]):
+        return True              # ("Not you. Go to sleep.")
     return named and any(_ASKS_SLEEP_NAMED.fullmatch(normalize(c)) for c in _CLAUSE.split(text) if c.strip())
 
 
@@ -604,6 +607,31 @@ def clear_request(text: str) -> bool:
     """Whether it asks for something by its form: a question, or a word that begins a request. In Hindi or Punjabi nothing
     here can tell, so that counts."""
     return _REQUEST.search(text) is not None or any(c.isalpha() and ord(c) > 0x900 for c in text)
+
+
+_QUIET = (rf"(?:{'|'.join(map(re.escape, sorted(config.HUSH_PHRASES, key=len, reverse=True)))}|stay quiet|"
+          r"keep quiet|stop (?:speaking|answering))")
+# ... or that nobody was talking to him
+_NOT_YOU = (r"(?:(?:that|it|this) ?(?:'?s|is|was) (?:just |only )?(?:the |a |our )?(?:tv|t v|television|telly|show|movie)(?: talking)?|"
+            r"(?:you ?'?re|you are|you were) (?:just )?(?:listening to|hearing|answering) (?:the )?(?:tv|t v|television|show|movie)|"
+            r"(?:(?:i|we)(?: ?'?m| ?'?re| am| are| was| were) |i said )?not talking to you|"
+            r"(?:nobody|no one)(?: ?'?s| is| was)? (?:talking to|called|asked) you|(?:i|we) did(?:n't| not|nt| n t) (?:call|ask|say) (?:you|anything))")
+_ONLY_LEAD = re.compile(_SLEEP_LEAD)
+_ASKS_QUIET = re.compile(rf"{_SLEEP_LEAD}(?:just )?{_QUIET}{_SLEEP_TAIL}")
+_ASKS_QUIET_NAMED = re.compile(rf"{_SLEEP_LEAD}(?:just )?(?:{_QUIET}|{_NOT_YOU}|nothing|never ?mind|forget it|(?:please )?(?:quiet|silence|hush|enough|stop it|go away|that ?'?s enough)){_SLEEP_TAIL}")
+
+
+def asks_quiet(text: str, named: bool) -> bool:
+    """He's told to be quiet, or that it wasn't for him, the same way."""
+    if (_ASKS_QUIET_NAMED if named else _ASKS_QUIET).fullmatch(normalize(text)):
+        return True
+    clauses = [normalize(c) for c in _CLAUSE.split(text) if normalize(c)]
+    if not named or not clauses:
+        return False
+    # ("Never mind. What time is it?" isn't; "That's not me. Stop talking." is)
+    return _ASKS_QUIET.fullmatch(clauses[-1]) is not None or (
+        any(_ASKS_QUIET_NAMED.fullmatch(c) for c in clauses)
+        and all(_ASKS_QUIET_NAMED.fullmatch(c) or _ONLY_LEAD.fullmatch(c + " ") for c in clauses))
 
 
 def addressed(text: str) -> tuple[str, str]:

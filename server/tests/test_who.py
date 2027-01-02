@@ -86,6 +86,34 @@ class AnswerTests(Case):
         self.assertEqual(self.say(likely)[:2], ("Ann", 0.60))              # just spoke
         self.assertIsNone(self.say(likely, later=60).name)                 # that was a while ago
 
+    def still(self, face, ago=5.0, total=1):
+        """A sharp still just before they talk: one face turned to him that he can't name."""
+        name, score = self.p.gallery.match(face)
+        self.p.still([(name, score, -1.0, 50, face, True)] * total, total, self.now + 3.0 - ago)
+
+    def test_a_likely_voice_and_a_face_that_leans_the_same_way(self):
+        """2027-01-01: on the sofa his voice was 0.35 to 0.48 and his face 0.31: neither is enough."""
+        voice, face = mix(ANN, 0.42), mix(FACE["Ann"], 0.31)
+        self.still(face)
+        s = self.say(voice)
+        self.assertEqual(s[:2], ("Ann", 0.65))
+        self.assertLess(s.confidence, who.SURE)
+        for other in (mix(FACE["Bennett"], 0.31), mix(FACE["Ann"], 0.2)):       # someone else's, or nobody's
+            self.now += 100
+            self.still(other)
+            self.assertIsNone(self.say(voice).name)
+        self.now += 100
+        self.still(face, total=2)                                               # which of the two is talking?
+        self.assertIsNone(self.say(voice).name)
+        self.now += 100
+        self.still(face)
+        self.assertIsNone(self.say(mix(ANN, 0.3)).name)                         # a voice like a show's
+
+    def test_a_face_known_by_its_place_counts(self):
+        """A sharp still showed them; in the small pictures since then their face is too small to tell."""
+        self.p.placed = lambda: ["Ann"]
+        self.assertEqual(self.say(mix(ANN, 0.42))[:2], ("Ann", 0.70))
+
     def test_the_tv_is_nobody_whoever_sits_there(self):
         self.say(ANN, faces=[FACE["Ann"]])
         s = self.say(ZED, faces=[FACE["Ann"]])

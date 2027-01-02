@@ -49,18 +49,18 @@ import time
 import numpy as np
 import websockets
 
-from . import appletv, arrival, bodies, catchphrases, computer, config, days, decisions, devices, drawing, faces, home, interrupt, mouth, music, \
-    neck, people, personality, pictionary, settings, updates, weather
+from . import appletv, arrival, bodies, catchphrases, computer, config, days, decisions, devices, drawing, faces, home, \
+    interrupt, mouth, music, neck, online, people, personality, pictionary, settings, updates, weather
 from . import focus as focus_mode
-from . import memory
+from . import habits, knowing, memory, study
 from . import voices, who
 from . import watch as watch_mode
 from .body import Body
 from .dance import Dancer, length as dance_length
 from .turn import SileroVAD
 from .thinking import Interrupted, RobotBrain, from_us
-from .ears import WEAK_NAME, Ears, addressed, almost_his_name, asks_sleep, clear_request, clock, crowd_gate, like_his_name
-from .ears import normalize, strip_wake_word
+from .ears import WEAK_NAME, Ears, addressed, almost_his_name, asks_quiet, asks_sleep, clear_request, clock, crowd_gate
+from .ears import like_his_name, normalize, strip_wake_word
 from .eyes import Eyes, rotate_jpeg, upright
 from . import closer, places
 from .finder import Finder
@@ -728,6 +728,17 @@ def promised_search(question: str, reply: str) -> str | None:
     return None
 
 
+def promised_sleep(question: str, reply: str) -> bool:
+    """Asked to sleep or be quiet in words asks_sleep doesn't know, he said he does, but nothing would happen."""
+    if re.match(r"(?:rocky )?(?:do|did|does|how|what|why|when|where|who|are|is|tell|which)\b", normalize(question)):
+        return False             # ("do you sleep?" "I sleep.")
+    return bool(re.search(r"\b(?:sleep|nap|quiet|silent|silence|shush|hush|shut|stop talking|bed)\b", normalize(question))
+                and any(re.search(r"^(?:\w+ ){0,2}?(?:(?:i|i ?'?ll|i will|i ?'?m|i am) (?:now )?(?:go |going )?(?:to )?(?:be )?"
+                                  r"(?:sleep|sleeping|quiet|silent)|quiet now|sleep now|going to sleep|good ?night)\b", normalize(s))
+                        and not s.rstrip().endswith("?") and not re.search(r"\b(?:not|never|when|if|before)\b|n't", s.lower())
+                        for s in re.findall(r"[^.!?]+[.!?]*", reply)))
+
+
 def cannot_find(name: str) -> str:
     """Why he can't recognize them, if he can't: "unknown" (he has never been shown their face) or "off"."""
     gallery = people.recognizer.gallery
@@ -857,6 +868,7 @@ async def fall_asleep() -> None:
     `asleep` and its servos go quiet once they settle there), then eyes shut and the clock screen."""
     global times_put_to_sleep
     times_put_to_sleep += 1
+    study.day.slept()            # (nothing asked since he woke: a wake by mistake, for tonight's study)
     if dancer is not None:
         dancer.stop()
     await stop_pictionary()
@@ -1027,6 +1039,7 @@ async def wake_up() -> None:
     """Eyes open (the face replaces the clock screen)."""
     global _wakes
     _wakes += 1
+    study.day.woke()
     if finder is not None:
         finder.memory.recheck()      # (someone may have picked him up meanwhile)
     await send_to_robot({"type": "asleep", "on": False})
@@ -1339,6 +1352,22 @@ async def watch_react(event: str) -> None:
     await converse(watcher.note(event), interruptible=False)
 
 
+async def online_found(note: str) -> None:
+    """What he looked up is here (online.py): he tells you, once nobody is talking."""
+    global awake_until
+    sleeps = times_put_to_sleep
+    for _ in range(120):          # (up to a minute)
+        if not (focus_busy() or (ears is not None and ears.hearing)):
+            break
+        await asyncio.sleep(0.5)
+    if focus.active or times_put_to_sleep != sleeps:
+        return                    # not in a focus session, and not once he was sent to sleep: it waits to be asked for
+    if time.time() >= awake_until:
+        awake_until = time.time() + config.AWAKE_SECONDS
+        await wake_up()
+    await converse(note, interruptible=False)
+
+
 main_loop: asyncio.AbstractEventLoop | None = None
 ABILITIES = {
     "look": _sync(look),
@@ -1350,8 +1379,10 @@ ABILITIES = {
     "watch_for": _sync(watch_ability),
     "remember_face": _sync(remember_face_ability),
     "weather": lambda args: (weather.look_up(args), None),
+    "go_online": online.controller.ability,   # he looks things up (online.py)
     "count_days": lambda args: (days.count(args), None),
     "memory": memory.ability,   # remember / forget / what do you know about me (memory.py)
+    "get_to_know": knowing.ability,   # "get to know me / us": what to ask next (knowing.py)
     # the computer abilities (computer.py) are plain functions: no event loop, nothing sent to the robot
     **{name: (lambda fn: lambda args: (fn(args), None))(fn) for name, fn in computer.ACTIONS.items()},
     **{name: (lambda fn: lambda args: (fn(args), None))(fn) for name, fn in music.ABILITIES.items()},
@@ -2237,6 +2268,8 @@ async def person_arrived(name: str) -> None:
     free. Asleep, busy, or someone was just greeted: no hello, but the note with the next question still names them."""
     global _greeted_at
     now = time.time()
+    if memory.store.known(name) and not first_hello.hides(name):
+        habits.store.arrived(name, now)   # the first time today he sees them (habits.py)
     if first_hello.hides(name) or first_hello.armed or first_hello.delivering:
         return   # the special one comes first, and nothing gets in its way
     if (robot_socket is None or now >= awake_until or focus.active or watcher.active
@@ -2376,6 +2409,9 @@ def on_gaze(seen: tuple | None, now: float) -> None:
         opener.look(False, now)
         return
     spot, width = seen
+    if tracker is not None and now - tracker.on_tv[0] < 1.5 and name_at(spot, [(b, "TV") for b in tracker.on_tv[1]]):
+        opener.look(False, now)        # (a newsreader looks straight at him)
+        return
     known = people.recognizer
     opener.look(True, now, name_at(spot, known.labels) if now - known._last_look < 1.5 else "", width)
 
@@ -2688,11 +2724,18 @@ def first_meetings() -> dict[str, tuple[float, str]]:
     return {}
 
 
+def forgot_person(name: str) -> int:
+    """"Forget everything about me": what memory.py doesn't keep itself goes too. How many entries of what they asked."""
+    knowing.ability.forget(name)
+    return habits.store.forget_person(name) if habits.ENABLED else 0
+
+
 def delete_person(name: str) -> dict:
     """The dashboard's delete on a person: their profile and memories. A guest's voice numbers, the pictures he
     took of them and what he learned of their face go too, so nothing about them is left but photos someone put in server/people/ by hand. People in
     the settings keep their face and voice; they get an empty profile again at the next start."""
     p, notes, summaries = memory.store.delete_person(name)
+    knowing.ability.forget(name)   # (what he asked them about is open again)
     if p is None and not notes and not summaries:
         raise ValueError(f"no profile or memories for {name}")
     out = {"notes": len(notes), "summaries": len(summaries), "voice": False, "face_learned": False}
@@ -2700,6 +2743,7 @@ def delete_person(name: str) -> dict:
         out["voice"] = voices.recognizer.voices.forget(name)
         who.asker.forget(name)
         out["face_learned"] = people.recognizer.forget_face(name) > 0
+    out["habits"] = habits.store.forget_person(name)   # what they asked for, and when
     print(f"(memory: deleted {name}'s profile: {out})")
     return out
 
@@ -2717,6 +2761,31 @@ async def memory_loop() -> None:
                 continue
             if kept["summary"] or kept["notes"]:
                 print(f"(memory: kept a summary{' and ' + str(len(kept['notes'])) + ' notes' if kept['notes'] else ''})")
+
+
+def _ask_for_study(prompt: str) -> str:
+    """One plain call for the nightly study session (study.py), to STUDY_MODEL if set (on a worker thread)."""
+    out = brain.client.chat.completions.create(model=config.STUDY_MODEL or config.MODEL, max_tokens=900,
+                                               extra_body=brain._extra, messages=[{"role": "user", "content": prompt}])
+    return out.choices[0].message.content or ""
+
+
+async def study_loop() -> None:
+    """Each day that is over gets studied once (study.py): from STUDY_HOUR on, or whenever the brain is next up."""
+    loop = asyncio.get_running_loop()
+    while True:
+        await asyncio.sleep(300)
+        if thinking:
+            continue
+        try:
+            for date in study.study.waiting():
+                report = await loop.run_in_executor(None, study.study.run, _ask_for_study, date)
+                if report is not None:
+                    print(f"(study: {date}: {report['score']} {len(report['lessons'])} new lessons, "
+                          f"{len(report['heard_as'])} misheard words, {len(report['suggestions'])} suggestions)")
+            await loop.run_in_executor(None, study.study.tidy)
+        except Exception as e:   # a failed night is tried again in five minutes; no one's words in the log
+            print(f"(study: failed: {type(e).__name__}; carrying on)")
 
 
 lesson = voices.Lesson()          # someone is recording their voice (voices.py)
@@ -2913,10 +2982,12 @@ async def converse(question: str, ended_at: float | None = None, heard_at: float
     keep_up: he listens for AWAKE_SECONDS after it (unless he was put to sleep meanwhile).
     spoken_at: when the turn that asked began, so he can tell whose voice it was.
     hello: to someone who just came into view; anything you say goes first (_question_first)."""
-    global awake_until, _reply_until, _hello_reply, _search_next, _search_who, _search_other, _search_refused, _doubts
+    global awake_until, _hello_reply, _search_next, _search_who, _search_other, _search_refused, _doubts
+    global _again_at, _reply_until
     _search_next, _search_who, _search_other, _search_refused = None, None, False, False
     sleeps = times_put_to_sleep
     computer.controller.new_turn(question)
+    habits.recorder.used = []   # the abilities this reply uses (habits.py)
     loop = asyncio.get_running_loop()
     tl = Timeline(ended_at or time.time())
     if heard_at is not None:
@@ -2962,7 +3033,8 @@ async def converse(question: str, ended_at: float | None = None, heard_at: float
     asked_by = sure_speaker(spoken_at)      # a name only when he's sure, else None (typed: always None)
     memory.context.speaker = asked_by       # whose memories he may use in this reply
     memory.context.in_view = [n for n in people.recognizer.here() if not people.recognizer.hides(n)]
-    notes = " ".join(n for n in (faces_note, voice_note, personality.language_note(question), notes) if n)
+    notes = " ".join(n for n in (faces_note, voice_note, personality.language_note(question), notes,
+                                  devices.unclear(question)) if n)
     if notes:
         print("  " + notes)
     if hello and _hello_off:
@@ -2992,21 +3064,40 @@ async def converse(question: str, ended_at: float | None = None, heard_at: float
         return False
     if reply.passed:
         print("  (it makes no sense as something said to him: he says nothing)")
-        _doubts = max(0, _doubts - 1)       # (he said nothing the show could go on from)
+        study.day.turn(asked_by, question, "", passed=True)
         await send_to_robot({"type": "emotion", "name": "neutral"})
+        if clear_request(question) and time.time() - _again_at > AGAIN_EVERY_S and times_put_to_sleep == sleeps:
+            # It begins like a request ("turn the, um, the living room"): someone may be waiting for him. Two words, and
+            # then silence again for a while, as a show asks things too.
+            _again_at = time.time()
+            await say(personality.LINES_AGAIN)
+            _reply_until = time.time() + config.REPLY_S
+            awake_until = max(awake_until, _reply_until + 2)
+        else:
+            _doubts = max(0, _doubts - 1)       # (he said nothing the show could go on from)
         return True
     if reply.text:
         eyes.last_said = reply.text
-        if spoken_at is not None and not _over_show and re.search(r"(?:\?|\bquestion[.!]?)\W*$", reply.text):
+        if spoken_at is not None and not _over_show and may_ask_on() and re.search(r"(?:\?|\bquestion[.!]?)\W*$", reply.text):
             _reply_until = max(_reply_until, time.time() + ASKED_S)     # (he asked: what they say next is the answer)
         if spoken_at is not None:
             near = memory.context.in_view
             opener.talked(time.time(), asked_by or (near[0] if len(near) == 1 else ""))
         memory.notebook.heard(asked_by, question, reply.text)   # in RAM until the conversation is summarized
+        study.day.turn(asked_by, question, reply.text)          # counts; words only if it went wrong (study.py)
         if asked_by and memory.ENABLED:
             memory.store.talked(asked_by)                        # their profile: when he last talked with them
         if config.DEBUG_TTS_CHECK and reply.pcm:
             loop.run_in_executor(None, check_tts, reply.text, b"".join(reply.pcm))
+    if not hello and habits.ENABLED:
+        habits.recorder.flush(asked_by, habits.store)   # what he was asked to do, by whom (if sure) and when
+    if spoken_at is not None and times_put_to_sleep == sleeps and not game.playing \
+            and promised_sleep(question, reply.text):
+        print("  (he said he goes quiet, so he does)")
+        online.controller.hush()
+        opener.hush(time.time(), math.inf)
+        await fall_asleep()
+        awake_until = 0.0
     if (keep_up or (_in_talk and lives_here(spoken_at))) and times_put_to_sleep == sleeps:
         awake_until = max(awake_until, time.time() + config.AWAKE_SECONDS)   # a drawing may keep him up longer
     if _search_next is not None and _search_who is None:
@@ -3131,6 +3222,7 @@ def console_state() -> dict:
         "tuning": {k: getattr(config, k) for k in TUNABLE},
         "speech": speech_now.snapshot() if speech_now is not None else None,   # his words as he says them
         "computer": computer.controller.status(),
+        "online": online.controller.status(),
         "focus": focus.status(),
         "first_hello": first_hello.status(),
         "opener": {**opener.status(now), "camera_fps": camera_rate[0],
@@ -3139,6 +3231,8 @@ def console_state() -> dict:
         "interrupt": interrupt_log,
         "who": who.asker.status(),
         "memory": memory.store.status(),
+        "habits": habits.store.status(),
+        "study": study.study.status(),
         "robot_mic_ago": round(time.time() - robot_mic_at, 1) if robot_mic_at else None,
     }
 
@@ -3362,8 +3456,15 @@ async def _console_command(action: str, payload: dict) -> dict:
         # the dashboard's Memory card: {"delete": "<id>"} deletes one note or summary; {"person": "<name>"} a profile
         if payload.get("person"):
             return {"deleted": delete_person(str(payload["person"]))}
+        if payload.get("routine"):   # {"routine": "<key>"}: he never brings that one up again
+            habits.store.mute(str(payload["routine"]))
+            return {}
         if not memory.store.delete(str(payload.get("delete") or "")):
             raise ValueError("no such memory (deleted already?)")
+    elif action == "study":
+        # the dashboard's "What he learned" list: {"delete": "<id>"} deletes one lesson or misheard-words pair
+        if not study.study.delete(str(payload.get("delete") or "")):
+            raise ValueError("no such lesson (deleted already?)")
     elif action == "update_result":
         asyncio.create_task(update_result(str(payload.get("result")), payload.get("says") or []))   # the launcher's
     elif action == "settings_reload":
@@ -3761,6 +3862,7 @@ def _dropped_as_faraway(item: tuple, woke: bool) -> bool:
     return True
 
 
+_replies = 0         # answers in a row that only counted because they came right after his
 ASKED_S = 15.0       # s that what they say next answers a question of his
 _reply_until = 0.0   # what someone begins to say until then answers what he just said
 _in_talk = False     # what he's answering was said to him, by a sign that holds when he sees: see lives_here()
@@ -3820,8 +3922,17 @@ def _view_log(start: float, end: float) -> str:
 
 
 SHOW_VOICE = 0.33            # over a show: as alike as this to someone from the home. TV talk is hardly ever over 0.28
+AGAIN_EVERY_S = 60.0         # "Say again?" at most this often
+_again_at = 0.0
 _unsure = False              # what he's answering may be the show, or people talking to each other: thinking.PASS_NOTE
 _doubts = 0                  # sentences in a row that counted over a show with neither his name nor a voice he knows
+
+
+def _surely_home(started_at: float) -> bool:
+    """Was that the voice of someone from the home, for sure?"""
+    turn = voices.recognizer.turn(started_at, wait=0)
+    return (turn is not None and turn.guess.name is not None and turn.guess.sure
+            and turn.guess.name.lower() in {n for n, p in people.roster().items() if p["home"]})
 
 
 def _meant_over_show(norm: str, started_at: float, ended_at: float, level: float) -> str:
@@ -3829,6 +3940,8 @@ def _meant_over_show(norm: str, started_at: float, ended_at: float, level: float
     without his name or a voice he knows, only two sentences in a row, so a show can't keep a talk with him going."""
     if _SAYS_NAME.search(norm):
         return "his name, over the TV"
+    if asks_sleep(norm, False) or asks_quiet(norm, False):
+        return "go to sleep"          # (from anyone: if it was the show, he's only asleep)
     looks, faces, turned = _in_view(started_at - 0.5, ended_at + 0.5)
     recent, room = started_at < _reply_until, _background(started_at)
     heard_as = voices.recognizer.turn(started_at, wait=0)      # (known by now: it takes less time than the words)
@@ -3854,7 +3967,7 @@ def _meant(norm: str, started_at: float, ended_at: float, level: float = 0.0) ->
         return _meant_over_show(norm, started_at, ended_at, level)
     if started_at < _call_until or started_at - _stopped_him_at < CALLED_S:     # (or just stopped him)
         return "just called"
-    if _NAMED.fullmatch(norm) or asks_sleep(norm, False):
+    if _NAMED.fullmatch(norm) or asks_sleep(norm, False) or asks_quiet(norm, False):
         return "his name, or go to sleep"
     looks, _, turned = _in_view(started_at - 0.5, ended_at + 0.5)
     if not looks:
@@ -3862,6 +3975,12 @@ def _meant(norm: str, started_at: float, ended_at: float, level: float = 0.0) ->
     if turned >= 2 and turned >= 0.4 * looks:
         return "facing him"
     return "a reply" if started_at < _reply_until else ""
+
+
+def may_ask_on() -> bool:
+    """Whether a question at the end of this answer opens the window for its answer (ASKED_S). Not for ever: people talking to
+    each other right after his answer would keep him going with every "question?" of his."""
+    return not _guessing or (_replies <= 2 and not _unsure)
 
 
 def _not_for_him() -> None:
@@ -3951,13 +4070,18 @@ async def voice_loop() -> None:
             _answering = _guessing = False
 
 
+def put_right(question: str) -> str:
+    """Short requests for the TV or a light that the speech recognizer wrote down as something else."""
+    return devices.heard(appletv.heard(question))
+
+
 async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
-    global awake_until, _called_at, _music_down_until, _guessing, _in_talk, _checking_until, _checks, _doubts, _unsure, _weak_at
+    global awake_until, _called_at, _music_down_until, _guessing, _in_talk, _checking_until, _checks, _doubts, _unsure, _weak_at, _replies
     _guessing = _in_talk = _unsure = False
     text, started_at, ended_at, heard_at, level = item
     opener.sound(ended_at)   # people are talking, to him or not
     woke, question = strip_wake_word(text)
-    question = appletv.heard(question)
+    question = put_right(question)
     if not woke and started_at == _named_turn:
         woke = True     # the ears caught his name in it, though the whole of it reads differently
     how, weak = "", False
@@ -3966,11 +4090,11 @@ async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
         how, rest = addressed(text)
         weak = level < WEAK_NAME and ears is not None and ears.source == "robot"
         if how == "begins" or (how == "ends" and not await look_at_tv(0.5)):    # ("Come on, Rocky!" may be the film)
-            woke, question = True, appletv.heard(rest)
+            woke, question = True, put_right(rest)
         elif how == "after":        # "Pause the TV. Rocky." is a call. "I'm Alex. Rocky.", faint or from a show: not enough to wake him
             asks = clear_request(text)
             if asks or started_at < awake_until or not (weak or await look_at_tv(0.5)):
-                woke, question = True, appletv.heard(text) if asks else ""
+                woke, question = True, put_right(text) if asks else ""
     if not woke and home.controller.wanted() and home.calls_him(normalize(text)):
         woke = True     # "Rocky, I'm home", without the "hey"
     if started_at >= awake_until and woke:
@@ -4044,9 +4168,14 @@ async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
             return
         print(f"  (without his name: {why}; {_view_log(started_at, ended_at)})")
         _guessing = why.startswith("a reply")
+        _replies = _replies + 1 if _guessing else 0
         _doubts = _doubts + 1 if why.startswith(("a reply", "facing")) else 0
-        _unsure = why.endswith("over the TV") and why.startswith(("a reply", "facing", "maybe"))
+        # (the Apple TV isn't the only thing that talks: the same without it)
+        _unsure = why.startswith(("a reply", "facing", "maybe", "he can't see")) and not _surely_home(started_at)
         _in_talk = why not in ("anything counts", "he can't see")
+    elif called and not woke:       # after his name alone: the question, or whatever else was said then
+        _replies = 0
+        _unsure = not _surely_home(started_at) and not (home.about_home(normalize(question)) or devices.about_one(normalize(question)))
     searching = stop_search()
     await _question_first()
     print(f"{config.HUMAN_NAME}: {text}")
@@ -4059,7 +4188,7 @@ async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
     if called:
         _checking_until, _checks = 0.0, 0
     if woke:
-        _doubts = 0
+        _doubts = _replies = 0
         background = _background(started_at)
         _called(level, background)
         if _crowd_floor:
@@ -4074,6 +4203,7 @@ async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
             return
         print(f"  (so that's who asked for: {waiting})")
         question = text = eyes.last_heard = waiting
+        _unsure = False
     norm = normalize(text)
     opener.heard(time.time(), by_name=woke)
     if woke and not question:
@@ -4090,8 +4220,16 @@ async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
             await set_openers(on)
             return
     if any(p in norm for p in config.HUSH_PHRASES):
-        opener.hush(time.time())   # (and he answers as usual)
+        opener.hush(time.time())
     lines = personality.LINES
+    if not watcher.active and not game.playing and asks_quiet(question or text, True):    # (it was for him: _meant)
+        # Or that it was the TV, or "never mind". Not one word more, not even "okay". His name brings him back.
+        awake_until = 0.0
+        print("  (told to be quiet: asleep without a word)")
+        online.controller.hush()             # (nor what he was looking up)
+        await fall_asleep()
+        awake_until = 0.0
+        return
     if (watcher.active or watcher.reminding) and any(p in norm for p in config.WATCH_STOP_PHRASES) \
             and not any(p in norm for p in config.TRACK_ON_PHRASES):
         # "stop watching" is face tracking's too (TRACK_OFF_PHRASES): while he watches something, it means that.
@@ -4114,6 +4252,17 @@ async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
             await wake_up()
         await send_to_robot({"type": "emotion", "name": "curious"})
         start_search(follow)
+        return
+    if tracker is not None and re.fullmatch(config.THAT_IS_TV, normalize(question)):
+        if woke:
+            await wake_up()
+        faces_now = tracker.view.faces
+        shown = max(faces_now, key=lambda f: f.box[2] * f.box[3]) if faces_now else None
+        pan, tilt = (shown.pan, shown.tilt) if shown else (tracker.motion["pan"].head, tracker.motion["tilt"].head)
+        tracker.screens.told(pan, tilt, time.time())
+        tracker.last_spot = None
+        print(f"(told that there's a TV at pan {pan:.0f}, tilt {tilt:.0f}: nobody on it counts)")
+        start_search()
         return
     if re.fullmatch(config.FIND_OTHER, normalize(question)) or (
             finder is not None and time.time() - finder.ended_at < OTHER_S
@@ -4143,6 +4292,7 @@ async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
         # "Rocky, sleep": goodnight line, sleepy face, and only "hey Rocky"
         # wakes him. No brain call.
         awake_until = 0.0
+        online.controller.hush()
         opener.hush(time.time(), math.inf)   # quiet until someone says his name
         print(f"{config.ROBOT_NAME} [sleepy]: {lines['sleep']}")
         if tracker is not None and tracker.enabled:
@@ -4213,7 +4363,7 @@ async def _answer(question: str, ended_at: float, heard_at: float, started_at: f
             finished = await converse(question, keep_up=named, spoken_at=asked_at, interruptible=False)
             continue
         asked_at = started_at
-        if asks_sleep(text, again):
+        if asks_sleep(text, again) or asks_quiet(text, again):
             await _handle_heard(item)   # "no, go to sleep": that, not one long question with it at the end
             return
         if again:
@@ -4255,19 +4405,32 @@ async def main() -> None:
         memory.store.load()
         memory.store.seed(people.roster(), first_meetings())   # you, the household and family; who he has met
         print(f"long memory ({memory.MODE}): {len(memory.store.notes)} notes, {len(memory.store.summaries)} summaries")
+    if habits.ENABLED:
+        habits.store.load()
+        memory.ability.stop_offering = lambda what, who: [habits.store.describe(r) for r in
+                                                         habits.store.mute_like(what, who)]
+        print(f"habits: {len(habits.store.events)} things logged, {len(habits.store.routines())} routines")
+    if memory.ENABLED:
+        knowing.ability.load()
+        memory.ability.forgot_person = forgot_person
+    if study.ENABLED:
+        study.study.load()
+        print(f"nightly study: {len(study.study.lessons)} lessons, {len(study.study.heard_as)} misheard words")
     brain = RobotBrain(
-        ABILITIES, quick=computer.QUICK | music.QUICK | appletv.QUICK,
-        extra_tools=lambda: [weather.tool(), days.TOOL] + music.tools() + appletv.tools() + home.tools() + devices.tools() + music.beside(computer.tools(computer.controller)) + (
+        habits.recorder.wrap(ABILITIES) if habits.ENABLED else ABILITIES, quick=computer.QUICK | music.QUICK | appletv.QUICK,
+        extra_tools=lambda: [weather.tool(), days.TOOL] + music.tools() + appletv.tools() + home.tools() + devices.tools() \
+            + online.tools() + music.beside(computer.tools(computer.controller, online.available())) + (
             [focus_mode.TOOL, watch_mode.TOOL] if decisions.available() else []) + (
             [people.TOOL] if people.recognizer.enabled else []) + (   # both need the Decisions API
-            [memory.TOOL] if memory.ENABLED else []),
+            [memory.TOOL, knowing.TOOL] if memory.ENABLED else []),
         # Pictionary: he never names the drawing up now, and says nothing before checking a guess (he'd guess the
         # result, or the answer)
         unsayable=lambda sentence: game.playing and pictionary.names(game.secret, sentence),
         wordless=lambda: {"pictionary"} if game.playing else (
             {"home", "home_device"} if devices.controller.wanted() and (
                 home.about_home(n := normalize(eyes.last_heard or "")) or devices.about_one(n)) else set()),
-        extra_prompt=lambda: first_hello.persona() + memory.store.prompt(memory.context))
+        extra_prompt=lambda: first_hello.persona() + memory.store.prompt(memory.context) + knowing.ability.hint()
+        + study.study.prompt() + habits.store.prompt(memory.context))
     tracker = Tracker(eyes, lambda p, t, on: loop.call_soon_threadsafe(head_moves.put_nowait, (p, t, on)))
     tracker.tilt_locked = current_settings["rocky"]["tilt_locked"]
     tracker.on_tilt_lock = lambda: asyncio.run_coroutine_threadsafe(tilt_lock(True), loop)
@@ -4276,6 +4439,7 @@ async def main() -> None:
     tracker.free = lambda: robot_socket is not None and not finder.active    # (he follows them while he talks, too)
     tracker.quiet = lambda: ears is not None and ears.hearing                 # (the servos hum)
     tracker.bodies = bodies.bodies.people
+    tracker.screens.find = bodies.bodies.look
     finder = Finder(tracker, send_to_robot)
     finder.memory = Places(places.FILE)
     finder.hold = lambda: body.hold(looked=False)   # (once he's found them, his head moves with what he says)
@@ -4302,6 +4466,8 @@ async def main() -> None:
     perception = Perception(eyes, lambda name: asyncio.run_coroutine_threadsafe(gesture_seen(name), loop))
     perception.awake = lambda: time.time() < awake_until
     perception.heads = lambda: tracker.seen_faces
+    perception.on_screen = lambda img, x, y: tracker.screens.point(
+        img, x, y, (tracker.motion["pan"].head, tracker.motion["tilt"].head))
     perception.talking = lambda: talking_reply is not None and talking_reply.interruptible
     perception.paused = lambda: ((ears is not None and ears.transcribing)
                                  or (body.moving() and not perception.talking())   # (moving: blur, fake waves)
@@ -4333,6 +4499,7 @@ async def main() -> None:
     watcher.listening = lambda: ears is not None and ears.hearing
     watcher.aim = watch_aim
     watcher.react = watch_react
+    online.controller.tell = lambda note: asyncio.run_coroutine_threadsafe(online_found(note), loop)
     perception.start()
     tracker.start()
     print("face tracking:", "on" if config.TRACKING else f"off — say \"{config.ROBOT_NAME}, track me\" or type `track on`")
@@ -4352,6 +4519,7 @@ async def main() -> None:
         places_task = asyncio.create_task(places_loop())
         hello_task = asyncio.create_task(first_hello_loop()) if first_hello.name else None
         memory_task = asyncio.create_task(memory_loop()) if memory.SUMMARIES else None   # not with MEMORY=asked
+        study_task = asyncio.create_task(study_loop()) if study.ENABLED else None
         if config.LISTEN_ON_START:
             await start_listening()
         try:
@@ -4371,6 +4539,8 @@ async def main() -> None:
                 hello_task.cancel()
             if memory_task is not None:
                 memory_task.cancel()
+            if study_task is not None:
+                study_task.cancel()
             if ears is not None:
                 stop_listening()
 
