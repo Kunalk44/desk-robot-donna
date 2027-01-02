@@ -1010,9 +1010,12 @@ class Tracker:
         pan, tilt = (m.head if rested else m.head_at(seen_at - late) for m in (self.motion["pan"], self.motion["tilt"]))
         return self._off_screen(img, rows, (pan, tilt), rested, now)
 
+    _seemed = False          # in the last picture judged, a face was on a screen or seemed to be
+
     def _off_screen(self, img, rows, head: tuple[float, float], rested: bool, now: float) -> list:
         try:
             on = self.screens.judge(img, [tuple(float(v) for v in r[:4]) for r in rows], head, rested, now)
+            self._seemed = any(on)
             for k, r in enumerate(rows):
                 if on[k] and self.people is not None and self.people.knows(img, r):
                     on[k] = False
@@ -1069,7 +1072,7 @@ class Tracker:
                    for c, to in zip(cutouts, facing)]
             sizes = [min(b[2:]) for b in boxes]
             self.people.still([(n, score, second, px, f, to) for (n, score, second, f, k), px, to
-                               in zip(who, sizes, facing) if k], len(found), now)
+                               in zip(who, sizes, facing) if k], len(found), now, rested and not self._seemed)
             if rested:
                 self.closer.judged(faces, [(n, k > 0 and nobody(score, px, to)) for (n, score, _, _, k), px, to
                                            in zip(who, sizes, facing)], now)

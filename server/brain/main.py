@@ -1459,7 +1459,7 @@ async def remember_face_ability(args: dict) -> tuple:
         return ("Face recognition isn't running yet, so you can't learn faces right now. Say so.", None)
     kept, why = await learn_face(name, relation)
     if kept:
-        return (f"Done: you now know {name}'s face. Tell them, short.", None)
+        return (f"Done: {kept} picture{'s' if kept > 1 else ''} of {name}'s face kept. Tell them, short.", None)
     return ({"camera": "Nothing saved: your camera has no picture right now. Say so.",
              "none": f"Nothing saved: no face was turned to you. Ask {name} to look right at you and try again.",
              "several": f"Nothing saved: more than one face was looking at you. Ask that only {name} looks at you, and "

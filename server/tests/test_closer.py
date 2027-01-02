@@ -307,7 +307,7 @@ class FakePeople:
     def whose(self, cutouts, facing=True):
         return "Alex", 0.55, 0.1, np.zeros(128, np.float32)
 
-    def still(self, faces, total, now):
+    def still(self, faces, total, now, room=False):
         self.stills.append((faces, total))
 
 

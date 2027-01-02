@@ -107,6 +107,8 @@ LEARN_STILL_PX = 60  # ... and in a sharp still
 LEARN_EVERY = 6 * 3600   # at most one new photo per person this often
 EXAMPLES_KEEP = 12       # learned with the voice (learn_face): numbers, no photos
 EXAMPLES_EVERY = 10 * 60
+CLOSER_EVERY = 3600      # ... and from a sharp still alone, without the voice: this often at most
+CLEAR_S = 10.0           # a clear look at them this long before they spoke still counts (alone in view all that time)
 LEARN_KEEP = 20      # auto photos kept per person; the oldest go, so he follows how they look now
 
 
@@ -469,13 +471,31 @@ class Gallery:
             return max((s for n, k, s in self._sims(feature) if n == name and k in kinds), default=-1.0)
 
     def learn(self, name: str, feature: np.ndarray) -> None:
-        """Keep a face as one more example of `name`; the oldest goes when there are too many."""
+        """Keep a face as one more example of `name`. Too many: of the two most alike the older goes, so they stay varied."""
+        self.add(name, feature, "learned")
         with self.lock:
             mine = [i for i, (n, k) in enumerate(zip(self.names, self.kinds)) if n == name and k == "learned"]
-            for i in reversed(mine[:max(0, len(mine) + 1 - EXAMPLES_KEEP)]):
-                del self.names[i], self.kinds[i]
-                self.features = np.delete(self.features, i, 0)
-        self.add(name, feature, "learned")
+            if len(mine) > EXAMPLES_KEEP:
+                alike = self.features[mine] @ self.features[mine].T
+                alike[np.tril_indices(len(mine))] = -9.0
+                self._remove([mine[int(np.argmax(alike)) // len(mine)]])
+        self._save_learned(name)
+
+    def doubt(self, name: str, feature: np.ndarray) -> int:
+        """That face isn't `name`'s: what he learned that is like it goes. Their photos stay."""
+        with self.lock:
+            like = [i for i, (n, k, s) in enumerate(self._sims(feature)) if n == name and k == "learned" and s >= MATCH]
+            self._remove(like)
+        if like:
+            self._save_learned(name)
+        return len(like)
+
+    def _remove(self, which: list[int]) -> None:
+        for i in sorted(which, reverse=True):
+            del self.names[i], self.kinds[i]
+            self.features = np.delete(self.features, i, 0)
+
+    def _save_learned(self, name: str) -> None:
         with self.lock:
             faces = self.features[[i for i, (n, k) in enumerate(zip(self.names, self.kinds))
                                    if n == name and k == "learned"]]
@@ -634,11 +654,16 @@ class Recognizer:
         name, score = self.gallery.match(f)
         return name, score, self.gallery.second_best(f, name) if name else -1.0, f
 
-    def still(self, faces: list, total: int, now: float) -> None:
+    def still(self, faces: list, total: int, now: float, room: bool = False) -> None:
         """What a sharp still showed, as see() notes it: (name, how alike, to the next, size, numbers, turned to him).
         A face he can't name counts as someone he doesn't know only if it's surely nobody he knows: in dim light, or
-        turned away, people he knows score low too. (No photo is learned from a still.)"""
+        turned away, people he knows score low too. room: surely no screen in it. Then a clear face, alone and turned to
+        him, is one more example of how they look from there: its numbers, never the picture."""
         self._note([tuple(f[:5]) for f in faces if f[0] or nobody(f[1], f[3], f[5])], total, now)
+        if room and total == 1 and len(faces) == 1 and faces[0][0] and faces[0][5] and faces[0][3] >= LEARN_STILL_PX and \
+                config.LEARN_FACES and self._clear(faces[0][0], faces[0]) and \
+                now - self._examples_at.get(faces[0][0], 0.0) >= CLOSER_EVERY and self.learn_face(faces[0][0], faces[0][4], now):
+            print(f"face recognition: one more example of {faces[0][0]}'s face from a closer look (sure: {faces[0][1]:.2f})")
         if total == 1 and len(faces) == 1 and not faces[0][0] and faces[0][5]:
             self._leans.append((now, self.gallery.leaning(faces[0][4]) if self.gallery else None))
 
@@ -736,6 +761,23 @@ class Recognizer:
         if len(sure) < 2:
             return None
         return min((f for f in sure if f[3] >= LEARN_MIN_PX), key=lambda f: f[1], default=sure[0])[4]
+
+    def _clear(self, name: str, face) -> bool:
+        """Surely theirs by what he was given (never by what he learned himself: he can't drift), and nobody else's."""
+        return self.gallery.like(name, face[4], "given", "still") >= LEARN_SURE and face[1] - face[2] >= LEARN_MARGIN
+
+    def clearly(self, name: str, start: float, end: float) -> np.ndarray | None:
+        """Like alone(), from one look if that was clear: for someone on the sofa, whom only a sharp still tells."""
+        looks = [k for k in list(self.looks) if start - CLEAR_S <= k.at <= end + 0.5 and k.total]
+        if any(k.total != 1 or (k.faces and k.faces[0][0] not in (name, None)) for k in looks):
+            return None
+        return next((k.faces[0][4] for k in reversed(looks) if k.faces and k.faces[0][0] == name
+                     and k.faces[0][3] >= LEARN_MIN_PX and self._clear(name, k.faces[0])), None)
+
+    def doubt(self, name: str, now: float) -> int:
+        """Someone says they aren't `name`: if a face was taken for theirs just now, what he learned of that kind goes."""
+        last = next((f for k in reversed(list(self.looks)) if now - k.at <= JUST_S for f in k.faces if f[0] == name), None)
+        return self.gallery.doubt(name, last[4]) if last is not None and self.gallery is not None else 0
 
     def learn_face(self, name: str, feature: np.ndarray, now: float) -> bool:
         """One more example of their face, from a moment when their voice said it was them (who.py)."""
@@ -871,7 +913,8 @@ TOOL = {
         "description": (
             "Learn the face of the person in front of your camera, so you know them next time. Use it when someone "
             "introduces themselves or is introduced to you (\"this is <name>\", \"Rocky, meet my mom\"), or asks you "
-            "to remember their face. Only for a person who is in view now. Say one short line first (\"Hold still, "
+            "to remember their face. You only know a face once this says so: never claim it before. Only for a person "
+            "who is in view now. Say one short line first (\"Hold still, "
             "I look.\"): it takes about two seconds."
         ),
         "parameters": {
