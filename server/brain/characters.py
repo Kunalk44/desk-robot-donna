@@ -204,11 +204,11 @@ like as a robot living on their human's desk. Then "Who you are:" with 5 to 7 bu
 personality, what they care about, their quirks, and how they treat their human. Then "How you talk:" with 5 to \
 8 bullet lines on their speaking style: rhythm, vocabulary, signature words and phrases, verbal habits. Make \
 the voice specific enough that a single line is unmistakably theirs. They speak in short bursts (a robot's \
-replies are one to three short sentences), so nothing about long speeches or rambling. Write {human} wherever the human's name \
+replies are one or two short sentences), so nothing about long speeches or rambling. Write {human} wherever the human's name \
 goes. Leave out rules about reply length, formatting, the camera, abilities and emotion tags: those are added \
 separately. Expand on the description; don't contradict it.
 
-examples: 8 to 10 example replies in the character's voice, each one to three short spoken sentences, each \
+examples: 8 to 10 example replies in the character's voice, each one or two short spoken sentences, each \
 starting with exactly one emotion tag in square brackets from this list: EMOTIONS. Use a mix of emotions and \
 everyday desk moments, most under 25 words: a greeting, a bug in some code, late-night work, coffee, a question about what they \
 see, being asked to dance, a small win, a fact they love.ACTING

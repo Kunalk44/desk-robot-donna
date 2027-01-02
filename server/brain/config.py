@@ -128,13 +128,12 @@ PORT = 8765
 #                 hallucinated sounds/laughs/extra words (a known quirk of
 #                 generated speech); higher = more expressive. Fish's
 #                 defaults are 0.7 / 0.7.
-#   REPLY_MAX_SENTENCES
-#                 the prompt asks for at most this many, and the server cuts
-#                 anything past it before it's spoken (keeps voice cost down).
-#   REPLY_FULL_WORDS
-#                 fewer words than this in those sentences ("Wrong. Was kite.
-#                 Two of five.") and he may go on, to twice as many sentences.
-#                 A story or a long answer: in proportion to its own limit.
+#   REPLY_SECONDS how long an ordinary answer may take to say. The one setting
+#                 for it: the prompt asks for two short sentences of about as
+#                 many words as fit, and a sentence that would take him more
+#                 than a quarter past it isn't said (spoken.py estimates it,
+#                 numbers written out). Stories and long answers have their own
+#                 limits, in sentences, below.
 #   TTS_LEVEL     loudness the voice is held to (RMS, 0..1; see TTS_MAX_GAIN).
 #   TTS_HIGHPASS_HZ
 #                 bass cut before the speaker (24 dB/octave), 0 = off. Set for
@@ -152,8 +151,7 @@ TTS_MODEL = ""    # Fish's model (its `model` header): "" = Fish's default, "dra
 TTS_ACTING = False  # the voice model performs [directions] and <whisper>...</whisper> (Drama 3), so they're kept in
 TTS_TEMPERATURE = 0.4
 TTS_TOP_P = 0.6
-REPLY_MAX_SENTENCES = 3
-REPLY_FULL_WORDS = 30
+REPLY_SECONDS = 9.0
 REPLY_STORY_SENTENCES = 8    # when they ask for a story
 REPLY_LONG_SENTENCES = 12    # when they ask for a long one ("tell me a long story", "in detail")
 TTS_LEVEL = 0.12
@@ -366,6 +364,7 @@ GESTURE_REACTIONS = True
 # Phrases, not single words: "see", "look", "watch", "who is" and "how many" alone sent a picture with "see you
 # later", "look, I had a rough day", "who is Grace?" and "how many legs does a spider have?", and he described the
 # room. He can always use his `look` ability to get a fresh picture on his own.
+# "Look at" something to buy or compare is about the internet instead (main.wants_online).
 CAMERA_WORDS = [
     # asking what he sees
     "what do you see", "what can you see", "can you see", "do you see", "what you see", "are you seeing",

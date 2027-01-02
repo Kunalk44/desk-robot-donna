@@ -45,8 +45,7 @@ class SearchTests(unittest.TestCase):
         self.assertTrue(found.say.startswith("First the pick.") and found.say.endswith("today."))
         self.assertTrue(found.details.startswith("It hums") and found.details.endswith("C: 58 dollars"))
         self.assertNotIn("example", found.details)
-        self.assertIn("dashboard", online.note("x", found))
-        self.assertNotIn("dashboard", online.note("x", online.Found("Nine.")))
+        self.assertNotIn("dashboard", online.note("x", found))     # he never announces that there is more
 
     def test_a_paused_search_goes_on(self):
         a = api(answer(SEARCHED, stop="pause_turn"), answer(text("Nine o'clock.")))
@@ -57,6 +56,20 @@ class SearchTests(unittest.TestCase):
         for a in (answer(SEARCHED), answer(text("I can't"), stop="refusal")):
             with self.assertRaises(online.NotFound):
                 online.search("x", threading.Event(), api(a))
+
+
+class HintTests(unittest.TestCase):
+    def test_what_changes_is_looked_up_without_asking(self):
+        with mock.patch.object(online, "available", return_value=True):
+            for q in ("What's the biggest news story of today?", "Who won the game last night?", "How much is a PlayStation?",
+                      "When does the pharmacy close?", "Is the pharmacy open today?", "What's the price of gold?"):
+                self.assertIn("without asking first", online.hint(q), q)
+            for q in ("Turn on cozy mode", "Is the door open now?", "Tell me a story", "What is a weekend?", "Open Spotify",
+                      "How are you today?", "(From the web, the news is here.)"):
+                self.assertEqual(online.hint(q), "", q)
+            self.assertIn("never ask whether", online.tools()[0]["function"]["description"])
+        with mock.patch.object(online, "available", return_value=False):
+            self.assertEqual(online.hint("What's the news?"), "")
 
 
 class OnlineTests(unittest.TestCase):
