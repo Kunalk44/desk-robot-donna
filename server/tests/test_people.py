@@ -159,9 +159,115 @@ class RememberTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d, mock.patch.object(people, "PEOPLE_DIR", Path(d)):
             r = people.Recognizer()
             blank = cv2.imencode(".jpg", np.full((240, 320, 3), 128, np.uint8))[1].tobytes()
-            self.assertEqual(r.remember("Felix", [blank], "cousin"), (0, 0))
-            self.assertEqual((Path(d) / "Felix" / "relation.txt").read_text().strip(), "cousin")
-            self.assertEqual(people.describe("Felix", {}), "Felix, cousin")
+            r.gallery = people.Gallery(None)
+            self.assertEqual(r.learn_stills("Felix", [blank], "cousin"), (0, "none"))
+            self.assertFalse((Path(d) / "Felix").exists())
+
+
+class GalleryTests(unittest.TestCase):
+    def test_a_grainy_example_needs_more(self):
+        """Dim, grainy faces are all a little alike: an example from a sharp still must be more alike than a photo."""
+        me, rest = np.eye(128, dtype=np.float32)[:2]
+        face = 0.45 * me + np.sqrt(1 - 0.45 ** 2) * rest
+        for kind, name in (("given", "Alex"), ("still", None)):
+            g = people.Gallery(None)
+            g.add("Alex", me, kind)
+            self.assertEqual((g.match(face)[0], g.leaning(face)), (name, "Alex"))
+            self.assertEqual(g.match(me)[0], "Alex")
+
+
+class StrongTests(unittest.TestCase):
+    """The stronger model's scores on SFace's scale, and what he can't make out. No model needed."""
+
+    def faces(self, *answers):
+        f = people.Faces.__new__(people.Faces)
+        import cv2
+        f.cv2, f.strong = cv2, True
+        queue = [np.array(a, np.float32) for a in answers]
+        f.rec = mock.Mock(feature=lambda face: queue.pop(0))
+        return f
+
+    def test_one_scale(self):
+        f = self.faces()
+        me = np.array([1, 0], np.float32)
+        for theirs, ours in ((0.26, 0.40), (0.135, 0.28), (1.0, 1.0)):
+            self.assertAlmostEqual(float(f.alike(np.array([[theirs, 0]], np.float32), me)[0]), ours, places=3)
+        self.assertEqual(float(f.alike(me[None], 0 * me)[0]), people.CAN_NOT_TELL)
+        self.assertFalse(people.nobody(people.CAN_NOT_TELL, 200, True))
+
+    def test_without_the_file_the_small_one_and_no_download(self):
+        import cv2
+        small = object()
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(people, "MODELS", Path(d)), \
+                mock.patch.object(people, "ensure_model", return_value="x") as get, \
+                mock.patch.object(people.Strong, "missing", False), \
+                mock.patch.object(cv2.FaceRecognizerSF, "create", return_value=small):
+            self.assertIs(people.best_model(), small)
+            self.assertTrue(people.Strong.missing)          # every part of him then uses the same one until the next start
+            get.assert_called_once_with()
+
+    def test_no_example_from_what_is_no_clear_face(self):
+        cutout = np.full((112, 112, 3), 100, np.uint8)
+        clear, unclear = [20.0, 0.0], [0.0, people.LEGIBLE - 1]
+        self.assertFalse(self.faces(unclear).numbers([cutout]).any())
+        g = people.Gallery(None)
+        g.add("Alex", np.zeros(2, np.float32))
+        self.assertEqual(g.names, [])
+        both = self.faces(clear, unclear, [0.0, 20.0]).numbers([cutout] * 3)   # the average of those he can make out
+        np.testing.assert_allclose(both, [0.7071, 0.7071], atol=1e-3)
+
+
+class StillTests(unittest.TestCase):
+    """Learning a face from sharp stills: only when it's clear whose it is."""
+    ME, OTHER, NEW = np.eye(128, dtype=np.float32)[:3]
+
+    def learn(self, *stills):
+        """Each still: a list of (face numbers, size, turned to him). Returns the answer and the files."""
+        import cv2
+        queue = [list(s) for s in stills]
+
+        class Fake:
+            def sharp(self, img):
+                out = []
+                for k, (f, px, to) in enumerate(queue.pop(0)):
+                    r = np.array([100 + 300 * k, 300, px, px, 0, 0, 40, 0, 20 if to else 45, 20, 0, 0, 0, 0, 0.9], np.float32)
+                    out.append((r, f))
+                return out
+
+            def numbers(self, cutouts):
+                return cutouts[0]
+
+            def alike(self, features, feature):
+                return features @ feature
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(people, "PEOPLE_DIR", Path(d)), \
+                mock.patch.object(people, "Faces", Fake):
+            r = people.Recognizer()
+            r.gallery = people.Gallery(None)
+            r.gallery.add("Alex", self.OTHER)
+            blank = cv2.imencode(".jpg", np.full((1600, 1200, 3), 128, np.uint8))[1].tobytes()
+            out = r.learn_stills("Felix", [blank] * len(stills), "cousin")
+            files = sorted(p.name for p in Path(d).glob("Felix/rocky-still-*.jpg"))
+            shapes = {cv2.imread(str(p)).shape[:2] for p in Path(d).glob("Felix/*.jpg")}
+        self.assertEqual((len(files), r.gallery.names.count("Felix")), (out[0], out[0]))
+        return out, shapes
+
+    def test_keeps_only_the_face(self):
+        out, shapes = self.learn(*[[(self.ME, 90, True)]] * 3)
+        self.assertEqual(out, (3, ""))
+        self.assertEqual(shapes, {(270, 270)})
+
+    def test_someone_he_knows_next_to_them(self):
+        self.assertEqual(self.learn([(self.OTHER, 120, True), (self.ME, 80, True)])[0], (1, ""))
+
+    def test_nothing_when_it_is_not_clear(self):
+        near = (0.35 * self.OTHER + 0.9 * self.NEW).astype(np.float32)
+        for why, faces in (("several", [(self.ME, 90, True), (self.NEW, 90, True)]), ("none", [(self.ME, 90, False)]),
+                           ("none", [(self.ME, 45, True)]), ("none", []), ("Alex", [(self.OTHER, 90, True)]),
+                           ("Alex", [(near, 90, True)])):
+            self.assertEqual(self.learn(faces, faces)[0], (0, why))
+
+    def test_two_different_people_in_two_stills(self):
+        self.assertEqual(self.learn([(self.ME, 90, True)], [(self.NEW, 90, True)])[0], (1, ""))
 
 
 if __name__ == "__main__":

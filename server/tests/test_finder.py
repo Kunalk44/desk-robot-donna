@@ -3,6 +3,7 @@ sometimes stalls, and people round the room. No hardware, and simulated time."""
 
 import asyncio
 import contextlib
+import io
 import math
 import random
 import threading
@@ -15,7 +16,7 @@ import numpy as np
 from brain import config, main, neck
 from brain.finder import Finder
 from brain.thinking import TOOLS
-from brain.tracker import Motion, Move, Tracker
+from brain.tracker import Face, Motion, Move, Tracker
 
 W, H = 480, 640
 
@@ -50,6 +51,7 @@ class Sim:
             return None if both is None or None in both else both
         self.tracker.clearly = clearly
         self.tilt_stays = None                                  # its head stays tilted at this, whatever it's told
+        self.tilt_scale = 1.0                                   # it tilts this many times as far as told
         self.jams = 0            # this many moves down from 20 up or more jam the servo: it ignores everything until
         self.jammed = None       # ... its signal has been off (1.5 s at rest at level). Then: up at this
         self.finder = Finder(self.tracker, self.send)
@@ -90,7 +92,7 @@ class Sim:
         m.advance(self.now)
         if axis == "tilt" and (self.tilt_stays is not None or self.jammed is not None):
             return self.tilt_stays if self.tilt_stays is not None else self.jammed
-        h = m.head + (self.off if axis == "pan" else 0.0)
+        h = m.head + self.off if axis == "pan" else m.head * self.tilt_scale
         return max(-self.stuck_at, min(h, self.stuck_at)) if axis == "pan" and self.stuck_at is not None else h
 
     def picture(self):
@@ -148,7 +150,152 @@ class Sim:
         return [s for s in self.sent if s[1] == "pan"]
 
 
+class HintTests(unittest.TestCase):
+    """Scores from outside (scores()) and what he tells about each look round (searched())."""
+
+    def sim(self, people, scores=None, **kw):
+        sim = Sim(people, **kw)
+        self.told, self.asked = [], []
+        sim.finder.searched = lambda *a: self.told.append(a)
+        if scores is not None:
+            def score(pans, who):
+                self.asked.append((pans, who))
+                return scores(pans)
+            sim.finder.scores = score
+        return sim
+
+    @staticmethod
+    def near(at, high=0.9):
+        return lambda pans: [high if abs(p - at) <= 15 else 0.1 for p in pans]
+
+    def test_starts_where_the_scores_say_when_he_knows_nothing_himself(self):
+        for at in (-80, 80):
+            sim = self.sim([Person("Alex", at)], self.near(at))
+            found, took = sim.find()
+            self.assertEqual(found, "Alex")
+            self.assertGreater(sim.moves()[0][2] * at, 50 * abs(at))       # straight there
+            self.assertLess(took, 3)
+            self.assertEqual(len(self.asked), 1)
+            self.assertTrue(all(-95 <= p <= 95 for p in self.asked[0][0]))
+
+    def first_turn(self, age, scores):
+        sim = self.sim([], scores)
+        sim.finder.memory.last["Alex"] = (60.0, 15.0, sim.now - age)
+        sim.find()
+        return sim.moves()
+
+    def test_a_sighting_from_the_last_minute_wins_and_an_old_one_comes_second(self):
+        self.assertGreater(self.first_turn(20, self.near(-80))[0][2], 40)
+        moves = self.first_turn(400, self.near(-80))
+        self.assertLess(moves[0][2], -50)
+        self.assertGreater(moves[1][2], 40)
+        self.assertGreater(self.first_turn(400, self.near(-80, high=0.25))[0][2], 40)      # not clearly better
+
+    def test_bad_or_no_scores_change_nothing(self):
+        def broken(pans):
+            raise RuntimeError("no")
+        usual = [m[2] for m in self.first_turn(400, None)]
+        for scores in (broken, lambda pans: [], lambda pans: [0.9], lambda pans: [math.nan] * len(pans),
+                       lambda pans: [0.5] * len(pans)):
+            self.assertEqual([m[2] for m in self.first_turn(400, scores)], usual)
+        # A direction nobody has looked in isn't a clue: he still starts where he remembers them.
+        moves = self.first_turn(400, lambda pans: [0.2 if p > 30 else 0.5 for p in pans])
+        self.assertEqual(moves[0][2], usual[0])
+
+    def test_tells_how_a_look_round_went(self):
+        sim = self.sim([Person("Alex", 70)])
+        _, took = sim.find()
+        (tried, found, who, seconds), = self.told
+        self.assertAlmostEqual(found, 70, delta=10)
+        self.assertEqual(who, "Alex")
+        self.assertGreater(len(tried), 1)
+        self.assertLessEqual(seconds, took + 0.1)
+        sim = self.sim([])
+        sim.find()
+        (tried, found, who, _), = self.told
+        self.assertEqual((found, who), (None, None))
+        self.assertLess(min(tried), -60)
+        self.assertGreater(max(tried), 60)
+
+    def test_tells_nothing_when_it_would_be_wrong(self):
+        sim = self.sim([], stuck_at=5)                 # his head doesn't turn
+        sim.find()
+        self.assertEqual(self.told, [])
+        sim = self.sim([Person("Alex", 0)])            # nobody knows where his head is
+        sim.tracker.unsure = 40.0
+        sim.find()
+        self.assertEqual(self.told, [])
+        sim = self.sim([Person("Alex", 0)])            # an error there is no reason not to find them
+        sim.finder.searched = lambda *a: 1 / 0
+        self.assertEqual(sim.find()[0], "Alex")
+
+
 class FindTests(unittest.TestCase):
+    def test_no_second_look_round_right_after_one_in_vain(self):
+        sim = Sim()
+        sim.run(1)
+        asyncio.run(sim.finder._go())
+        t = sim.tracker
+        t.attending, t.last_spot = True, (80, 15, sim.now)
+        with mock.patch.object(sim.finder, "_go", mock.Mock(side_effect=AssertionError)):
+            sim.finder.lost()
+        self.assertFalse(sim.finder.active)
+
+    def test_one_low_sighting_does_not_lower_the_whole_search(self):
+        """2026-12-31: last seen once low down at the edge; then every search looked too low all round, and found nobody."""
+        for where, tilt in ((-30, 42), (20, 40), (80, 42)):
+            sim = Sim([Person("Alex", where, tilt)])
+            sim.finder.places["Alex"] = (-123, -6, sim.now - 3 * 3600)
+            sim.run(1)
+            found, took = sim.find()
+            self.assertEqual(found, "Alex", (where, tilt))
+            self.assertLess(took, 8)
+        sim = Sim()
+        sim.finder.places["Alex"] = (-123, -6, sim.now - 3 * 3600)
+        sim.run(1)
+        self.assertIsNone(sim.find()[0])
+        self.assertEqual(sim.tracker.tilt, config.FIND_TILT)      # he doesn't go on looking down there
+
+    def test_a_sharp_still_says_where_someone_is_too(self):
+        sim = Sim()
+        sim.run(1)
+        sim.tracker.view.gray = None
+        sim.tracker.recognized = sim.now, Face((0, 0, 36, 44), 40.0, 25.0, 0.0, 0.0, "Alex")
+        asyncio.run(sim.finder.notice())
+        self.assertEqual(sim.finder.places["Alex"], (40.0, 25.0, sim.now))
+        sim.finder.memory.forget()
+        asyncio.run(sim.finder.notice())             # (once)
+        self.assertEqual(sim.finder.places, {})
+
+    def test_the_log_says_what_a_search_in_vain_showed(self):
+        class Faceless(Sim):                 # (too dim, say, or turned away)
+            def picture(self):
+                _, pose, bodies = super().picture()
+                return [], pose, bodies
+        for sim, back in ((Sim(), "where he began"), (Faceless([Person("Alex", -100)], see_bodies=True), "where a body was"),
+                          (Sim(), "where he last saw someone")):
+            if "last saw" in back:
+                sim.finder.places["Alex"] = (-110, 15, sim.now - 300)
+            sim.run(1)
+            with mock.patch("brain.finder.say") as say:
+                self.assertIsNone(sim.find()[0])
+            line = say.call_args[0][0]
+            self.assertRegex(line, r"^\(he looked at -?\d+: \d pictures, light ")
+            self.assertTrue(line.endswith(f"; then back to {back})"), line)
+            self.assertEqual("a body at -10" in line, back == "where a body was", line)
+
+    def test_nobody_at_the_newest_place_then_where_he_knew_someone(self):
+        """Someone he couldn't name went off to one side; before that he had recognized Alex on the other."""
+        sim = Sim([Person("Alex", -62)])
+        sim.finder.places["Alex"] = (-60, 15, sim.now - 200)
+        sim.tracker.last_spot = (80, 15, sim.now - 60)
+        sim.run(1)
+        found, _ = sim.find()
+        self.assertEqual(found, "Alex")
+        pans = [d for _, _, d in sim.moves()]
+        self.assertGreater(pans[0], 60)
+        self.assertLess(pans[1], -20)
+
     def test_finds_them_wherever_they_are(self):
         for play in (0, 8, 15):
             for where in range(-115, 116, 23):
@@ -426,6 +573,31 @@ class FollowTests(unittest.TestCase):
                     sim.run(20)
                     self.assertEqual(len(sim.moves()), n, (play, fov, lag))
                     self.assertLess(abs(sim.head() - 26), 14, (play, fov, lag))
+
+    def test_no_nodding_on_and_on(self):
+        """2027-01-01, 18:59: told to tilt 11 deg, the face moved 22, and he went up and down for a minute, with someone
+        further to his left than his neck goes."""
+        for scale in (1.0, 1.5, 1.85, 2.3, 3.0):
+            for where in (-115, -40):
+                for up in (-12, 14):
+                    sim = Sim([Person("Alex", where, tilt=up)], play=14)
+                    sim.tilt_scale = scale
+                    sim.turn("pan", max(where, -95))
+                    sim.tracker.note_pose(pan=max(where, -95))
+                    sim.run(3)
+                    sim.sent.clear()
+                    sim = self.follow(sim)
+                    sim.run(60)
+                    tilts = [(round(t - 1000), round(d)) for t, k, d in sim.sent if k == "tilt"]
+                    self.assertLessEqual(len(tilts), 4, (scale, where, up, tilts))
+                    self.assertLess(abs(sim.head("tilt") - up), 20, (scale, where, up, tilts))
+
+    def test_he_still_looks_up_and_down_after_someone(self):
+        sim = self.follow(Sim([Person("Alex", 0, tilt=0)]))
+        for tilt in (20, -15, 20):                   # (they stand up, sit down, stand up)
+            sim.people[0].tilt = tilt
+            sim.run(25)
+            self.assertLess(abs(sim.head("tilt") - tilt), 10)
 
     def test_a_neck_that_sticks_is_not_pushed_on_by_small_turns(self):
         for off in (12, 18, 25):
@@ -848,18 +1020,22 @@ class HonestTurnTests(unittest.TestCase):
             self.assertEqual((t.fails, t.reach()), ([], (config.TRACK_PAN_MIN, config.TRACK_PAN_MAX)))
             self.assertLess(abs(sim.head() - 20), 14)
 
-    def test_a_side_is_limited_after_two_clear_failures_until_a_turn_works(self):
+    def test_a_side_is_limited_after_three_clear_failures_until_a_turn_works(self):
         sim = self.robot()
         t = sim.tracker
         real, sim.turn = sim.turn, lambda *a: None                    # really jammed
-        for n in (1, 2):
+        for n in (2, 3):                     # (the first time he tries again by himself, after a rest)
             t.note_pose(pan=0.0)
-            sim.run(8)
+            sim.run(14)
             self.assertEqual(len(t.fails), n)
             self.assertAlmostEqual(t.pan, -77, delta=2)
-            self.assertEqual(t.reach()[0] > config.TRACK_PAN_MIN, n == 2)
+            self.assertEqual(t.reach()[0] > config.TRACK_PAN_MIN, n == 3)
+        limited = t._jam
+        t.called()                           # his name: the people may be on that side
+        self.assertEqual(t.reach()[0], config.TRACK_PAN_MIN)
+        t._jam, t.stuck_until = limited, sim.now + 20
         sim.turn = real
-        sim.run(10)
+        sim.run(21)
         sim.turn("pan", -20.0)
         t.note_pose(pan=-20.0)
         sim.run(3)
@@ -1101,7 +1277,8 @@ class LookAtMeTests(unittest.TestCase):
                     (main, "tracker", sim.tracker), (main, "finder", sim.finder), (main, "robot_socket", object()),
                     (main, "send_to_robot", send), (main, "say", say), (main, "converse", self.model),
                     (main, "head_held", held), (main, "awake_until", now + 5), (main, "body", None),
-                    (main, "dancer", None), (main, "ears", None), (main, "_search", None), (main, "_reply_until", 0.0),
+                    (main, "dancer", None), (main, "_telling", None), (main, "_told_at", main._told_at),
+                    (main, "_held_until", main._held_until), (main, "ears", None), (main, "_search", None), (main, "_reply_until", 0.0),
                     (main, "persist", lambda *a: None),
                     (main.bodies.bodies, "start", lambda: None), (config, "FACE_TALKER", False),
                     (config, "HUMAN_NAME", "Alex"),
@@ -1110,7 +1287,7 @@ class LookAtMeTests(unittest.TestCase):
 
             async def go():
                 await main._handle_heard((text, now, now, now, 0.1))
-                task = main._search
+                task = main._search or main._telling
                 if then:                     # (said while he's looking)
                     await asyncio.sleep(0.05)
                     self.assertFalse(task.done())
@@ -1279,6 +1456,66 @@ class LookAtMeTests(unittest.TestCase):
         self.assertLess(abs(sim.head() - 80), 14)
         self.assertGreater(min(d for _, k, d in sim.sent if k == "pan"), 0)
 
+    def told(self, text, at=0.0, usual=None, jammed=0, **kw):
+        """He's told where to turn. jammed: so many turns fail first. Returns where he ends up, and what he sent."""
+        def setup(sim):
+            sim.turn("pan", at)
+            sim.tracker.note_pose(pan=at)
+            sim.run(3)
+            sim.sent.clear()
+            if usual is not None:
+                sim.finder.memory.saw("Alex", usual, 15, sim.now - 900)
+        tries = []
+
+        async def failed(turned):
+            tries.append(turned)
+            return "no" if len(tries) <= jammed else ""
+        with mock.patch.object(main, "_turn_failed", failed):
+            sim = self.ask(text, setup=setup, held=False, **kw)
+        return round(sim.tracker.pan), [round(d) for _, k, d in sim.sent if k == "pan"]
+
+    def test_spoken_directions(self):
+        for text, at, usual, to in (("Turn left.", 0, None, -75), ("Rocky, turn to your left.", 0, -93, -93),
+                                    ("Turn left.", -76, None, -95), ("Turned right, please.", 0, None, 75),
+                                    ("Rocky turned all the way left.", 0, None, -95), ("Look a little bit to the right.", -40, None, -20),
+                                    ("Turn 30 degrees to the left", 10, None, -20), ("Look to my left.", 0, None, 75),
+                                    ("Turn all the way.", -40, None, -95), ("Look straight ahead.", -95, None, 0)):
+            self.assertEqual(self.told("Hey Rocky, " + text, at, usual), (to, [to]), text)
+            self.assertEqual(self.said, [], text)
+        self.model.assert_not_awaited()
+
+    def test_turn_around_goes_as_far_as_it_goes_and_says_so(self):
+        for text, at, usual, to in (("Turn around.", 0, -93, -95), ("Look behind you!", 0, 60, 95), ("Turn around.", -90, -93, 95)):
+            self.assertEqual(self.told("Hey Rocky, " + text, at, usual)[0], to, text)
+            self.assertEqual(self.said, [main.personality.NECK_LINES["end"]])
+
+    def test_a_turn_that_fails_is_tried_once_more_and_then_he_says_so(self):
+        self.assertEqual(self.told("Hey Rocky, turn left.", jammed=1)[0], -75)
+        self.assertEqual(self.said, [])
+        self.told("Hey Rocky, turn around.", jammed=2)
+        self.assertEqual(self.said, [main.personality.NECK_LINES["rests"]])
+
+    def test_a_word_is_enough_right_after_a_direction(self):
+        self.assertEqual(self.told("Hey Rocky, a bit more.", -40)[1], [])
+        self.model.assert_awaited_once()
+        with mock.patch.object(main, "_told_at", time.time() - 5), mock.patch.object(main, "_told_side", -1):
+            self.assertEqual(self.told("Hey Rocky, a bit more.", -40)[0], -60)
+
+    def test_he_stays_where_he_was_told_to_look_for_a_while(self):
+        with mock.patch.object(main, "head_held", True), mock.patch.object(main, "_held_until", time.time() + 5):
+            self.assertTrue(main.held())
+            main._held_until = time.time() - 1
+            self.assertFalse(main.held())
+
+    def test_on_your_left_means_look_for_me_there(self):
+        def lost(sim):
+            sim.finder.failed_at = time.time() - 5
+        for text, setup in (("Hey Rocky, I'm on your left.", lambda sim: None), ("To your left.", lost)):
+            sim = self.ask(text, [Person("Alex", -80)], setup=setup)
+            self.assertEqual(self.said, ["Eyes on Alex."], text)
+            self.assertLess(sim.moves()[0][2], -50)
+        self.model.assert_not_awaited()
+
     def test_no_turn_around_means_the_other_side(self):
         for people, said in (([Person(None, 80), Person("Alex", -80)], "Eyes on Alex."),
                              ([Person("Sam", 80), Person("Alex", -30)], "Eyes on Alex."),
@@ -1397,7 +1634,7 @@ class LookAtMeTests(unittest.TestCase):
 
     def test_a_promise_without_the_ability_starts_the_search(self):
         class Reply:
-            stopped, text, pcm = False, "Yes! Searching for Sam!", []
+            stopped, passed, text, pcm = False, False, "Yes! Searching for Sam!", []
 
             def __init__(self, *a):
                 pass
@@ -1415,7 +1652,7 @@ class LookAtMeTests(unittest.TestCase):
             Reply.text = text
             Reply.play = (lambda c: lambda self, *a: _played(c))(called)
             known = mock.Mock(enabled=True, ready=True, gallery=mock.Mock(names=["Alex", "Sam"]))
-            known.here.return_value, known.note.return_value = [], ""
+            known.around.return_value, known.note.return_value = [], ""
 
             async def _played(c):
                 if c:
@@ -1506,6 +1743,39 @@ class SpokenToTests(unittest.TestCase):
         self.tracker.attending = True
         asyncio.run(main.look({"direction": "left", "see": False}))
         self.assertFalse(self.tracker.attending)
+
+    def test_the_log_says_when_his_head_turned(self):
+        head, pan = main.HeadLog(), self.tracker.motion["pan"]
+        for i in range(60):                  # 3 s; the turn is sent after 0.5
+            if i == 10:
+                pan.target = 60.0
+            head.look(1000.0 + i / 20)
+        self.assertEqual([head.at(1000.0 + s) for s in (0.2, 0.6, 1.8, 2.9)], ["still", "turning", "just stopped", "still"])
+        (began, until, *what), = head.turns
+        self.assertEqual((began, what), (1000.5, ["pan", 0.0, 60.0]))
+        self.assertAlmostEqual(until, 1000.5 + 60 / pan.speed + pan.speed / pan.accel)
+        self.assertRegex(head.said(), r"^\d\d:\d\d:\d\d\.5-\d\d\.\d pan 0 to 60$")
+        for i in range(20):                  # following someone: a new angle with every picture
+            pan.target = 60.0 - i
+            head.look(1004.0 + i / 10)
+        self.assertEqual(len(head.turns), 2)
+        self.assertEqual(head.turns[1][2:], ["pan", 60.0, 41.0])
+
+    def test_the_log_after_his_name_alone(self):
+        class Heard(main.Ears):
+            def __init__(self): pass
+            def expect_question(self, still=None): pass
+            def since_name(self, head=None): return head(time.time())
+
+        async def run():
+            main._expect_question()
+            await main._name_log
+        out = io.StringIO()
+        with mock.patch.object(main, "ears", Heard()), mock.patch.object(main, "CALLED_S", 0.1), \
+                contextlib.redirect_stdout(out):
+            asyncio.run(run())
+        self.assertIn("after his name: still)", out.getvalue())
+        self.assertIn("(his head's turns in that time: none)", out.getvalue())
 
     def test_a_look_in_the_middle_of_looking_round(self):
         """Cancelled mid-search, he lets go of the head and body language can play again."""

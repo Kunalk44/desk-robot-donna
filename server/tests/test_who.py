@@ -86,6 +86,34 @@ class AnswerTests(Case):
         self.assertEqual(self.say(likely)[:2], ("Ann", 0.60))              # just spoke
         self.assertIsNone(self.say(likely, later=60).name)                 # that was a while ago
 
+    def still(self, face, ago=5.0, total=1):
+        """A sharp still just before they talk: one face turned to him that he can't name."""
+        name, score = self.p.gallery.match(face)
+        self.p.still([(name, score, -1.0, 50, face, True)] * total, total, self.now + 3.0 - ago)
+
+    def test_a_likely_voice_and_a_face_that_leans_the_same_way(self):
+        """2027-01-01: on the sofa his voice was 0.35 to 0.48 and his face 0.31: neither is enough."""
+        voice, face = mix(ANN, 0.42), mix(FACE["Ann"], 0.31)
+        self.still(face)
+        s = self.say(voice)
+        self.assertEqual(s[:2], ("Ann", 0.65))
+        self.assertLess(s.confidence, who.SURE)
+        for other in (mix(FACE["Bennett"], 0.31), mix(FACE["Ann"], 0.2)):       # someone else's, or nobody's
+            self.now += 100
+            self.still(other)
+            self.assertIsNone(self.say(voice).name)
+        self.now += 100
+        self.still(face, total=2)                                               # which of the two is talking?
+        self.assertIsNone(self.say(voice).name)
+        self.now += 100
+        self.still(face)
+        self.assertIsNone(self.say(mix(ANN, 0.3)).name)                         # a voice like a show's
+
+    def test_a_face_known_by_its_place_counts(self):
+        """A sharp still showed them; in the small pictures since then their face is too small to tell."""
+        self.p.placed = lambda: ["Ann"]
+        self.assertEqual(self.say(mix(ANN, 0.42))[:2], ("Ann", 0.70))
+
     def test_the_tv_is_nobody_whoever_sits_there(self):
         self.say(ANN, faces=[FACE["Ann"]])
         s = self.say(ZED, faces=[FACE["Ann"]])
@@ -183,7 +211,53 @@ class LearningTests(Case):
                 ("the TV", ZED, [ann], 3), ("too short", mix(ANN, 0.6), [ann], 1.0)):
             self.assertEqual(self.learn(voice, faces, seconds=seconds, later=60), [], why)
         self.assertEqual(self.learn(mix(ANN, 0.6), [ann], text="i'm bennett", later=60), [])
-        self.assertFalse(list(people.PEOPLE_DIR.rglob("*learned*")))
+        self.assertFalse(any(self.v.voices.learned.values()) or list(people.PEOPLE_DIR.rglob("face-learned*")))
+
+    def still(self, *faces, room=True, px=70):
+        """A sharp still, and this is how the faces in it come out."""
+        self.now += 1
+        g, told = self.p.gallery, []
+        for f in faces:
+            name, score = g.match(f)
+            told.append((name, score, g.second_best(f, name) if name else -1.0, px, f, True))
+        self.p.still(told, len(faces), self.now, room)
+        return g.kinds.count("learned")
+
+    def test_a_clear_face_teaches_the_voice_but_not_at_once(self):
+        likely = mix(ANN, 0.45)
+        for k in range(voices.VOUCH_TIMES):
+            self.now += 1000
+            self.still(mix(FACE["Ann"], 0.6, 12), room=False)
+            s = self.say(likely, faces=[mix(FACE["Ann"], 0.6, 12)])
+            self.assertEqual(s.how, "likely voice, face")
+            self.assertEqual(self.asker.learn(self.turn, s, self.now), ["voice"] if k == voices.VOUCH_TIMES - 1 else [])
+        self.assertTrue(self.v.voices.match(likely).sure)
+        self.say(likely, "i'm not ann")                                   # ... and can be taken back
+        self.assertFalse(self.v.voices.match(likely).sure)
+
+    def test_an_unclear_face_teaches_no_voice(self):
+        for k in range(voices.VOUCH_TIMES + 1):
+            self.now += 1000
+            self.assertEqual(self.learn(mix(ANN, 0.45), [mix(FACE["Ann"], 0.45)]), [])
+        self.assertFalse(self.v.voices.said.get("Ann"))
+
+    def test_one_clear_still_is_enough_with_a_sure_voice(self):
+        self.still(mix(FACE["Ann"], 0.6), room=False)
+        self.assertEqual(self.learn(mix(ANN, 0.6), [mix(FACE["Ann"], 0.3)]), ["voice", "face"])    # (too small in the others)
+
+    def test_a_closer_look_teaches_the_face(self):
+        ann = FACE["Ann"]
+        for why, faces, k in (("not clear", [mix(ann, 0.5)], {}), ("two", [mix(ann, 0.6), FACE["Zed"]], {}),
+                              ("small", [mix(ann, 0.6)], {"px": 45}), ("maybe a screen", [mix(ann, 0.6)], {"room": False}),
+                              ("like someone else too", [people.np.float32(0.6 * ann + 0.5 * FACE["Bennett"])], {})):
+            self.assertEqual(self.still(*faces, **k), 0, why)
+        self.assertEqual(self.still(mix(ann, 0.6)), 1)
+        self.assertEqual(self.still(mix(ann, 0.6, 12)), 1)                # too soon
+        self.now += people.CLOSER_EVERY
+        self.assertEqual(self.still(mix(mix(ann, 0.6), 0.9, 12)), 1)      # only like what he learned, not the photo
+        self.assertEqual(self.still(mix(ann, 0.6, 12)), 2)
+        self.say(ZED, "i'm not ann", faces=[mix(ann, 0.6)])               # taken back, and the photo stays
+        self.assertEqual((self.p.gallery.kinds.count("learned"), self.p.gallery.counts()["Ann"]), (1, 1))
 
     def test_someone_who_walked_in_halfway(self):
         s = self.say(mix(ANN, 0.6), faces=[mix(FACE["Ann"], 0.45)])
@@ -200,7 +274,7 @@ class LearningTests(Case):
         for k in range(people.EXAMPLES_KEEP + 3):
             self.p.gallery.learn("Ann", mix(FACE["Ann"], 0.5, 20 + k))
         self.assertEqual(self.p.gallery.kinds.count("learned"), people.EXAMPLES_KEEP)
-        kept = people.Gallery._read_learned(people.PEOPLE_DIR / "Ann")
+        kept = people.Gallery(None)._read_learned(people.PEOPLE_DIR / "Ann")
         self.assertEqual(kept.shape, (people.EXAMPLES_KEEP, 128))
         np.testing.assert_allclose(kept[-1], mix(FACE["Ann"], 0.5, 20 + people.EXAMPLES_KEEP + 2))
 
@@ -259,7 +333,7 @@ class GuestTests(Case):
         async def say(key, name="", face=""):
             said.append(key)
         self.p.enabled = True
-        with mock.patch.object(main, "voice_say", say), mock.patch.object(self.p, "remember", saved):
+        with mock.patch.object(main, "voice_say", say), mock.patch.object(self.p, "learn_stills", saved):
             asyncio.run(main.voice_learn("Bennett", self.turn if hasattr(self, "turn") else None))
             out = asyncio.run(main.remember_face_ability({"name": "Bennett"}))
         self.assertEqual(said, ["guest"])

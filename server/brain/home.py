@@ -19,8 +19,8 @@ Optional there: COZY_MUSIC (a Sonos favorite's name; default "jazz"), COZY_VOLUM
     python -m brain.home          what he can see and would use; changes nothing
     python -m brain.home cozy     do it now (also: lights, climate, music, off)
 
-Who may: someone who lives here, by voice; or, when they call him by name, with their face in view or seen just before
-(main.py decides).
+Who may: turning things on (cozy, a light, normal heat) anyone who says his name; turning things off takes someone who lives here:
+by voice, by their face in view or seen just before, or saying who they are in a voice like theirs (main.py decides).
 """
 
 from __future__ import annotations
@@ -56,6 +56,8 @@ TV_SHORTCUT_S = 25.0     # the shortcut for when the TV goes on may switch the l
 TV_WAIT_S = 72 * 3600.0  # how long he waits for the TV to go on
 KEEP_S = 60 * 60.0       # the lists of scenes and lights are read again after this long
 SCENES = {"boost": "Rocky Heat Boost", "heat": "Rocky Heat", "cool": "Rocky Cool", "off": "Rocky All Off"}
+# What those scenes set (degrees C and mode), so "a bit warmer" knows where it starts. Change both together.
+SCENE_SETS = {"boost": (23, "heat"), "heat": (22, "heat"), "cool": (24, "cool")}
 FREEZING_F, COLD_F, HOT_F = 32, 60, 78     # outside: below = boost, up to = heat, above = cool, between = leave it
 BRIGHTNESS = 40
 ORANGE = 0xFF7F00
@@ -98,12 +100,12 @@ class SwitchBot:
     def ready() -> bool:
         return bool(_env("SWITCHBOT_TOKEN") and _env("SWITCHBOT_SECRET"))
 
-    def _call(self, path: str, post: bool = False) -> object:
+    def _call(self, path: str, post: bool = False, body: dict | None = None) -> object:
         token, t, nonce = _env("SWITCHBOT_TOKEN"), str(int(time.time() * 1000)), str(uuid.uuid4())
         sign = hmac.new(_env("SWITCHBOT_SECRET").encode(), f"{token}{t}{nonce}".encode(), hashlib.sha256).digest()
         headers = {"Authorization": token, "sign": base64.b64encode(sign).decode(), "t": t, "nonce": nonce}
         try:
-            out = self.fetch(SWITCHBOT + path, headers, post=post)
+            out = self.fetch(SWITCHBOT + path, headers, body, post=post)
         except urllib.error.HTTPError as e:
             raise NotDone("SwitchBot doesn't accept the key" if e.code in (401, 403) else
                           f"SwitchBot had a problem ({e.code})") from None
@@ -137,20 +139,20 @@ class SwitchBot:
 
 
 class Govee:
-    def __init__(self, fetch=None) -> None:
+    def __init__(self, fetch=None, key: str = "GOVEE_API_KEY") -> None:
+        self.key = key          # the setting its key is in
         self.fetch = fetch or (lambda *a, **k: _request(*a, **k))
         self._lights: list[dict] = []
         self._at = 0.0
         self.settle = 1.0       # s before asking a light how it is
 
-    @staticmethod
-    def ready() -> bool:
-        return bool(_env("GOVEE_API_KEY"))
+    def ready(self) -> bool:
+        return bool(_env(self.key))
 
     def _call(self, path: str, payload: dict | None = None) -> dict:
         body = None if payload is None else {"requestId": str(uuid.uuid4()), "payload": payload}
         try:
-            out = self.fetch(GOVEE + path, {"Govee-API-Key": _env("GOVEE_API_KEY")}, body, post=body is not None)
+            out = self.fetch(GOVEE + path, {"Govee-API-Key": _env(self.key)}, body, post=body is not None)
         except urllib.error.HTTPError as e:
             raise NotDone("Govee doesn't accept the key" if e.code in (401, 403) else
                           "Govee says too many requests, try in a minute" if e.code == 429 else
@@ -205,6 +207,12 @@ class Govee:
         return not any(c.get("instance") == "online" and (c.get("state") or {}).get("value") is False
                        for c in (got.get("payload") or {}).get("capabilities") or [])
 
+    def state(self, light: dict) -> dict:
+        """{instance: value}: powerSwitch, brightness, colorRgb, online..."""
+        got = self._call("/device/state", {"sku": light["sku"], "device": light["device"]})
+        return {c.get("instance"): (c.get("state") or {}).get("value")
+                for c in (got.get("payload") or {}).get("capabilities") or []}
+
     def switch(self, light: dict, on: bool, newest=lambda: True) -> None:
         steps = [("on_off", "powerSwitch", int(on))]
         if on:
@@ -252,8 +260,13 @@ class Home:
         self.switchbot, self.govee = switchbot or SwitchBot(), govee or Govee()
         self.sonos = sonos or music.controller
         self.lock = threading.Lock()
+        self.turn = 0            # counts the questions
+        self.on_scene = lambda which: None       # told which scene went out (devices.py)
         self.may = False         # whether whoever is asking now may (main.py, with each question)
+        self.everyday = False    # or may at least have what's harmless: cozy, lights on, normal heat, for anyone who calls him
         self.guest = False       # he knows who it is, and they don't live here
+        self.only_on = False     # they asked to turn something on, now or just before: nothing goes off (new_turn)
+        self._on_until = 0.0
         self._used = True        # once per question: a model that repeats itself doesn't
         self._asks = dict.fromkeys(PARTS, 0)     # which request is the newest for each part: an older one that is
                                                  # still going (or its second infrared command) stops there
@@ -264,9 +277,18 @@ class Home:
     def has_lights(self) -> bool:
         return self.govee.ready() or lan_lights.enabled()
 
-    def new_turn(self, may: bool, guest: bool = False) -> None:
+    def new_turn(self, may: bool, guest: bool = False, said: str = "", everyday: bool = False) -> None:
         with self.lock:
+            self.everyday = everyday
+            now, said = time.monotonic(), said.lower()
+            on, off = _TURN_ON.search(said) is not None, _TURN_OFF.search(said) is not None
+            if on and not off:
+                self._on_until = now + ON_S
+            elif _DONE.search(said):
+                self._on_until = 0.0
+            self.only_on = now < self._on_until
             self.may, self.guest, self._used = may, guest, False
+            self.turn += 1
 
     def _ticket(self, part: str):
         """Take over that part: returns whether this is still the newest request for it."""
@@ -314,6 +336,7 @@ class Home:
             raise NotDone("they asked for something else meanwhile")
         print(f"home: heating: scene {SCENES[scene]} ({why})")
         self.switchbot.run(SCENES[scene])
+        self.on_scene(scene)
         threading.Thread(target=self._again, args=(SCENES[scene], newest), daemon=True, name="home-again").start()
         return said
 
@@ -474,7 +497,9 @@ class Home:
         """What the model calls (on a worker thread). Returns what happened, for the model, and what he says about it,
         word for word ("": the model finds the words)."""
         with self.lock:
-            if not self.may:
+            if self.only_on and args.get("action") == "off":
+                return NOT_OFF, LINES["on"]
+            if not self.may and not (self.everyday and args.get("action") == "cozy"):
                 return ("Nothing done: you only do this for the crew who live here, and you can't tell that this is one "
                         "of them."), LINES["guest" if self.guest else "who"]
             if self._used:
@@ -497,6 +522,16 @@ class Home:
             out += f"STILL GOING, so you don't know yet, and you must say so: {', '.join(going)}. "
         line = short_line(result, action == "off")
         return out + (f"Tell them just this: \"{line}\" Heating commands go one way: sent, never sure to be running."), line
+
+
+# "Turn on ..." never ends in something going off, however the rest of it was written down ("turn on closing mode" once
+# switched the whole house off), and neither does a "yes" soon after it: only words for off do.
+ON_S = 120.0
+_TURN_ON = re.compile(r"\b(?:turn|turns|turned|switch|put|start|activate)\b(?: \w+){0,4}? on\b|\b(?:start|activate)\b")
+_TURN_OFF = re.compile(r"\b(?:off|shut|stop|kill)\b")
+_DONE = re.compile(r"\b(?:off|out|shut|stop|kill|leaving|leave|bed|sleep|night|bye|goodbye|undo|cancel)\b|[\u0900-\u097f\u0a00-\u0a7f]")
+NOT_OFF = ("Nothing done, and nothing may go off: they asked to turn something ON, and you likely misheard what. Don't offer to "
+           "turn anything off. If they say it was cozy mode, call home with action cozy.")
 
 
 # ── What you say, without the model ─────────────────────────────────────────
@@ -538,7 +573,10 @@ def good_night(norm: str) -> bool:
 
 LINES = {
     "none": "Problem. Nothing turn off. Do it by hand, then sleep.",
-    "who": "I not sure it is you. Look at me, say my name, ask again.",
+    "who": "Question: who is asking? Tell me your name.",        # (main.who_answered: then he does it)
+    "who no": "I still not sure it is you. Look at me, say my name, ask again.",
+    "look first": "One moment. I look who it is.",
+    "on": "I not hear that good. You want cozy mode, question?",
     "guest": "Sorry. House I change only for my crew.",
     "who night": "I sleep. House stays on, I not sure it is you. Look at me, say it again.",
     "guest night": "I sleep. House I turn off only for my crew.",
@@ -585,8 +623,9 @@ TOOL = {"type": "function", "function": {
                    "action cozy when someone tells you they just came home and wants it nice, or asks in any words to "
                    "make the place cozy, warm or comfortable, or to put the cozy lights or the heat on. It picks heat or "
                    "cooling by the weather itself. Call it with off when they ask to turn things off, are leaving, or go "
-                   "to bed. Only for a request they are making right now, to you: not for talk about homes, stories, a "
-                   "TV, or a question. \"I'm home\" alone: greet them and ask if they want it cozy. You can do this "
+                   "to bed; never for a \"turn on\": \"closing mode\" is cozy mode, misheard. Only for a request "
+                   "they are making right now, to you: not for talk about homes, stories, a "
+                   "TV, or a question, and not for one light, a color, a brightness or a number of degrees: that's home_device. \"I'm home\" alone: greet them and ask if they want it cozy. You can do this "
                    "yourself: it needs no computer and no switch. It takes a few seconds, so say nothing before you "
                    "call it.",
     "parameters": {"type": "object", "properties": {

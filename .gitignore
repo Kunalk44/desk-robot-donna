@@ -15,17 +15,21 @@ firmware/include/secrets.h
 !.env.example
 
 # Where he last saw people, by name (brain/places.py). Private: never committed
+server/phrases.local.json*
 server/places.local.json*
 
 # Dashboard settings: personal (your location, your name)
 server/settings.json
 # Where the Govee lights last were on the home WiFi (brain/lan_lights.py)
 server/lights.local.json*
+# What the air conditioners were last sent (brain/devices.py)
+server/climate.local.json*
 # Perception models: downloaded on first run (brain/perception.py), pinned and checksummed
 server/models/*.task
 server/models/rfdetr_*.onnx
 server/models/siglip_*
 server/models/face_recognition_sface_*.onnx
+server/models/adaface_*.onnx
 server/models/object_detection_yolox_*.onnx
 
 # Face recognition: photos of your people and their face numbers (brain/people.py). Private: never committed

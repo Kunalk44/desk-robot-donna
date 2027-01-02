@@ -53,6 +53,18 @@ def rotate_jpeg(jpeg: bytes, deg: int, mirror: bool = False) -> bytes:
     return out.tobytes() if ok else jpeg
 
 
+def smaller(jpeg: bytes, most: int = 1024) -> bytes:
+    """A picture no bigger than that many pixels on its long side."""
+    import cv2
+    import numpy as np
+    img = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR) if jpeg else None
+    if img is None or max(img.shape[:2]) <= most:
+        return jpeg
+    k = most / max(img.shape[:2])
+    ok, out = cv2.imencode(".jpg", cv2.resize(img, None, fx=k, fy=k, interpolation=cv2.INTER_AREA), [cv2.IMWRITE_JPEG_QUALITY, 90])
+    return out.tobytes() if ok else jpeg
+
+
 def upright(jpeg: bytes) -> bytes:
     """A picture as it came from the robot, turned the way the head is built."""
     return rotate_jpeg(jpeg, config.CAMERA_ROTATE, config.CAMERA_MIRROR)
@@ -63,6 +75,7 @@ class Eyes:
         self.jpeg: bytes = b""          # newest raw frame from the robot
         self.frame_at = 0.0
         self.taken_at: float | None = None   # when the camera took it, if the robot says (but not the WiFi's share)
+        self.stale = False              # the robot says it's 5 s old or more
         self.frame_seq = 0
         self.display: bytes = b""       # what the browser shows (annotated if a tracker runs)
         self.display_seq = 0
@@ -87,6 +100,7 @@ class Eyes:
             self.jpeg = jpeg
             self.frame_at = now
             self.taken_at = now - age if age is not None and age < 5 else None
+            self.stale = age is not None and age >= 5
             self.frame_seq += 1
             self.frames += 1
             self._fps_window.append(now)

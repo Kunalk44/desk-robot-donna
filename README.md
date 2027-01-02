@@ -297,13 +297,25 @@ To have the dashboard there whenever you log in, run
 
 ### The dashboard
 
-<http://localhost:8766/> has five tabs, and only answers this computer:
+<http://localhost:8766/> has seven tabs, and only answers this computer:
 
 - **Live**: what Rocky sees and hears, the last exchange, and buttons for
   his head, face, sleep, words to say, and a focus session. **Start server**, **Restart** and
   **Stop** for the brain are in the header, on every tab. (If you started the
   brain yourself with `python -m brain.main`, the header shows it running but
   leaves Stop and Restart to that terminal.)
+- **Memory**: what he remembers. The people he knows on a star chart (closer
+  to the middle = talked more recently), each with a profile; the routines
+  he noticed on a day's clock; a journal of notes and talks to search; what
+  he learned from his mistakes. Everything can be deleted there. Private
+  notes only show whose they are.
+- **Browser**: what he looked up, with the answer, the comparison, the pages
+  it came from and about what it cost. Ask him something there (the answer
+  stays on the page unless you want it out loud), watch him do it live (the
+  page he has open, what he's doing, the sources as he finds them), or stop
+  him. Then it sets his sources side by side: what each one says, where they
+  disagree, and why he picked his answer. The live picture isn't kept. The history is kept in `server/memory/lookups.json`,
+  the newest 200, never questions about health or money.
 - **Settings**: everything you would otherwise edit in a file, saved in
   `server/settings.json` (git-ignored) and applied straight away. The clock
   screen (12 or 24 hour, date order, time zone), the weather (search for
@@ -574,6 +586,28 @@ if nobody else showed up since and the voice doesn't sound like someone else.
 Saying who you are doesn't count. Heating commands go out over infrared, so he
 knows they were sent, not that the unit heard.
 
+### One light, or the heat to a number
+
+"Make the lamp blue", "TV lights to 20 percent", "dim the lights", "heat to 70",
+"a bit warmer", "AC off", "TV lights, follow the TV": one thing at a time, or
+several in one sentence. He says what was done, and "sent" when nothing can
+confirm it. Ask "how is the lamp set?" and he looks. For the same people as
+cozy, and with the same keys:
+- **Lights** with LAN Control on go over your WiFi, and the light confirms it.
+  Others, like a sync box, need a Govee key in `GOVEE_LIGHT_KEY`. That one is
+  used only here, so cozy keeps its shortcuts.
+- **Heating and cooling** go through the air conditioner remotes in the SwitchBot
+  app, 61 to 86 F (16 to 30 C), in the units set for the weather. The remotes
+  only know whole degrees C, so Fahrenheit goes to the nearest of those.
+  Infrared goes one way, so "a bit warmer" starts from what he last sent, not
+  from a change on the wall remote. `AC_ROOMS` in `server/.env` tells him which
+  rooms a remote reaches. Two units on one remote, or
+  two remotes with the same name, can't be set apart: give each its own name. He
+  assumes your scenes set 23 (Heat Boost), 22 (Heat) and 24 (Cool): if yours
+  differ, change `SCENE_SETS` in `brain/home.py`.
+
+`python -m brain.devices` lists what he can control, without changing anything.
+
 ### Your Apple TV
 
 "Turn on the TV", "open YouTube on the TV", "pause the TV", "TV a lot louder":
@@ -646,6 +680,33 @@ accounts):
    Computer says "Key found".
 
 Without a key he opens Spotify's search for you to pick from.
+
+### Let him look things up online
+
+"Rocky, look up when the pharmacy closes", "who won last night?", "find the
+three best air purifiers under 200 dollars". He says he's looking, keeps
+listening, and tells you when he has it. "What did you find?" repeats the
+last answer, "stop looking" ends it.
+
+- **A search** takes some seconds and costs about 2 to 5 cents (Anthropic's
+  web search, with Claude Sonnet). He also does one by himself when the
+  answer may have changed, instead of guessing.
+- **His own browser** is for what a search can't do: a site's search form,
+  dates, filters, several pages. Say "use your browser". It takes minutes
+  and costs about 10 to 50 cents, and stops at 5 minutes or 50 cents. It is
+  a clean Chrome without a window, with nobody's accounts, thrown away
+  after. It types no passwords, cards, emails or addresses, presses no
+  button that buys, books, signs up or sends, and can't open anything on
+  your home network.
+
+The answer and its links are on the dashboard's Browser tab.
+Whatever a web page says, he only tells you: he uses none of his abilities
+in that reply. After "Rocky, sleep" he doesn't speak up with an answer.
+
+It needs an Anthropic key (the one he thinks with, or `ANTHROPIC_API_KEY`).
+Settings are in `server/.env.example`; try it with
+`python -m brain.online "a question"` in `server/`, and the browser with
+`--browser`.
 
 ### Update or restart him by voice
 
@@ -819,9 +880,11 @@ limit, because the face, the voice, and the cost all depend on them. Add
 real exchanges that came out well to the examples at the bottom; they do
 more than the rules do.
 
-`REPLY_MAX_SENTENCES` in `config.py` caps how much he says per turn. The
-server cuts anything past it before it is spoken, except that an answer in
-short fragments (under `REPLY_FULL_WORDS`) may run to twice as many.
+`REPLY_SECONDS` in `config.py` is how long an ordinary answer may take to
+say. The prompt asks for two short sentences that fit, and the server leaves
+out a sentence that would go more than a quarter past it, before it is
+spoken. The time is estimated from the text with numbers written out
+(`spoken.py`). Stories and answers "in detail" have their own, longer limits.
 
 ### Change the voice
 
@@ -883,6 +946,14 @@ listening knobs and how long he stays awake, and a "He listens through" choice
 (Automatic, the robot's mic, or any input on this computer by name); changes
 apply immediately and are saved in `server/settings.json`, which overrides
 `config.py`. A chosen mic that's unplugged counts as Automatic until it's back.
+With "the robot's mic" this computer's microphone is never opened, also not while
+the robot is offline: then nothing listens.
+
+### The TV isn't a person
+
+A face, a body or a wave on a TV or laptop screen doesn't count (`brain/screens.py`): the model that finds bodies knows
+a screen too, and he remembers where it stands. If he falls for it all the same, say "Rocky, that's the TV" while he
+looks at it.
 
 ### Only people nearby
 
@@ -892,7 +963,11 @@ in that time only if one of these is true:
 
 - it starts within 8 seconds of the end of his answer,
 - someone in view is turned to him while it's said,
-- it starts or ends with "Rocky", or tells him to go to sleep.
+- it starts or ends with "Rocky", or tells him to go to sleep or be quiet (only
+  mentioning it, "then I go to sleep", doesn't count).
+
+"Be quiet", "never mind" and "that's the TV" make him go back to sleep without a
+word, until someone says his name.
 
 Anything else is dropped on your computer, before the language model, and its
 words aren't logged; with nobody in view he then goes to sleep within 10
@@ -903,13 +978,17 @@ While the Apple TV is on ([your Apple TV](#your-apple-tv)), a show may be talkin
 After "Hey Rocky" alone, one request counts if it's at least 40% as loud as the call. Later on, a sentence counts if
 
 - it has "Rocky" in it,
-- the voice is like that of someone from the home, right after his answer or with someone turned to him,
+- the voice is like that of someone from the home, right after his answer or with someone turned to him (with no face in
+  view it has to be them for sure),
 - someone is turned to him in most pictures while it's said, and it's louder than the room, or
 - it comes right after his answer, about as loud as the call, with someone in view.
 
 The last two are guesses: after two in a row (one of the last kind) he wants his name or a voice he knows again, so a
 show can't keep a talk with him going. Talk doesn't stop him while he answers, only a raised hand does. He asks the
 Apple TV whether it's on, not whether something plays: a paused show counts too.
+
+With or without a TV, unless he's sure whose voice it is, the language model may find that the words make no sense as
+something said to him: then he says nothing, or "Say again?" (once a minute at most) if it began like a request.
 
 What he still gets wrong:
 
@@ -1143,7 +1222,7 @@ to fill them:
 - **Drop photos in** the folders (phone photos are fine), or
   `python -m brain.people add Felix ~/Desktop/felix*.jpg`.
 - **Ask him**: with the person in front of the camera, "Rocky, this is
-  Felix, my cousin. Remember his face." He takes a few frames.
+  Felix, my cousin. Remember his face." He takes three sharp pictures and keeps only the face. If it isn't clear whose face it is, he keeps nothing.
 - **From the Mac's webcam**: `python -m brain.people capture Felix` takes five
   shots a second apart.
 
@@ -1156,16 +1235,31 @@ Then each question goes to the model with a note like "Faces your camera
 recognizes right now: Sandra, Alex's wife", the Live tab shows names under
 the faces, and when someone he knows shows up after half an hour away, he
 says hello by name (only while awake and not busy). Recognition runs on this
-computer (OpenCV's YuNet and SFace models, about 37 MB downloaded once); only
-names go to the model. `FACE_RECOGNITION=off` in `server/.env` turns it off.
+computer (OpenCV's YuNet finds faces, SFace tells whose they are; about 37 MB
+downloaded once); only names go to the model. With AdaFace instead he knows
+people from the side and in dim light far better: `python -m brain.people
+download` gets it (260 MB from Hugging Face; for use at home, as it learned from
+pictures meant for research), and he uses it from his next start.
+`FACE_MODEL=sface` turns it off again. `FACE_RECOGNITION=off` in `server/.env` turns it off.
 It can be wrong, especially with siblings, in dim light or side-on: more
 photos help.
+
+He knows people from the side too, from ordinary photos of their face. From the
+sofa that takes a sharp picture or a few, which he asks his camera for by
+himself. Someone he has recognized and who then turns away completely keeps
+their name for up to five minutes, as long as they stay where they are.
 
 ### By voice
 
 He can also tell who is talking by their voice, once they've recorded it. Each
 person does their own, near him, in a quiet room (TV and music off):
 
+- **"Rocky, learn how I say cozy mode."** He asks for it until he has understood
+  it three times in a row, five times at least, and keeps how it was written
+  down (words only, in `server/phrases.local.json`). Also for good night, movie
+  mode and turn everything off. "Forget how I say cozy mode" undoes it.
+- **"No, I said lamp on."** Within a minute after he misheard you: he does what
+  you meant, and learns from it.
 - **"Hey Rocky, learn my voice, I'm Sandra."** Then talk about anything for about
   twenty seconds. He only listens; "stop" ends it with nothing kept.
 - **"Hey Rocky, forget my voice"** deletes it, or "forget Sandra's voice".
@@ -1257,6 +1351,9 @@ Nothing is unlocked by voice; who may install an update still goes by face.
   the internet. The robot asks an internet time server for the time, and
   Open-Meteo for the weather at the location you set (rounded to about
   1 km); the dashboard's town search sends what you type to Open-Meteo.
+  When he looks something up, the question as he words it and your town and
+  time zone go to Anthropic; in his browser, the pages he opens do too, and
+  those sites see your home's internet address, as with any browser.
   With a Spotify key, "play ..." sends the search words to Spotify.
   With "make it cozy" set up, commands for your lights and heating go to
   Govee and SwitchBot, only when someone asks.

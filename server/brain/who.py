@@ -9,6 +9,7 @@ people say about it themselves ("no, I'm Sandra"), with how sure he is.
     0.80         a sure voice while someone else is in view: the voice decides (with two people there, only one talks)
     0.75         they said who they are, and the voice doesn't say otherwise
     0.70         a likely voice, and that person's face
+    0.65         a likely voice, and a face too small or dim to tell that looks most like the same person
     0.60         a likely voice of whoever spoke a moment ago; or they said who they are, but it sounds like someone else
     below 0.60   he doesn't know: name is None, and `maybe` is his guess, if he has one
 
@@ -16,7 +17,8 @@ Anything personal should ask for SURE (0.8) or more, which always takes a sure v
 
 He also gets better at it (learn()). When a voice is clearly someone's going by what they recorded themselves, and at
 the same moment their face, and no other, is in view, that is one more example of how they sound from there and look
-from there. What they gave him stays the measure: an example is only ever compared with that, never with other
+from there. A voice that's only likely theirs counts too if their face was clear and alone meanwhile, but like "I'm Sandra"
+only once it has happened on three occasions, in the same voice (voices.vouch). What they gave him stays the measure: an example is only ever compared with that, never with other
 examples, so he can't drift. Nothing is learned from a guess, while two people are in view, or from the TV: it would have
 to sound surely like the one person sitting there (measured: 6 in 14,400 times). All of it is numbers, on this computer, in server/people/<name>/.
 """
@@ -142,6 +144,8 @@ class Asker:
         if g.name and g.score >= voices.MAYBE and g.clear:
             if g.name in view:
                 return g.name, 0.70, "likely voice, face"
+            if not view and people.recognizer.leaning(started_at, turn.ended_at) == g.name:
+                return g.name, 0.65, "likely voice, likely face"     # (two weak signs that agree, and have nothing to do with each other)
             if g.name == before and g.score >= LIKELY:
                 return g.name, 0.60, "likely voice, just spoke"
         if sound is None:               # too short to tell ("yes"), or no voice recognition
@@ -165,6 +169,8 @@ class Asker:
         self._claims = [c for c in self._claims if now - c.at <= CLAIM_S and not (
             c.voice is not None and sound is not None and float(c.voice @ sound) >= SAME_VOICE)][-4:]
         self._claims.append(Claim(name, denied or took, sound, now))
+        if denied and denied != name:
+            people.recognizer.doubt(denied, now)
         if sound is None or not config.LEARN_VOICES:
             return
         for wrong in {denied, took} - {None, name}:
@@ -195,13 +201,21 @@ class Asker:
     def learn(self, turn: Turn | None, s: Speaker, now: float | None = None) -> list[str]:
         """Take this moment as an example, if it's certain who it was. Returns what he learned ("voice", "face")."""
         now = now or time.time()
-        if turn is None or s.how != "voice, face" or turn.seconds < voices.LEARN_SECONDS:
+        if turn is None or turn.print is None or s.how not in ("voice, face", "likely voice, face") or \
+                turn.seconds < voices.LEARN_SECONDS or not memory.store.may_keep(s.name):
             return []
-        if not memory.store.may_keep(s.name):
+        if s.how == "likely voice, face":
+            if config.LEARN_VOICES and voices.recognizer.voices.is_theirs(s.name, turn.print, LIKELY) and \
+                    people.recognizer.clearly(s.name, turn.started_at, turn.ended_at) is not None and \
+                    voices.recognizer.voices.vouch(s.name, turn.print, now):
+                print(f"  (who: more examples of {s.name}'s voice: their face was clear each time)")
+                return ["voice"]
             return []
         if not voices.recognizer.voices.is_theirs(s.name, turn.print):
             return []                  # sure only thanks to what he learned since: not a measure
         face = people.recognizer.alone(s.name, turn.started_at, turn.ended_at)
+        if face is None:
+            face = people.recognizer.clearly(s.name, turn.started_at, turn.ended_at)
         if face is None:
             return []
         got = []

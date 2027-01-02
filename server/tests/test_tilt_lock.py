@@ -92,9 +92,89 @@ class TiltLockTests(unittest.TestCase):
             asyncio.run(go())
             self.assertEqual(self.socket.moves().count(("tilt", 0)), levels, (start, stays))
 
+    def asleep_from(self, start=-91.0, age=0.4, fresh=True, lost=0, wakes=False):
+        """What the log says when he goes to sleep. age: of each picture as it arrives."""
+        self.socket.got.clear()
+        now, out = [1000.0], io.StringIO()
+        t = Tracker(None, lambda *a: None)
+        t.clock = lambda: now[0]
+        t.motion["pan"].t = t.motion["tilt"].t = now[0]
+        t.put(start)
+        t.same = lambda a, b: abs(a - b) < 2
+        t.clearly = lambda a, b, people: (b - a, 0.0)
+        t.arrival_in = lambda: Tracker.arrival_in(t, now[0])
+        self.slept = t
+
+        def look():
+            there = self.socket.moves().count(("pan", 0)) > lost and now[0] - age >= 1000.0 + 0.9
+            t.view = View(t.view.seq + 1, now[0], True, gray=0.0 if there else start, taken=now[0] - age)
+
+        async def sleep(seconds):
+            now[0] += seconds
+            if fresh:
+                look()                           # (else his camera sends nothing)
+            main._wakes += wakes
+        look()
+        if not fresh:
+            t.view.at -= 15
+
+        async def go():
+            with mock.patch.object(main, "tracker", t), mock.patch.object(main.asyncio, "sleep", sleep), \
+                    mock.patch.object(main, "time", mock.Mock(time=lambda: now[0])), \
+                    mock.patch.object(main, "watcher", mock.Mock(active=False, reminding=False)), \
+                    mock.patch.object(main, "stop_pictionary", mock.AsyncMock()), \
+                    mock.patch.object(main, "clear_drawing", mock.AsyncMock()), \
+                    mock.patch.object(main, "send_camera_rate", mock.AsyncMock()), \
+                    mock.patch.object(main, "_dozing", None), contextlib.redirect_stdout(out):
+                await main.fall_asleep()
+                if main._dozing is not None:
+                    await main._dozing
+        asyncio.run(go())
+        return out.getvalue()
+
+    def test_the_log_always_says_how_the_check_ended(self):
+        for case, says in (({}, "came back to the middle from about -91\n"),
+                           ({"lost": 1}, "from about -91, sent again after 2.5 s of rest"),
+                           ({"lost": 9}, "giving up"),
+                           ({"start": 5.0}, "near the middle already (5)"),
+                           ({"fresh": False}, "can't check that his head comes back from about -91: his last picture is too old"),
+                           ({"wakes": True}, "awake again before it was clear")):
+            self.assertIn(says, self.asleep_from(**case), case)
+
+    def test_late_pictures_of_the_old_view_dont_count(self):
+        """They arrive after he's back, but were taken before: that's no reason to say that he's stuck."""
+        said = self.asleep_from(age=2.0)
+        self.assertIn("came back to the middle from about -91\n", said)
+        self.assertNotIn("still at", said)
+        said = self.asleep_from(age=4.5)
+        self.assertIn("no picture shows whether", said)
+        self.assertIn("came too late", said)
+        self.assertEqual(self.socket.moves().count(("pan", 0)), 2)           # (once more, to be sure)
+
+    def test_his_head_comes_back_before_he_sleeps(self):
+        """2027-01-01: sent to the middle and put to sleep at once, he stayed turned to the sofa."""
+        def order():
+            return [(m["type"], m.get("deg", m.get("on"))) for m in self.socket.got if m["type"] in ("pan", "asleep")]
+        self.asleep_from()
+        self.assertEqual(order(), [("pan", 0), ("asleep", True)])
+        self.assertIsNone(self.slept.unsure)
+        self.asleep_from(lost=1)
+        self.assertEqual(order(), [("pan", 0), ("pan", 0), ("asleep", True)])
+        for case in ({"lost": 9}, {"fresh": False}):             # still away, or unknown: he sleeps, then tries again
+            self.asleep_from(**case)
+            again = order()[order().index(("asleep", True)) + 1:]
+            self.assertEqual(again, [("pan", 0)] * (1 + len(main.HOME_RESTS) * ("lost" in case)), case)
+            self.assertEqual(round(self.slept.unsure), -91)      # (so he won't learn places by a wrong angle)
+        self.assertIn("sent again after 15.0 s of rest", self.asleep_from(lost=4))
+        self.assertIsNone(self.slept.unsure)
+        self.asleep_from(wakes=True)                             # called meanwhile: he stays awake
+        self.assertEqual(order(), [("pan", 0)])
+        self.asleep_from(start=5.0)
+        self.assertEqual(order(), [("pan", 0), ("asleep", True)])
+
     def test_back_to_the_middle_to_sleep_is_checked(self):
         """2026-12-30: his neck missed that turn, no one noticed, and he woke up believing he looked straight ahead."""
-        for start, lost, sends, wakes_at in ((-60.0, 0, 1, 0.0), (-60.0, 1, 2, 0.0), (-60.0, 9, 2, -60.0), (10.0, 9, 1, 0.0)):
+        for start, lost, sends, wakes_at in ((-60.0, 0, 1, 0.0), (-60.0, 1, 2, 0.0), (-60.0, 9, 6, -60.0), (10.0, 9, 1, 0.0)):
             self.socket.got.clear()
             now = [1000.0]
             t = Tracker(None, lambda *a: None)
@@ -107,7 +187,7 @@ class TiltLockTests(unittest.TestCase):
 
             def look():
                 tries = self.socket.moves().count(("pan", 0))
-                t.view = View(t.view.seq + 1, now[0], True, gray=0.0 if tries > lost else start)
+                t.view = View(t.view.seq + 1, now[0], True, gray=0.0 if tries > lost else start, taken=now[0] - 0.4)
 
             async def sleep(seconds):
                 now[0] += seconds
@@ -128,7 +208,7 @@ class TiltLockTests(unittest.TestCase):
             asyncio.run(go())
             self.assertEqual(self.socket.moves().count(("pan", 0)), sends, (start, lost))
             self.assertEqual((main._camera_on_until, t.pan), (0.0, 0.0))
-            self.assertLess(now[0], 1012)
+            self.assertLess(now[0], 1012 if lost < 9 else 1080)
             t.asleep = False                     # he wakes
             now[0] += 60
             for _ in range(5):                   # (the first pictures after a gap may be old ones)

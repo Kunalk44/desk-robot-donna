@@ -53,6 +53,20 @@ class TurnedTests(unittest.TestCase):
             self.assertIsNotNone(got, (a, b))
             self.assertAlmostEqual(got[1], b - a, delta=3.0, msg=f"{a} -> {b}")
 
+    def test_other_lights_arent_another_view(self):
+        """2027-01-01: the lights were fading while it was checked whether he had turned back to the middle."""
+        there = picture(-91)
+
+        def lit(img, by):
+            return np.clip(img * by, 0, 255).astype(np.uint8)
+        sideways = np.linspace(0.3, 1.1, W)[None]                # (one lamp goes out)
+        self.assertIsNot(neck.same(there, lit(there, sideways)), True)
+        for by in (0.5, 0.2, 0.05, sideways):
+            self.assertFalse(neck.elsewhere(there, lit(picture(-91, seed=1), by)))
+        self.assertTrue(neck.elsewhere(there, picture(0)))
+        self.assertTrue(neck.elsewhere(there, lit(picture(0), 0.4)))
+        self.assertFalse(neck.elsewhere(there, np.full((H, W), 90, np.uint8)))      # (a plain wall: can't tell)
+
     def test_says_so_when_it_cannot_tell(self):
         self.assertIsNone(neck.turned(picture(0), picture(170), 92.0))          # nothing in common
         dark = np.zeros((H, W), np.uint8)

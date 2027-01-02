@@ -34,6 +34,7 @@ SEARCH = 4096            # how late his voice may reach the microphone after it 
 NEAR = 600               # his voice reaches the microphone as late as the last time, give or take this many samples
 TRUST_DB = 5.0           # less of his voice than this taken away: something is out of line, so believe nothing
 TAIL_DB, TAIL_S = 18.0, 0.5     # the room's share of his voice, once he is quiet: this much softer, and 60 dB down after TAIL_S
+FRAME = 480              # the robot leaves out whole frames of this many samples, when its link is slow
 JUMPS = 2                # messages in a row (0.18 s) that say the same new place, before he believes it
 WORDS_S = 4.0            # of what they said over him, at most this much goes to the ears
 ROOM_S = 180.0           # how long what his pauses sounded like counts
@@ -67,6 +68,22 @@ class Echo:
         """A new line of his: the filter is kept (it's the same head), the sound isn't."""
         self.x[:] = 0
         self.last[:] = 0
+
+    def seek(self, voice: np.ndarray) -> None:
+        """Sound was left out: the next block comes after `voice`, the PARTS + 1 blocks of his before it."""
+        for p in range(PARTS):
+            a = (PARTS - 1 - p) * BLOCK
+            self.x[p] = np.fft.rfft(voice[a:a + 2 * BLOCK])
+        self.last = voice[-BLOCK:].copy()
+
+    def left(self, mic: np.ndarray, voice: np.ndarray) -> float:
+        """How much of `mic` would be left (its energy) if it belonged where `voice` ends (PARTS + 1 blocks more than
+        `mic` has), without learning anything from it."""
+        n, e = len(mic) // BLOCK, 0.0
+        for i in range(n):
+            x = np.stack([np.fft.rfft(voice[a:a + 2 * BLOCK]) for a in ((i + PARTS - p) * BLOCK for p in range(PARTS))])
+            e += float(np.sum((mic[i * BLOCK:(i + 1) * BLOCK] - np.fft.irfft((self.w * x).sum(axis=0))[BLOCK:]) ** 2))
+        return e
 
     def block(self, mic: np.ndarray, voice: np.ndarray, learn: bool = True) -> tuple[np.ndarray, np.ndarray]:
         """(what's left, his voice as it reached the microphone)"""
@@ -275,7 +292,9 @@ class Listener:
             # far off with no sound missing. When his voice ran dry or sound was lost, they stay off: then move there.
             lately = list(self.off)[-JUMPS:]
             shift = 0
-            if abs(lately[-1]) > 1000:
+            if abs(lately[-1]) > 1000 and (by := self._gap(lately[-1], got)) is not None:
+                self._jump(by)
+            elif abs(lately[-1]) > 1000:
                 shift = lately[-1]
                 if len(lately) == JUMPS and max(lately) - min(lately) < 700:
                     self._move(int(np.median(lately)))
@@ -295,6 +314,33 @@ class Listener:
                 self.stopped_at = stamp / RATE
                 return True
             return self._work()
+
+    def _gap(self, by: int, got: np.ndarray) -> int | None:
+        """Whole frames were left out, about `by` samples of them: how many exactly (0: the count is off, and nothing is
+        missing)? Where taking his voice away works on the new sound, there it belongs. None: that doesn't tell."""
+        if self.delay is None or not self.trusted or by < 0 or len(got) < 2 * BLOCK:
+            return None
+        n, left = len(got) // BLOCK * BLOCK, {}
+        sound = float(np.sum(got[:n] ** 2))
+        for k in (0, *range(round(by / FRAME) - 2, round(by / FRAME) + 3)):
+            voice = self._voice_at(len(self.mic) + k * FRAME - self.delay - (PARTS + 1) * BLOCK, n + (PARTS + 1) * BLOCK)
+            if voice is not None and k >= 0:
+                left[k] = self.echo.left(got[:n], voice)
+        if len(left) < 2:
+            return None
+        best, second = sorted(left, key=left.get)[:2]
+        return best * FRAME if left[best] < 0.3 * sound and left[best] < 0.6 * left[second] else None
+
+    def _jump(self, by: int) -> None:
+        """Go on after the sound that was left out, with all that was learned. Called before the new sound is added."""
+        self.off.clear()
+        if by == 0:
+            return
+        self.jumps.append((round(self.stamp / RATE, 1), by, True))
+        self.start += by
+        self.stamp += by
+        self.at = len(self.mic)     # (less than a block was still to be done)
+        self.echo.seek(self._voice_at(self.at - self.delay - (PARTS + 1) * BLOCK, (PARTS + 1) * BLOCK))
 
     def _move(self, by: int) -> None:
         """The sound belongs `by` samples further on than thought."""

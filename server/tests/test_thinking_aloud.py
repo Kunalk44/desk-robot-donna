@@ -8,7 +8,7 @@ import unittest
 from types import SimpleNamespace as NS
 from unittest import mock
 
-from brain import thinking
+from brain import spoken, thinking
 from brain.thinking import RobotBrain, _thinking_aloud, _without_thinking
 
 LEAKED = [
@@ -74,19 +74,29 @@ class LongAnswerTests(unittest.TestCase):
     def test_more_sentences_only_then(self):
         config, cut = thinking.config, thinking.personality.STORY_CUT_LINE
         with mock.patch("builtins.print"):
-            for text, most, end in (("tell me about ships", config.REPLY_MAX_SENTENCES * 2, ""),
-                                    ("tell me a story", (config.REPLY_STORY_SENTENCES + 2) * 2, cut),
+            for text, most, end in (("tell me a story", (config.REPLY_STORY_SENTENCES + 2) * 2, cut),
                                     ("tell me a long story", (config.REPLY_LONG_SENTENCES + 2) * 2, "")):
                 said = list(self.brain(30).reply(text))
                 self.assertEqual(said, [f"Line {i}." for i in range(most)] + ([end] if end else []), text)
-                self.assertEqual("This time your human asks" in self.asked[0]["messages"][0]["content"], text != "tell me about ships")
+                self.assertIn("This time your human asks", self.asked[0]["messages"][0]["content"])
 
     def test_fragments_are_said_in_full_and_full_sentences_just_end(self):
         game = ["Wrong, human. ", "Was a kite. ", "Two of five. ", "Next one comes now. ", "Look at face!"]
         full = [f"Sentence {i} has a good ten words in it, I count. " for i in range(6)]
         with mock.patch("builtins.print"):
             self.assertEqual(list(self.brain(0, game).reply("a balloon")), [s.strip() for s in game])
-            self.assertEqual(list(self.brain(0, full).reply("why is the sky blue")), [s.strip() for s in full[:3]])
+            self.assertEqual(list(self.brain(0, full).reply("why is the sky blue")), [s.strip() for s in full[:2]])
+
+    def test_an_answer_is_as_long_as_it_takes_to_say(self):
+        four = ["I see a room. ", "Big window, gray sofa, two lamps, one table with cups on it. ",
+                "Somebody sit there and look at small screen in hand. ", "Good place, much light, I like it here."]
+        price = ["Pick this one. ", "Costs $1,189.99 now, was $1,249.99 before, so you save $60.00. ", "It hums at 23.5 decibels."]
+        with mock.patch("builtins.print"):
+            for words, said in ((four, 2), (price, 1), (["One long sentence that goes on " + "and on " * 30, "."], 1)):
+                self.assertEqual(list(self.brain(0, words).reply("what is it")), [s.strip() for s in "".join(words).replace(". ", ".|").split("|")][:said])
+        self.assertAlmostEqual(spoken.seconds("Good day, human."), 1.55)
+        self.assertEqual(spoken.words("$189.99"), 8)        # a hundred eighty nine dollars ninety nine
+        self.assertEqual(spoken.words("[happy] <slow>Ja</slow> 1,299 and 20%"), 10)
 
     def test_a_story_in_fragments_reaches_its_ending(self):
         most, cut = thinking.config.REPLY_STORY_SENTENCES + 2, thinking.personality.STORY_CUT_LINE
@@ -95,6 +105,38 @@ class LongAnswerTests(unittest.TestCase):
         with mock.patch("builtins.print"):
             self.assertEqual(list(self.brain(0, short).reply("tell me a story")), [s.strip() for s in short])
             self.assertEqual(list(self.brain(0, full).reply("tell me a story")), [s.strip() for s in full[:most]] + [cut])
+
+    def test_he_may_find_that_it_was_not_for_him(self):
+        with mock.patch("builtins.print"):
+            for words in (["[pa", "ss]"], ["[neutral] ", "[pass]"], ["[pass] They talk to TV."]):
+                b, faces = self.brain(0, words), []
+                self.assertEqual(list(b.reply("the other one of", on_emotion=faces.append, may_pass=True)), [])
+                self.assertTrue(b.passed)
+                self.assertEqual(b.history, [])
+                self.assertIn("only [pass]", str(self.asked[0]["messages"]))
+            b = self.brain(0, ["[happy] ", "Good. ", "I wait."])
+            self.assertEqual(list(b.reply("yes", may_pass=True)), ["Good.", "I wait."])
+            self.assertFalse(b.passed)
+            self.assertNotIn("[pass]", str(b.history))
+            b = self.brain(0, ["[happy] Good."])
+            list(b.reply("yes"))
+            self.assertNotIn("[pass]", str(self.asked[0]["messages"]))
+
+    def test_corrected_he_says_one_sentence_and_asks_nothing(self):
+        for text in ("Rocky, that's not Ann.", "No, that's not me.", "That's wrong.", "I'm not Leo.", "That's not Ann, that's Nora.",
+                     "No, not Ann.", "Rocky, go ahead."):
+            self.assertTrue(thinking.little_to_say(text, "[happy] Hello Ann! Good day, question?"), text)
+        for text in ("That's not working, can you try again?", "It's not cold in here", "Not Ann, call Leo", "That's not what I asked, play jazz",
+                     "I'm not sure what to cook", "What's wrong with it?", "Go ahead and play some jazz", "It's not on", "No"):
+            self.assertFalse(thinking.little_to_say(text), text)
+        self.assertFalse(thinking.little_to_say("Yes, go ahead.", "[happy] I tell you a story, question?"))
+        with mock.patch("builtins.print"):
+            for words, said in ((["[sad] ", "Oh. ", "Sorry, not Ann. ", "Who is this, friend?"], ["Oh.", "Sorry, not Ann."]),
+                                (["[sad] Sorry! ", "My eyes bad. ", "I learn. ", "Who, question?"], ["Sorry!", "My eyes bad."]),
+                                (["[happy] Who is this, question?"], ["Okay."])):
+                b = self.brain(0, words)
+                self.assertEqual(list(b.reply("Rocky, that's not Ann.")), said)
+                self.assertEqual(b.history[-1]["content"].split("] ")[1], " ".join(said))
 
     def test_an_answer_that_fits_gets_no_extra_words(self):
         with mock.patch("builtins.print"):
@@ -108,15 +150,15 @@ class LongAnswerTests(unittest.TestCase):
             self.assertLess(len(list(self.brain(0, ["Amaze! "] * 40).reply("hi"))), 10)
 
     def test_a_line_of_his_own_stays_short_and_a_yes_to_it_goes_on_with_the_story(self):
-        most = thinking.config.REPLY_MAX_SENTENCES
+        most = 10         # fragments of a second each
         with mock.patch("builtins.print"):
             for text in ("(Nobody said anything. They like a story: tell me a long story.)", "(Say hello.)"):
-                self.assertEqual(len(list(self.brain(30).reply(text))), most)
+                self.assertLess(len(list(self.brain(30).reply(text))), most)
             b = self.brain(30)
             for text, long in (("tell me a story", True), ("(Nobody said anything. Pick up the last thing.)", False),
                                ("yes please", True), ("what time is it", False),
                                ("(Nobody said anything.)", False), ("yes", False)):
-                self.assertEqual(len(list(b.reply(text))) > most * 2, long, text)
+                self.assertEqual(len(list(b.reply(text))) > most, long, text)
 
     def test_stopped_midway_he_remembers_what_he_said(self):
         for stopped in (True, False):

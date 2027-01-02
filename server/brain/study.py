@@ -1,0 +1,625 @@
+"""The nightly study session: he looks back at his own day and learns from what went wrong.
+
+During the day (`Day`), in server/memory/study/day-<date>.json on this computer (never committed):
+- Per answer, numbers only (`turns`): how many words and seconds it had, how long after the person's last word his
+  first sound came, the sentence limit it was given, and what came next (cut_off, quiet, more, follow_up, silence).
+- Counts, no words: how many times he woke, how many of those nobody then said anything (a wake by mistake), how many
+  requests he answered, how many he let pass as senseless, how often he was sure who spoke, how often he was cut off.
+- Trouble: the few exchanges that went wrong, with their words, because that's what there is to learn from: someone
+  corrected him ("no, I said..."), asked the same thing again right away, or he said he didn't understand. At most
+  MAX_TROUBLE a day, never anything `memory.sensitive` (health, money, codes), and only with MEMORY=full. They're deleted
+  as soon as the night's study has read them, and after KEEP_DAYS in any case.
+
+At night (`Study.run`, from STUDY_HOUR on, or the next time the brain is up after that): one call to the model
+(STUDY_MODEL, or his everyday one) with the day's counts and trouble and the lessons he already has. It answers with
+- a score line for the day, in plain words,
+- lessons: short rules for himself ("When asked for cozy mode, use the home ability"), at most MAX_LESSONS kept,
+- heard_as: words he keeps mishearing and what was meant ("cosy mowed" -> "cozy mode"),
+- suggestions: settings a person might want to change. These are only listed. He never changes a setting himself.
+The lessons and the heard-as pairs go into his prompt (`prompt`). Every one is on the dashboard with a delete button.
+
+What goes to the AI service, once a night: the counts, that day's trouble exchanges (none with MEMORY=asked), and his
+lessons. No audio, no pictures, no names beyond the ones in those exchanges.
+"""
+
+from __future__ import annotations
+
+import datetime
+import json
+import os
+import re
+import threading
+import time
+import uuid
+from pathlib import Path
+
+from . import memory
+
+FOLDER = "study"
+LESSONS = "lessons.json"
+STUDY_HOUR = 3            # local time: the day before is studied from this hour on
+MAX_TROUBLE = 40          # exchanges with words kept per day
+MAX_LESSONS = 20          # oldest go first past this
+MAX_HEARD_AS = 30
+MAX_REPORTS = 30          # one per day studied
+KEEP_DAYS = 7             # a day's counts are deleted after this long, studied or not
+REPEAT_S = 45             # the same thing asked again within this long: he got it wrong the first time
+MAX_CHARS = 160           # of one side of a trouble exchange
+MAX_TURNS = 400           # answers a day whose numbers are kept (length, time to first sound, what came next)
+PROMPT_LESSONS = 12
+SELF_A_NIGHT = 2          # lines about himself he may add or change in one night: he grows slowly
+SELF_CHARS = 160
+MAX_QUESTIONS = 6         # things he wants to ask the people at home, to get better; oldest go first
+ASK_DAYS = 2              # a question is offered on this many days, then dropped: he doesn't nag
+ASK_A_DAY = 3             # answers a day that may carry one
+
+ENABLED = memory.ENABLED and (os.environ.get("STUDY") or "").strip().lower() not in ("off", "0", "false", "no")
+
+# Who he becomes (the "who I am" page, memory notes of kind "self"): SELF=off in server/.env keeps him as he is.
+SELF = ENABLED and (os.environ.get("SELF") or "").strip().lower() not in ("off", "0", "false", "no")
+# Never a line about the people as a couple, or taking a side between them. The prompt says so; this is the backstop.
+_BETWEEN_THEM = re.compile(
+    r"\b(?:wife|husband|spouse|partner|marriage|married|relationship|couple|argu\w*|fight\w*|quarrel\w*|"
+    r"(?:is|was|are|were) (?:right|wrong)|should (?:listen|apologi[sz]e)|takes? (?:his|her|their) side)\b", re.IGNORECASE)
+
+_CORRECTION = re.compile(
+    r"^(?:no+|nope|not that|that'?s not|that is not|wrong|i said|i meant|i didn'?t say|i did not say|"
+    r"not what i (?:said|asked|meant)|you misheard|you heard (?:me )?wrong)\b", re.IGNORECASE)
+_NOT_UNDERSTOOD = re.compile(
+    r"\b(?:not understand|no understand|don'?t understand|didn'?t (?:catch|hear|get) that|say (?:that )?again|"
+    r"can you repeat|not sure what you (?:mean|said)|makes? no sense)\b", re.IGNORECASE)
+COUNTS = ("wakes", "empty_wakes", "requests", "passed", "cut_off", "sure_who", "unsure_who",
+          "corrections", "repeats", "not_understood", "repaired")
+# What an ability is given in someone's own words, not a word to look for in what was heard
+_FREE_TEXT = {"fact", "text", "query", "question", "what", "message", "note", "prompt", "name", "relation", "subject",
+              "search", "url", "title", "say", "reason"}
+
+
+def repaired(question: str, calls: list) -> str:
+    """He did something with a word nobody was heard to say: "make the lamp boil", and the lamp was given "blue". The
+    speech model wrote a wrong word down and his own understanding put it right. Returns what he did, as
+    "home(color=blue)", or "" when every such word was heard. Only short values count (a color, a mode, a room),
+    never free text, numbers or yes/no."""
+    heard = memory._words(question) | set(memory._norm(question).split())
+    found = []
+    for name, args in calls or []:
+        for key, value in (args or {}).items() if isinstance(args, dict) else []:
+            if key in _FREE_TEXT or not isinstance(value, str) or not 0 < len(value.split()) <= 2:
+                continue
+            words = [w for w in memory._norm(value.replace("_", " ")).split() if len(w) > 2 and not w.isdigit()]
+            # (heard "lights", given "light": the same word)
+            missing = [w for w in words if not any(h.startswith(w[:4]) or w.startswith(h[:4]) for h in heard if len(h) > 2)]
+            if words and len(missing) == len(words):
+                found.append(f"{name}({key}={value})")
+    return ", ".join(found[:3])
+
+
+
+def _date(now: float | None = None) -> str:
+    return time.strftime("%Y-%m-%d", time.localtime(now or time.time()))
+
+
+def trouble_kind(question: str, reply: str, previous: tuple[float, str] | None, now: float) -> str | None:
+    """Why this exchange is one to learn from, or None: "correction", "repeat" or "not_understood"."""
+    if _CORRECTION.match(question.strip()):
+        return "correction"
+    if previous is not None and now - previous[0] <= REPEAT_S:
+        a, b = memory._words(question), memory._words(previous[1])
+        if len(a) >= 2 and len(a & b) / max(1, min(len(a), len(b))) >= 0.6:
+            return "repeat"
+    if _NOT_UNDERSTOOD.search(reply):
+        return "not_understood"
+    return None
+
+
+class Day:
+    """Today's record. Every method is cheap and never raises: a full disk must not stop him answering."""
+
+    def __init__(self, folder: Path | None = None, keep_words: bool | None = None) -> None:
+        self.folder = folder
+        self.keep_words = memory.SUMMARIES if keep_words is None else keep_words
+        self.lock = threading.Lock()
+        self.date = ""
+        self.data: dict = {}
+        self.awake = False
+        self.spoke_since_wake = False
+        self.previous: tuple[float, str] | None = None   # (when, what was asked): in RAM only
+
+    def _dir(self) -> Path:
+        return (self.folder or memory.MEMORY_DIR) / FOLDER
+
+    def _file(self, date: str) -> Path:
+        return self._dir() / f"day-{date}.json"
+
+    def _open(self, now: float) -> None:
+        date = _date(now)
+        if date == self.date:
+            return
+        self.date = date
+        try:
+            data = json.loads(self._file(date).read_text())   # (a restart in the middle of the day)
+        except (OSError, json.JSONDecodeError):
+            data = {}
+        self.data = {"date": date, "counts": {k: 0 for k in COUNTS}, "by_hour": {}, "trouble": [], "turns": []}
+        if isinstance(data, dict):
+            self.data["counts"].update({k: int(v) for k, v in (data.get("counts") or {}).items() if k in COUNTS})
+            self.data["by_hour"] = dict(data.get("by_hour") or {})
+            self.data["trouble"] = [t for t in data.get("trouble") or [] if isinstance(t, dict)]
+            self.data["turns"] = [t for t in data.get("turns") or [] if isinstance(t, dict)]
+
+    def _save(self) -> None:
+        try:
+            self._dir().mkdir(parents=True, exist_ok=True)
+            tmp = self._file(self.date).with_suffix(".part")
+            tmp.write_text(json.dumps(self.data, indent=1, ensure_ascii=False))
+            tmp.replace(self._file(self.date))
+        except OSError as e:
+            print(f"(study: couldn't save today's record: {type(e).__name__})")
+
+    def _add(self, key: str, now: float) -> None:
+        self._open(now)
+        self.data["counts"][key] += 1
+
+    def woke(self, now: float | None = None) -> None:
+        if not ENABLED:
+            return
+        now = now or time.time()
+        with self.lock:
+            if self.awake:
+                return
+            self.awake, self.spoke_since_wake = True, False
+            self._add("wakes", now)
+            self._save()
+
+    def slept(self, now: float | None = None) -> None:
+        """Asleep again. Nothing asked since he woke: he woke by mistake."""
+        if not ENABLED:
+            return
+        now = now or time.time()
+        with self.lock:
+            if not self.awake:
+                return
+            self.awake = False
+            if not self.spoke_since_wake:
+                self._add("empty_wakes", now)
+                self._save()
+
+    def then(self, what: str | None) -> None:
+        """What the last answer met with (learning.reaction): onto its numbers."""
+        if not ENABLED or not what:
+            return
+        with self.lock:
+            turns = self.data.get("turns") or []
+            if turns and "then" not in turns[-1]:
+                turns[-1]["then"] = what
+                self._save()
+
+    def turn(self, speaker: str | None, question: str, reply: str, passed: bool = False, cut_off: bool = False,
+             now: float | None = None, numbers: dict | None = None, calls: list | None = None) -> str | None:
+        """One thing said to him and what came of it. Returns the kind of trouble it was, if any."""
+        if not ENABLED or not (question or "").strip() or question.lstrip().startswith("("):
+            return None   # (a note from the brain itself: not something said to him)
+        now = now or time.time()
+        question, reply = " ".join(question.split()), " ".join((reply or "").split())
+        with self.lock:
+            self._open(now)
+            self.spoke_since_wake = True
+            if passed:
+                self._add("passed", now)
+                self._save()
+                return None
+            self._add("requests", now)
+            self._add("sure_who" if speaker else "unsure_who", now)
+            hour = str(time.localtime(now).tm_hour)
+            self.data["by_hour"][hour] = self.data["by_hour"].get(hour, 0) + 1
+            if cut_off:
+                self._add("cut_off", now)
+            if numbers is not None and len(self.data["turns"]) < MAX_TURNS:
+                self.data["turns"].append({"h": int(hour), "sure": bool(speaker), **{
+                    k: v for k, v in numbers.items() if isinstance(v, (int, float, str)) and not isinstance(v, bool)}})
+            kind = trouble_kind(question, reply, self.previous, now)
+            did = "" if kind else repaired(question, calls or [])
+            if did:
+                kind = "repaired"       # it went right, but only because he guessed past a wrong word
+            self.previous = (now, question)
+            if kind:
+                self._add({"correction": "corrections", "repeat": "repeats"}.get(kind, kind), now)
+                if self.keep_words and len(self.data["trouble"]) < MAX_TROUBLE \
+                        and not memory.sensitive(question) and not memory.sensitive(reply):
+                    self.data["trouble"].append({"at": time.strftime("%H:%M", time.localtime(now)), "why": kind,
+                                                 "said": question[:MAX_CHARS], "reply": reply[:MAX_CHARS],
+                                                 **({"did": did[:MAX_CHARS]} if did else {})})
+            self._save()
+            return kind
+
+
+STUDY_PROMPT = """You are the nightly study session of Rocky, a desk robot at someone's home. Below are the counts of \
+his day and the exchanges that went wrong. Work out what he should do differently. Reply with JSON only:
+{{"score": "one plain sentence a person reads in the morning: how the day went, with the numbers that matter",
+  "lessons": ["a short rule for Rocky, as an instruction to himself, at most 25 words"],
+  "heard_as": [{{"heard": "words the speech recognizer wrote", "meant": "what the person really said"}}],
+  "suggestions": ["a setting or habit a person might change, in plain words, with the reason"],
+  "self": [{{"text": "one line Rocky would say about himself, in the first person, at most 25 words",
+            "because": "what happened today that it comes from, at most 15 words",
+            "revises": "the id of a line he already has that this replaces, or empty"}}],
+  "questions": [{{"ask": "one short question Rocky could ask the people at home, in plain words, at most 20 words",
+                 "why": "what their answer would let him do better, at most 15 words"}}]}}
+Rules:
+- lessons: only what the exchanges below clearly show, at most 3. None if nothing is clear: []. Never repeat or \
+contradict a lesson he already has; improve on it only if the day shows it was wrong.
+- heard_as: only when a correction, a repeat or a "repaired" exchange shows the same words were misheard. "repaired" means he did the right thing although the recognizer wrote a word nobody said: what he did is given after "he did", and the wrong word is the one in what they said that sounds like it. Always keep a word of context on both sides ("lamp boil" = "lamp blue", never "boil" = "blue"), so the same word elsewhere stays as it is. At most 3.
+- suggestions: at most 2. He never changes anything himself; a person reads these.
+- Nothing about health, money, passwords or codes, and no guesses about people's private lives.
+- A day with few requests proves little: say so in the score rather than drawing conclusions.
+- questions: what a person would simply ask to get better at this, when the day leaves something open that only they \
+can answer in a sentence: which of two things they meant, whether his answers are too long, what they want when they \
+say a certain phrase. At most 2, none when nothing is open: []. Never one he already has, never about private matters.
+- self: who Rocky is becoming by living here: a taste, an opinion, a running joke, a shared story, something he has \
+learned about life in this home. Only from "What happened today" below, at most 2, and none on most days: []. An \
+opinion is his own and may differ from theirs, kindly. Revise a line only when today shows he has changed his mind. \
+Never about the people as a couple or as partners, never a side between them, never anything said in private.
+
+Lessons he already has:
+{lessons}
+
+Who he is so far (id: line):
+{self}
+
+What happened today (summaries of his conversations):
+{happened}
+
+The day ({date}):
+{counts}
+
+Requests by hour of the day: {hours}
+
+His answers: {answers}
+
+Exchanges that went wrong ({n}):
+{trouble}"""
+
+
+def _day_lines(counts: dict) -> str:
+    c = {k: int(counts.get(k, 0)) for k in COUNTS}
+    asked = c["requests"]
+    return "\n".join([
+        f"- woke {c['wakes']} times; {c['empty_wakes']} of those nobody then said anything (likely woke by mistake)",
+        f"- {asked} requests answered; {c['passed']} more let pass as not meant for him or senseless",
+        f"- sure who was speaking for {c['sure_who']} of {asked}",
+        f"- corrected {c['corrections']} times, asked the same again {c['repeats']} times, "
+        f"said he did not understand {c['not_understood']} times, cut off mid-answer {c['cut_off']} times",
+        f"- got it right past a word the recognizer wrote down wrong {c['repaired']} times"])
+
+
+def answers_line(turns: list) -> str:
+    """The day's answers in numbers: how long, how quick, and what they met with."""
+    turns = [t for t in turns if isinstance(t, dict)]
+    if not turns:
+        return "no numbers kept"
+    def mean(key):
+        values = [float(t[key]) for t in turns if isinstance(t.get(key), (int, float))]
+        return sum(values) / len(values) if values else None
+    met = {}
+    for t in turns:
+        if t.get("then"):
+            met[t["then"]] = met.get(t["then"], 0) + 1
+    words, seconds, first = mean("words"), mean("seconds"), mean("first_sound")
+    slow = max((float(t["first_sound"]) for t in turns if isinstance(t.get("first_sound"), (int, float))), default=None)
+    return (f"{len(turns)} answers"
+            + (f", {words:.0f} words" if words is not None else "") + (f" and {seconds:.1f} s" if seconds is not None else "")
+            + (" on average" if words is not None or seconds is not None else "")
+            + (f"; first sound {first:.1f} s after their last word on average, {slow:.1f} s at worst" if first is not None else "")
+            + ("; met with: " + ", ".join(f"{k} {v}" for k, v in sorted(met.items())) if met else "")
+            + " (cut_off = talked over, quiet = told to be quiet or that it was too long, more = asked to go on)")
+
+
+def self_notes() -> list[dict]:
+    """The lines of his "who I am" page (memory notes of kind "self"); none while memory has no such page."""
+    rocky, select = getattr(memory, "ROCKY", None), getattr(memory.store, "select", None)
+    if not SELF or not rocky or select is None:
+        return []
+    try:
+        return [n for n in select(about=rocky, kind="self") if isinstance(n, dict) and n.get("id") and n.get("text")]
+    except Exception:
+        return []
+
+
+def happened(date: str) -> str:
+    """That day's conversation summaries, as memory kept them. Never a private one."""
+    if not SELF:
+        return ""
+    out = []
+    for s in list(memory.store.summaries):
+        try:
+            on = datetime.datetime.fromtimestamp(float(s.get("at") or 0)).date().isoformat()
+        except (TypeError, ValueError, OverflowError, OSError):
+            continue
+        if on == date and not s.get("private") and s.get("text"):
+            out.append(f"- {s['text']}")
+    return "\n".join(out[-12:])
+
+
+def grow(proposals, date: str) -> list[dict]:
+    """The night's lines about himself, into memory: a new one, or a changed one with the earlier wording kept there.
+    At most SELF_A_NIGHT, each with where it came from. Returns what was kept, for the report."""
+    rocky = getattr(memory, "ROCKY", None)
+    if not SELF or not rocky or not isinstance(proposals, list):
+        return []
+    have = {n["id"]: n for n in self_notes()}
+    clean = lambda v, n: " ".join(str(v or "").split())[:n].strip()
+    kept = []
+    for p in proposals:
+        if len(kept) >= SELF_A_NIGHT:
+            break
+        if not isinstance(p, dict):
+            continue
+        text, why, old = clean(p.get("text"), SELF_CHARS), clean(p.get("because"), 120), clean(p.get("revises"), 20)
+        if not text or not why or memory.sensitive(text + " " + why) or _BETWEEN_THEM.search(text + " " + why):
+            continue
+        reason = f"{date}: {why}"
+        try:
+            if old in have:
+                revise = getattr(memory.store, "revise", None)
+                note = revise(old, text, reason) if revise else None
+                if note:
+                    kept.append({"id": old, "text": text, "because": why, "was": have[old]["text"]})
+            elif not old and not any(memory._norm(text) == memory._norm(n["text"]) for n in have.values()):
+                result, note = memory.store.add(text, rocky, source="study", kind="self", reason=reason)
+                if result == "kept" and note:
+                    kept.append({"id": note.get("id"), "text": text, "because": why})
+        except Exception as e:   # memory without the page yet, or a refusal: he stays as he was
+            print(f"(study: a line about himself wasn't kept: {type(e).__name__})")
+    return kept
+
+
+def plain_score(counts: dict) -> str:
+    """The score line when the model gave none (or couldn't be reached): from the counts alone."""
+    c = {k: int(counts.get(k, 0)) for k in COUNTS}
+    if not c["requests"] and not c["wakes"]:
+        return "Nobody talked with me."
+    wrong = c["corrections"] + c["repeats"] + c["not_understood"]
+    return (f"{max(0, c['requests'] - wrong)} of {c['requests']} requests went right, "
+            f"{c['empty_wakes']} wakes by mistake, sure who spoke {c['sure_who']} of {c['requests']} times.")
+
+
+class Study:
+    def __init__(self, folder: Path | None = None) -> None:
+        self.folder = folder
+        self.lock = threading.Lock()
+        self.lessons: list[dict] = []
+        self.heard_as: list[dict] = []
+        self.questions: list[dict] = []     # what he wants to ask, to get better: {"id", "text", "why", "from", "days"}
+        self.asked_today: list = ["", 0]    # (the day, answers that carried a question)
+        self.reports: list[dict] = []
+        self.loaded = False
+
+    def _dir(self) -> Path:
+        return (self.folder or memory.MEMORY_DIR) / FOLDER
+
+    def load(self) -> None:
+        try:
+            data = json.loads((self._dir() / LESSONS).read_text())
+        except (OSError, json.JSONDecodeError):
+            data = {}
+        ok = lambda items, key: [x for x in items or [] if isinstance(x, dict) and x.get(key)]
+        with self.lock:
+            self.lessons = ok(data.get("lessons"), "text")
+            self.heard_as = ok(data.get("heard_as"), "heard")
+            self.questions = ok(data.get("questions"), "text")
+            self.reports = ok(data.get("reports"), "date")
+            self.loaded = True
+        self._move_lessons()
+
+    def _move_lessons(self) -> None:
+        """Lessons live in one place, his long memory (notes of kind "lesson", with the dashboard's list and delete):
+        any kept here from before move there once. With long memory off they stay here."""
+        if not memory.ENABLED or not self.lessons:
+            return
+        with self.lock:
+            moving, self.lessons = self.lessons, []
+        for x in moving:
+            memory.store.add(x["text"], memory.HOUSEHOLD, source="study", kind="lesson", now=x.get("created"))
+        with self.lock:
+            self._save()
+        print(f"(study: {len(moving)} lessons moved into long memory)")
+
+    def _save(self) -> None:
+        self._dir().mkdir(parents=True, exist_ok=True)
+        tmp = self._dir() / (LESSONS + ".part")
+        tmp.write_text(json.dumps({"lessons": self.lessons, "heard_as": self.heard_as, "questions": self.questions,
+                                   "reports": self.reports},
+                                  indent=1, ensure_ascii=False))
+        tmp.replace(self._dir() / LESSONS)
+
+    # ── which days are waiting ─────────────────────────────────────────────
+    def waiting(self, now: float | None = None) -> list[str]:
+        """Days that are over (it's past STUDY_HOUR the morning after) and not studied yet, oldest first."""
+        now = now or time.time()
+        done = {r["date"] for r in self.reports}
+        last_over = (datetime.datetime.fromtimestamp(now) - datetime.timedelta(hours=STUDY_HOUR)).date() \
+            - datetime.timedelta(days=1)
+        out = []
+        try:
+            files = sorted(self._dir().glob("day-*.json"))
+        except OSError:
+            return out
+        for f in files:
+            date = f.stem[4:]
+            try:
+                day = datetime.date.fromisoformat(date)
+            except ValueError:
+                continue
+            if day <= last_over and date not in done:
+                out.append(date)
+        return out
+
+    def tidy(self, now: float | None = None) -> None:
+        """Old day records go, studied or not."""
+        cutoff = (datetime.datetime.fromtimestamp(now or time.time()) - datetime.timedelta(days=KEEP_DAYS)).date()
+        try:
+            for f in self._dir().glob("day-*.json"):
+                try:
+                    if datetime.date.fromisoformat(f.stem[4:]) < cutoff:
+                        f.unlink()
+                except (ValueError, OSError):
+                    continue
+        except OSError:
+            pass
+
+    # ── the session ────────────────────────────────────────────────────────
+    def run(self, ask, date: str, now: float | None = None) -> dict | None:
+        """Study one day. ask(prompt) -> the model's text. Returns the report, or None if the day's record is gone.
+        The day's trouble exchanges are deleted from the disk once read, whatever the model answers."""
+        path = self._dir() / f"day-{date}.json"
+        try:
+            day = json.loads(path.read_text())
+        except (OSError, json.JSONDecodeError):
+            return None
+        counts = day.get("counts") or {}
+        trouble = [t for t in day.get("trouble") or [] if isinstance(t, dict)][:MAX_TROUBLE]
+        if trouble:   # the words have been read: they go now, the counts stay until tidy()
+            try:
+                path.write_text(json.dumps(dict(day, trouble=[]), indent=1))
+            except OSError:
+                pass
+        report = {"date": date, "at": now or time.time(), "score": plain_score(counts), "counts": counts,
+                  "lessons": [], "heard_as": [], "suggestions": [], "self": []}
+        data: dict = {}
+        if int(counts.get("requests", 0)) or trouble:   # an empty day isn't worth a call
+            with self.lock:
+                texts = [x["text"] for x in self.lessons]
+            # (and those in his long memory, where study's go too: memory.py. A private one stays out)
+            texts += [n["text"] for n in list(memory.store.notes) if n.get("kind") == "lesson" and not n.get("private")]
+            have = "\n".join(f"- {t}" for t in texts) or "- none yet"
+            hours = ", ".join(f"{h}h: {n}" for h, n in sorted((day.get("by_hour") or {}).items(), key=lambda x: int(x[0])))
+            talk = "\n".join(f"- {t.get('at', '')} ({t.get('why', '')}) they said: \"{t.get('said', '')}\" / "
+                             f"Rocky said: \"{t.get('reply', '')}\""
+                             + (f" / he did: {t['did']}" if t.get("did") else "") for t in trouble) or "- none"
+            try:
+                data = memory._first_json(ask(STUDY_PROMPT.format(
+                    self="\n".join(f"- {n['id']}: {n['text']}" for n in self_notes()) or "- nothing yet",
+                    happened=happened(date) or "- nothing kept", lessons=have, date=date, counts=_day_lines(counts), hours=hours or "none", n=len(trouble),
+                    answers=answers_line(day.get("turns") or []),
+                    trouble=talk)))
+            except Exception as e:   # no internet, no key: the counts still make a report
+                print(f"(study: the model couldn't be asked: {type(e).__name__})")   # never the words
+        clean = lambda s, n: " ".join(str(s or "").split())[:n].strip()
+        score = clean(data.get("score"), 300)
+        if score and not memory.sensitive(score):
+            report["score"] = score
+        with self.lock:
+            for text in (data.get("lessons") or [])[:3]:
+                text = clean(text, 200)
+                if not text or memory.sensitive(text) or any(memory._norm(text) == memory._norm(x["text"]) for x in self.lessons):
+                    continue
+                if memory.ENABLED:   # one place for lessons: his long memory
+                    result, note = memory.store.add(text, memory.HOUSEHOLD, source="study", kind="lesson",
+                                                    now=report["at"])
+                    if result == "kept":
+                        report["lessons"].append({"id": note["id"], "text": text, "from": date,
+                                                  "created": report["at"]})
+                    continue
+                lesson = {"id": uuid.uuid4().hex[:8], "text": text, "from": date, "created": report["at"]}
+                self.lessons.append(lesson)
+                report["lessons"].append(lesson)
+            del self.lessons[:max(0, len(self.lessons) - MAX_LESSONS)]
+            for pair in (data.get("heard_as") or [])[:3]:
+                if not isinstance(pair, dict):
+                    continue
+                heard, meant = clean(pair.get("heard"), 60), clean(pair.get("meant"), 60)
+                if not heard or not meant or memory._norm(heard) == memory._norm(meant) \
+                        or memory.sensitive(heard + " " + meant) \
+                        or any(memory._norm(heard) == memory._norm(x["heard"]) for x in self.heard_as):
+                    continue
+                item = {"id": uuid.uuid4().hex[:8], "heard": heard, "meant": meant, "from": date}
+                self.heard_as.append(item)
+                report["heard_as"].append(item)
+            del self.heard_as[:max(0, len(self.heard_as) - MAX_HEARD_AS)]
+            report["suggestions"] = [s for s in (clean(x, 240) for x in (data.get("suggestions") or [])[:2])
+                                     if s and not memory.sensitive(s)]
+            report["questions"] = []
+            for q in (data.get("questions") or [])[:2]:
+                if not isinstance(q, dict):
+                    continue
+                ask_, why = clean(q.get("ask"), 160), clean(q.get("why"), 120)
+                if not ask_ or not why or memory.sensitive(ask_ + " " + why) or _BETWEEN_THEM.search(ask_) \
+                        or any(memory._norm(ask_) == memory._norm(x["text"]) for x in self.questions):
+                    continue
+                item = {"id": uuid.uuid4().hex[:8], "text": ask_, "why": why, "from": date, "days": []}
+                self.questions.append(item)
+                report["questions"].append(item)
+            del self.questions[:max(0, len(self.questions) - MAX_QUESTIONS)]
+            report["self"] = grow(data.get("self"), date)
+            self.reports = [r for r in self.reports if r["date"] != date] + [report]
+            self.reports.sort(key=lambda r: r["date"])
+            del self.reports[:max(0, len(self.reports) - MAX_REPORTS)]
+            self._save()
+        return report
+
+    def delete(self, item_id: str) -> bool:
+        """The dashboard's delete button on a lesson or a heard-as pair."""
+        with self.lock:
+            before = len(self.lessons) + len(self.heard_as) + len(self.questions)
+            self.lessons = [x for x in self.lessons if x.get("id") != item_id]
+            self.heard_as = [x for x in self.heard_as if x.get("id") != item_id]
+            self.questions = [x for x in self.questions if x.get("id") != item_id]
+            changed = len(self.lessons) + len(self.heard_as) + len(self.questions) != before
+            if changed:
+                self._save()
+        return changed
+
+    # ── what he uses ───────────────────────────────────────────────────────
+    def prompt(self) -> str:
+        if not ENABLED:
+            return ""
+        with self.lock:
+            lessons = self.lessons[-PROMPT_LESSONS:]
+            heard = self.heard_as[-PROMPT_LESSONS:]
+            last = self.reports[-1] if self.reports else None
+        if not lessons and not heard and not last:
+            return ""
+        lines = ["", "", "What you learned from your own mistakes (you study your day each night; follow these):"]
+        lines += [f"- {x['text']}" for x in lessons]
+        if heard:
+            lines.append("- Your ears often get these wrong. When you hear the first, they very likely said the second: "
+                         + "; ".join(f"\"{x['heard']}\" = \"{x['meant']}\"" for x in heard) + ".")
+        if last:
+            lines.append(f"- Your last study note ({last['date']}): {last['score']} Say it only if someone asks how you "
+                         "did or what you learned.")
+        return "\n".join(lines)
+
+    def ask(self, now: float | None = None) -> str:
+        """A line for his prompt: one thing he'd like to ask, to get better. The oldest open question, on at most
+        ASK_DAYS days and ASK_A_DAY answers a day; then it's dropped. The caller decides whether the moment is one
+        (someone who lives here, a calm talk)."""
+        if not ENABLED:
+            return ""
+        today = time.strftime("%Y-%m-%d", time.localtime(now or time.time()))
+        with self.lock:
+            open_ = [q for q in self.questions if today in q.get("days", []) or len(q.get("days", [])) < ASK_DAYS]
+            if len(open_) != len(self.questions):
+                self.questions = open_
+                self._save()
+            if self.asked_today[0] != today:
+                self.asked_today = [today, 0]
+            if not open_ or self.asked_today[1] >= ASK_A_DAY:
+                return ""
+            q = open_[0]
+            self.asked_today[1] += 1
+            if today not in q.setdefault("days", []):
+                q["days"].append(today)
+                self._save()
+        return (f"\n- Something you'd like to know, to get better: \"{q['text']}\" (why: {q['why']}). If the talk is "
+                "relaxed and it fits, ask it once, in your own words, after answering what they asked. Never in the "
+                "middle of a task, and not if they seem busy. If they answer, keep what you learned with `memory` "
+                "(kind lesson) and don't ask again.")
+
+    def status(self) -> dict:
+        with self.lock:
+            return {"on": ENABLED, "lessons": list(self.lessons), "heard_as": list(self.heard_as),
+                    "questions": list(self.questions),
+                    "reports": self.reports[-7:]}
+
+
+day = Day()
+study = Study()

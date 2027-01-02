@@ -12,3 +12,5 @@ mediapipe==1.1.0        # what Rocky notices: faces, and hands for a wave (brain
 soco==0.33.4            # music on a Sonos speaker, over the home WiFi (brain/music.py)
 pyatv==0.18.0           # the Apple TV's remote, over the home WiFi (brain/appletv.py)
 srptools==1.0.1         # for pyatv: pairing breaks with 2.0.0
+anthropic==2.25.0       # looking things up online (brain/online.py)
+playwright==1.66.1      # his own browser (brain/browser.py); it uses the Google Chrome on this computer

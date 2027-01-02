@@ -247,7 +247,7 @@ class Voices:
             mine = next((p for n, p in self.anchors.items() if n.lower() == name.lower()), None)
         return None if mine is None else float(mine @ voice)
 
-    def is_theirs(self, name: str, voice: np.ndarray) -> bool:
+    def is_theirs(self, name: str, voice: np.ndarray, least: float = LEARN_SURE) -> bool:
         """Surely their voice, by what they recorded alone, and clearly nobody else's by anything he has."""
         with self.lock:
             if name not in self.anchors:
@@ -255,7 +255,7 @@ class Voices:
             mine = float(self.anchors[name] @ voice)
             rest = max((float(v @ voice) for have in (self.anchors, self.prints) for n, v in have.items() if n != name),
                        default=-1.0)
-        return mine >= LEARN_SURE and mine - rest >= MARGIN
+        return mine >= least and mine - rest >= MARGIN
 
     # ── getting better (who.py) ──
     def learn(self, name: str, voice: np.ndarray, now: float) -> bool:
@@ -280,7 +280,7 @@ class Voices:
         self.prints[name] = self._profile(name)
 
     def vouch(self, name: str, voice: np.ndarray, now: float) -> bool:
-        """Someone who sounds like this said "I'm <name>". Once proves nothing (a joke, a misheard name); VOUCH_TIMES
+        """Someone who sounds like this said "I'm <name>", or had <name>'s face (who.py). Once proves nothing (a joke, a misheard name); VOUCH_TIMES
         on different occasions, sounding like one person and not unlike what <name> recorded, he learns from."""
         with self.lock:
             if name not in self.anchors or float(self.anchors[name] @ voice) < MAYBE:
@@ -303,9 +303,10 @@ class Voices:
         """Someone who sounds like this said they are not <name>: drop the examples that sound just like it. What
         <name> recorded stays."""
         with self.lock:
-            since = self.learned.get(name, [])
+            since, said = self.learned.get(name, []), self.said.get(name, [])
             keep = [(v, t) for v, t in since if float(v @ voice) < DOUBT]
-            if len(keep) < len(since):
+            self.said[name] = [(v, t) for v, t in said if float(v @ voice) < DOUBT]       # (what was still to prove itself)
+            if len(keep) < len(since) or len(self.said[name]) < len(said):
                 self.learned[name] = keep
                 self.prints[name] = self._profile(name)
                 self._save_learned(name)

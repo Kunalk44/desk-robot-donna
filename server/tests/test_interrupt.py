@@ -126,8 +126,24 @@ class ListenerTests(unittest.TestCase):
             self.assertIsNone(at)
             self.assertAlmostEqual(heard.report()["delay_ms"], right, delta=40)
 
+    def test_after_a_lost_piece_he_goes_on_as_before(self):
+        """On a slow link (2027-01-01) 70 frames were missing in one answer. Each time he began to learn his voice again,
+        3 dB of it were taken away, and nobody could stop him."""
+        usual = interrupt.Echo()
+        listen(*conversation(), usual)
+        lost = [(a, a + 0.12) for a in (1.0, 1.7, 2.5, 3.1, 3.8, 4.4, 4.9)]
+        at, heard = listen(*conversation(), usual, lost=lost)
+        self.assertIsNone(at)
+        self.assertGreater(heard.report()["removed_db"], 15)
+        at, _ = listen(*conversation(over_at=5.2, over_level=0.05), usual, lost=lost)
+        self.assertIsNotNone(at)
+        self.assertLess(at, 6.4)
+
     def test_a_pause_works_right_after_sound_was_lost(self):
         """His voice can't be taken away yet then, but in a pause there's nothing to take away."""
+        p = mock.patch.object(interrupt.Listener, "_gap", lambda *a: None)      # (where the sound belongs: can't tell)
+        p.start()
+        self.addCleanup(p.stop)
         quiet = [(2.5, 3.1), (5.0, 5.6)]
         for over, stops in ((None, False), (4.6, True)):
             voice, mic = conversation(over_at=over, over_level=0.03, pauses=quiet)

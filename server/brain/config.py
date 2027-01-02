@@ -45,7 +45,9 @@ FAMILY_RAW = os.environ.get("FAMILY", "")
 # Face recognition (brain/people.py): who's in view, from photos in server/people/<name>/. All on this computer.
 # FACE_RECOGNITION=off in server/.env turns it off. Rocky greets someone he knows by name when they show up after
 # GREET_AFTER_S away (only while he's awake and not busy).
+# FACE_MODEL=sface goes back to the smaller face model (people.py).
 FACE_RECOGNITION = os.environ.get("FACE_RECOGNITION", "on").strip().lower() not in ("off", "0", "false", "no")
+FACE_MODEL = os.environ.get("FACE_MODEL", "").strip().lower()
 GREET_AFTER_S = 30 * 60
 # The first hello (brain/first_hello.py): FIRST_HELLO=<name> in server/.env gives that person (their folder's name in
 # server/people/) one special greeting, once, when you say you're ready. FIRST_HELLO_SCRIPT picks the words.
@@ -63,6 +65,7 @@ LEARN_FACES = os.environ.get("LEARN_FACES", "on").strip().lower() not in ("off",
 
 # A face he can't place (across the room it's only some 30 pixels) gets a sharp still, now and then, to tell who it is
 # (brain/closer.py). CLOSER_LOOKS=off in server/.env turns it off.
+CLOSER_LOOKS_A_MINUTE = ((65.0, 3), (70.0, 1))    # below this chip temperature, that many; above, none
 CLOSER_LOOKS = os.environ.get("CLOSER_LOOKS", "on").strip().lower() not in ("off", "0", "false", "no")
 
 # Voice recognition (brain/voices.py): who is talking, for whoever recorded their voice ("hey Rocky, learn my voice").
@@ -96,6 +99,24 @@ MODEL = os.environ.get("LLM_MODEL") or "anthropic/claude-haiku-5.5"
 # option; without it a question with a picture can come back empty); other providers get nothing.
 LLM_REASONING = False
 
+# Looking things up online (brain/online.py), with Anthropic's web search, and his own browser for longer tasks
+# (brain/browser.py). ONLINE=off in server/.env turns both off, ONLINE_BROWSER=off the browser. A search costs about 2
+# to 5 cents, a browser task about 10 to 50.
+ONLINE = os.environ.get("ONLINE", "on").strip().lower() not in ("off", "0", "false", "no")
+ONLINE_BROWSER = os.environ.get("ONLINE_BROWSER", "on").strip().lower() not in ("off", "0", "false", "no")
+ONLINE_BROWSER_SHOW = os.environ.get("ONLINE_BROWSER_SHOW", "off").strip().lower() in ("on", "1", "true", "yes")
+ONLINE_MODEL = os.environ.get("ONLINE_MODEL") or "claude-sonnet-5-6"
+ONLINE_PRICES = (2.0, 10.0, 2.5, 0.1)     # $ per million tokens of that model: read, written, cached, read from the cache
+ONLINE_SEARCH_S = 40.0                    # s for a search ...
+ONLINE_BROWSER_S = 300.0                  # ... and for a browser task,
+ONLINE_BROWSER_STEPS = 40                 # which also ends after this many turns of the model
+ONLINE_BROWSER_USD = 0.50                 # or once it has cost this much
+ONLINE_AN_HOUR = {"search": 30, "browser": 6}
+
+# The nightly study session (study.py): the model that looks back at his day and writes his lessons. One call a night,
+# so a stronger, slower model than MODEL costs little here. "" = MODEL. STUDY=off in server/.env turns the study off.
+STUDY_MODEL = os.environ.get("STUDY_MODEL") or ""
+
 # WebSocket port the robot connects to.
 PORT = 8765
 
@@ -109,13 +130,12 @@ PORT = 8765
 #                 hallucinated sounds/laughs/extra words (a known quirk of
 #                 generated speech); higher = more expressive. Fish's
 #                 defaults are 0.7 / 0.7.
-#   REPLY_MAX_SENTENCES
-#                 the prompt asks for at most this many, and the server cuts
-#                 anything past it before it's spoken (keeps voice cost down).
-#   REPLY_FULL_WORDS
-#                 fewer words than this in those sentences ("Wrong. Was kite.
-#                 Two of five.") and he may go on, to twice as many sentences.
-#                 A story or a long answer: in proportion to its own limit.
+#   REPLY_SECONDS how long an ordinary answer may take to say. The one setting
+#                 for it: the prompt asks for two short sentences of about as
+#                 many words as fit, and a sentence that would take him more
+#                 than a quarter past it isn't said (spoken.py estimates it,
+#                 numbers written out). Stories and long answers have their own
+#                 limits, in sentences, below.
 #   TTS_LEVEL     loudness the voice is held to (RMS, 0..1; see TTS_MAX_GAIN).
 #   TTS_HIGHPASS_HZ
 #                 bass cut before the speaker (24 dB/octave), 0 = off. Set for
@@ -133,8 +153,7 @@ TTS_MODEL = ""    # Fish's model (its `model` header): "" = Fish's default, "dra
 TTS_ACTING = False  # the voice model performs [directions] and <whisper>...</whisper> (Drama 3), so they're kept in
 TTS_TEMPERATURE = 0.4
 TTS_TOP_P = 0.6
-REPLY_MAX_SENTENCES = 3
-REPLY_FULL_WORDS = 30
+REPLY_SECONDS = 9.0
 REPLY_STORY_SENTENCES = 8    # when they ask for a story
 REPLY_LONG_SENTENCES = 12    # when they ask for a long one ("tell me a long story", "in detail")
 TTS_LEVEL = 0.12
@@ -248,6 +267,9 @@ TURN_PAUSE_SECONDS = 0.2
 TURN_RECHECK_SECONDS = 0.6
 TURN_MAX_SILENCE = 2.5
 TURN_THRESHOLD = 0.5
+# The model is seldom in doubt, even where someone only paused (his dull microphone makes that worse). When it is, below
+# TURN_SURE, he waits for 0.8 s of quiet in all. In one evening that was 5 of 29 sentences, the two cut short among them.
+TURN_SURE = 0.95
 # If you start talking again while Rocky is still thinking (before he speaks),
 # speech that lasts this long cancels his reply and he listens to the rest.
 CANCEL_MIN_SPEECH = 0.3
@@ -293,8 +315,10 @@ OPENERS_ASLEEP = False   # also while he's asleep: his camera then comes on brie
 OPENERS_OFF_PHRASES = ["stop starting conversations", "don't start conversations", "do not start conversations",
                        "only talk when i talk to you", "only speak when i speak to you"]
 OPENERS_ON_PHRASES = ["start conversations again", "you can start conversations", "you may start conversations"]
-HUSH_PHRASES = ["be quiet", "stop talking", "quiet please", "leave me alone", "shut up", "not now"]   # for an hour
-SLEEP_PHRASES = [        # any of these puts him to sleep until the next "hey <name>"
+HUSH_PHRASES = ["be quiet", "stop talking", "quiet please", "leave me alone", "shut up", "not now"]
+# ... asked for just that (ears.asks_quiet), he goes quiet at once, without a word, until someone says his name. He starts
+# no conversation for an hour after any sentence with one of them.
+SLEEP_PHRASES = [        # asking for any of these puts him to sleep until the next "hey <name>" (ears.asks_sleep)
     f"{_NAME} sleep",
     f"{_NAME} go to sleep",
     "go to sleep",
@@ -345,6 +369,7 @@ GESTURE_REACTIONS = True
 # Phrases, not single words: "see", "look", "watch", "who is" and "how many" alone sent a picture with "see you
 # later", "look, I had a rough day", "who is Grace?" and "how many legs does a spider have?", and he described the
 # room. He can always use his `look` ability to get a fresh picture on his own.
+# "Look at" something to buy or compare is about the internet instead (main.wants_online).
 CAMERA_WORDS = [
     # asking what he sees
     "what do you see", "what can you see", "can you see", "do you see", "what you see", "are you seeing",
@@ -446,6 +471,10 @@ FIND_OTHER = (_NO + r"(?:turn (?:all the way )?around|(?:(?:look|turn|go|check|t
               r"wrong (?:side|way|direction))(?: (?:rocky|please|now|again))*")
 # ... and these, only right after a search (main.OTHER_S): "that's not me".
 FIND_OTHER_AFTER = _NO + r"(?:not me|not there|wrong|(?:that is|that.?s|it.?s|i am|i.?m) not (?:me|there|here))(?: rocky)*"
+# "That's the TV": whoever he's looking at is on a screen (screens.py).
+THAT_IS_TV = (_NO + r"(?:(?:that is|that.?s|it.?s|this is|you.?re looking at|you are looking at|stop (?:looking|staring) at|"
+              r"(?:do not|don.?t) look at|ignore) (?:only |just )?(?:the |a |my |our )?(?:tv|t v|television|telly|screen)"
+              r"(?: screen)?)(?: (?:not (?:me|us|a person)|rocky|please|now|again))*")
 SEARCH_PROMISE = r"\b(?:search\w*|look|looking|find|finding|scan\w*|hunt\w*|seek\w*|check|checking)\b"
 SEARCH_YOU = r"\b(?:search\w*|look|looking|scan\w*|hunt\w*) (?:around )?for you\b|\bfind you(?: now| again)?$"
 SEARCH_DENIED = r"\b(?:not|no|never|cannot|can.?t|won.?t|don.?t|didn.?t|if|you find|you look|when)\b"
@@ -502,10 +531,12 @@ TRACK_LATENCY_S = 0.4      # camera -> brain delay plus servo lag, seconds (meas
 TRACK_PAN_SPEED, TRACK_PAN_ACCEL = 150.0, 450.0     # = PAN_MAX_SPEED, PAN_ACCEL
 TRACK_TILT_SPEED, TRACK_TILT_ACCEL = 160.0, 600.0   # = TILT_MAX_SPEED, TILT_ACCEL
 NECK_REST_S = 30.0         # the neck failed to turn three times in a row: only one try this often (tracker.RESTS)
-PAN_JAM_FAILS = 2          # this many times in a row ...
+PAN_JAM_FAILS = 3          # this many times in a row ...
 PAN_JAM_FROM = 40.0        # it failed to turn from this far out or further: that side ends ...
 PAN_JAM_LESS = 20.0        # ... this many deg before that spot ...
-PAN_JAM_S = 1800.0         # ... for this long
+PAN_JAM_S = 120.0          # ... for this long, or until someone says his name or where to turn (the people may be there,
+                           # and the camera alone can be wrong: 2027-01-01 half an hour of it kept him from the sofa)
+DIRECTION_HOLD_S = 60.0    # told where to turn he stays there this long: he doesn't look for whoever talks meanwhile
 
 # Facing whoever talks to him (finder.py): spoken to and no one he knows in view, he looks round until he finds them,
 # then stays on them. Off until switched on: Settings > Vision, or "look at us when we talk".

@@ -13,7 +13,7 @@ from unittest import mock
 import numpy as np
 
 from brain import config, ears, main
-from brain.ears import CHUNK_SECONDS, Ears, Segmenter, addressed, almost_his_name, called_by_name, crowd_gate, like_his_name
+from brain.ears import CHUNK_SECONDS, Ears, Segmenter, addressed, almost_his_name, called_by_name, clear_request, crowd_gate, like_his_name
 from brain.music import Sonos
 from brain.turn import VAD_CHUNK
 from tests.test_nearby import ConversationTests as Conversation
@@ -341,6 +341,43 @@ class StayingUpTests(Conversation):
                         self.assertEqual(self.asked(), ["what's nine times nine?" if text.startswith("Rocky,") else text]
                                          if wakes else [], (text, show))
 
+    def test_a_faint_name_after_other_words_does_not_wake_him(self):
+        """2026-12-31, 1:15 at night: "I'm Alex. Rocky." at 0.0036, and then he answered a remark."""
+        for text, level, show, wakes in (("I'm Alex. Rocky.", 0.0036, False, False), ("I'm Alex. Rocky.", 0.0088, False, True),
+                                         ("I'm Alex. Rocky.", 0.0088, True, False), ("Pause the TV. Rocky.", 0.0036, False, True),
+                                         ("Rocky.", 0.0036, False, True), ("Rocky, pause.", 0.0036, True, True)):
+            with mock.patch.multiple(main, look_at_tv=mock.AsyncMock(return_value=show), _over_show=show, awake_until=0.0,
+                                     _weak_at=-1e9), mock.patch.object(main.ears, "source", "robot"):
+                self.hear(text, level)
+                self.assertEqual(main.awake_until > 0, wakes, (text, level, show))
+
+    def test_a_faint_name_not_found_again_does_not_wake_him(self):
+        for doubt, awake_until, wakes in ((True, 0.0, False), (False, 0.0, True), (True, time.time() + 60, True)):
+            self.model.reset_mock()
+            fake = mock.Mock(spec=Ears, source="robot", hearing=False, transcribing=False)
+            fake.name_in_doubt.return_value, fake.background.return_value, fake.talk.return_value = doubt, 0.003, (1.0, 0.9)
+            with mock.patch.multiple(main, ears=fake, awake_until=awake_until, _called_at=0.0, _weak_at=-1e9,
+                                     look_at_tv=mock.AsyncMock(return_value=False)):
+                self.hear("Rocky, what's nine times nine?", 0.004)
+                self.assertEqual(self.asked(), ["what's nine times nine?"] if wakes else [], (doubt, awake_until))
+
+    def test_after_a_faint_name_only_a_request_counts(self):
+        for call, level, said, answers in (("Rocky.", 0.0036, "It's late.", False), ("Rocky.", 0.0036, "What time is it?", True),
+                                           ("Rocky.", 0.0036, "Turn off the lights.", True), ("Rocky.", 0.0036, "गाना बजाओ", True),
+                                           ("Rocky.", 0.0088, "It's late.", True), ("Hey Rocky.", 0.0036, "It's late.", True)):
+            self.model.reset_mock()
+            with mock.patch.multiple(main, awake_until=0.0, _weak_at=-1e9, _called_at=0.0, look_at_tv=mock.AsyncMock(return_value=False)), \
+                    mock.patch.object(main.ears, "source", "robot"):
+                self.hear(call, level)
+                self.hear(said, level * 0.7, later=4)
+                self.assertEqual(self.asked()[-1:] == [said], answers, (call, level, said))
+
+    def test_clear_requests(self):
+        for text in ("What time is it", "Okay, play some jazz", "Can you help me?", "I want some music", "And turn it down", "I'm home"):
+            self.assertTrue(clear_request(text), text)
+        for text in ("It's late.", "I'm Alex.", "Thank you.", "We should sleep.", "Yeah, good point."):
+            self.assertFalse(clear_request(text), text)
+
     def test_go_to_sleep_while_he_thinks(self):
         async def go():
             main.heard = asyncio.Queue()
@@ -361,6 +398,8 @@ class SleepSticksTests(unittest.TestCase):
             pcm = []
 
             def __init__(self, *a): self.text = text
+            passed = False
+
             def think_and_speak(self, *a): pass
 
             async def play(self, interruptible):

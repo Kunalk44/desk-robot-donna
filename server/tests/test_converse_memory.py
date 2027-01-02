@@ -20,7 +20,7 @@ ANN, ZED = np.eye(voices.SIZE, dtype=np.float32)[:2]
 
 
 class FakeReply:
-    text, pcm = "Answer: yes.", []
+    text, pcm, passed = "Answer: yes.", [], False
 
     def __init__(self, loop, tl):
         pass
@@ -87,6 +87,34 @@ class ConverseTests(unittest.TestCase):
             memory.context.speaker = None
         FakeReply.meanwhile = staticmethod(meanwhile)
         self.assertEqual(self.ask(ANN)[0], "Ann")
+
+    def test_talk_that_was_not_for_him_is_not_remembered_and_does_not_keep_him_up(self):
+        with mock.patch.object(FakeReply, "passed", True), mock.patch.object(FakeReply, "text", ""), \
+                mock.patch.object(main, "_unsure", True), mock.patch.object(main, "_doubts", 1):
+            before = len(self.notebook.turns)
+            self.assertTrue(asyncio.run(main.converse("the other one of", spoken_at=time.time() - 3)))
+            self.assertEqual((len(self.notebook.turns), main.awake_until, main._doubts), (before, 0.0, 0))
+
+    def test_half_a_request_gets_two_words_but_not_again_and_again(self):
+        with mock.patch.object(FakeReply, "passed", True), mock.patch.object(FakeReply, "text", ""), \
+                mock.patch.object(main, "_unsure", True), mock.patch.object(main, "_reply_until", 0.0), \
+                mock.patch.object(main, "_again_at", 0.0), mock.patch.object(main, "say", mock.AsyncMock()) as say:
+            for text, count in (("You can't just walk out on them, Felix.", 0), ("The car left the garage at nine.", 0),
+                                ("Turn the, um, the living room", 1), ("What time does the", 1)):
+                asyncio.run(main.converse(text, spoken_at=time.time() - 3))
+                self.assertEqual(say.call_count, count, text)
+            self.assertGreater(main._reply_until, time.time())
+            main._again_at -= main.AGAIN_EVERY_S + 1
+            asyncio.run(main.converse("What time does the", spoken_at=time.time() - 3))
+            self.assertEqual(say.call_count, 2)
+
+    def test_his_question_waits_for_its_answer_unless_he_was_guessing(self):
+        for guessing, unsure, replies, waits in ((False, False, 0, True), (True, False, 1, True), (True, True, 1, False),
+                                                 (True, False, 3, False)):
+            with mock.patch.multiple(main, _guessing=guessing, _unsure=unsure, _replies=replies, _reply_until=0.0, _over_show=False), \
+                    mock.patch.object(FakeReply, "text", "Good. What you cook, question?"):
+                self.ask(ANN)
+                self.assertEqual(main._reply_until > time.time() + 10, waits, (guessing, unsure, replies))
 
     def test_the_conversation_can_be_summarized(self):
         self.ask(ANN)
