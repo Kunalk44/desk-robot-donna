@@ -54,7 +54,7 @@ MAX_REPORTS = 30
 ENABLED = memory.ENABLED and (os.environ.get("LEARN") or "").strip().lower() not in ("off", "0", "false", "no")
 # Which learned things act, not only watch. Unset: the two that can only make him quieter (shorter answers, fewer
 # questions of his own). "for_him" decides whether he answers at all, so it acts only when listed here by hand.
-LIVE = {t.strip() for t in (os.environ["LEARN_LIVE"] if "LEARN_LIVE" in os.environ else "answer_length,ask_today"
+LIVE = {t.strip() for t in (os.environ["LEARN_LIVE"] if "LEARN_LIVE" in os.environ else "answer_length,ask_today,speak_mind"
                             ).split(",") if t.strip()}
 USUAL_HEAD_START = 4      # today's way starts as if it had gone well this many times: change comes in small steps
 
@@ -503,6 +503,89 @@ class Length:
         return what
 
 
+_ANNOYED = re.compile(
+    r"\b(?:(?:stop|enough|quit|no more)\b.{0,20}\bopinions?|keep (?:your|the) (?:opinions?|views?) to yourself|"
+    r"(?:didn'?t|did not|nobody|no one) ask(?:ed)?(?: for)? (?:you|your opinion|what you think)|"
+    r"(?:that'?s|that is|you'?re|you are|it'?s|getting|so) (?:really |very |a bit |kind of )?annoying|"
+    r"too (?:many|much) opinions?|not (?:asking|interested in) (?:what you think|your opinion))\b", re.IGNORECASE)
+
+
+class Opinions:
+    """When to say what he thinks without being asked. He may (they said so); whether a moment is one for it he
+    learns from what comes next, per person and kind of thing asked: they go on talking = it went well; he's talked
+    over or told to be quiet = it didn't. Told that it's annoying, he keeps his views to himself for HUSH_S and that
+    counts three times against it. At most one answer in EVERY carries the invitation, so he never does it each time.
+    He only gets a line in his prompt: what he then says is his own. Whether he really voiced a view isn't known, so
+    the invitation is what's scored."""
+
+    NAME = "speak_mind"
+    EVERY = 4                 # answers between two invitations, at least
+    HUSH_S = 24 * 3600.0      # after "that's annoying"
+    SAY = ("One of your own views may fit what was just said. If one does, add it in one short sentence, unasked, "
+           "kindly, and without flattering. If none fits, say nothing of the kind.")
+    KEEP = "Keep your own views to yourself in this answer, unless you are asked for them."
+
+    def __init__(self, bandit: Bandit) -> None:
+        self.bandit = bandit
+        self.lock = threading.Lock()
+        self.next_up: str | None = None                 # the situation of the answer being thought up
+        self.chosen: tuple[str, str] | None = None      # (situation, "say" | "keep") of that answer
+        self.waiting: tuple[str, str, float, bool] | None = None
+        self.since = self.EVERY                         # answers since the last invitation
+        self.hush_until = 0.0
+
+    @property
+    def live(self) -> bool:
+        return ENABLED and self.NAME in LIVE
+
+    def asked(self, who: str | None, what: str) -> None:
+        with self.lock:
+            self.next_up, self.chosen = f"{(who or 'someone').lower()}|{what}", None
+
+    def hint(self, has_views: bool = True, now: float | None = None) -> str:
+        """The line for this answer's prompt ("" = nothing to add). Asked several times for one answer, it says the
+        same each time."""
+        with self.lock:
+            up, chosen = self.next_up, self.chosen
+            hushed = (now or time.time()) < self.hush_until
+            due = self.since >= self.EVERY
+        if up is None or not self.live or not has_views:
+            return ""
+        if chosen is None:
+            pick = "keep" if hushed or not due else self.bandit.choose(up, ["keep", "say"], usual="say")
+            with self.lock:
+                self.chosen = chosen = (up, pick)
+        return self.SAY if chosen[1] == "say" else self.KEEP
+
+    def said(self, stopped: bool, now: float | None = None) -> None:
+        with self.lock:
+            if self.chosen is not None:
+                self.waiting = (*self.chosen, now or time.time(), bool(stopped))
+                self.since = 0 if self.chosen[1] == "say" else self.since + 1
+            self.next_up = self.chosen = None
+
+    def then(self, question: str | None, now: float | None = None) -> str | None:
+        """What came next settles the last answer. Returns "annoyed" when they said it's too much."""
+        now = now or time.time()
+        with self.lock:
+            w, self.waiting = self.waiting, None
+        if question and _ANNOYED.search(question):
+            with self.lock:
+                self.hush_until = now + self.HUSH_S
+            situation = w[0] if w else None
+            for _ in range(3 if situation else 0):
+                self.bandit.reward(situation, "say", False)
+            return "annoyed"
+        if w is None:
+            return None
+        what = reaction(question, w[3], now - w[2])
+        if what in ("follow_up", "more"):
+            self.bandit.reward(w[0], w[1], True)
+        elif what in ("cut_off", "quiet"):
+            self.bandit.reward(w[0], w[1], False)
+        return what                                      # silence proves nothing either way
+
+
 # ── unsupervised ──────────────────────────────────────────────────────────────
 
 class Groups:
@@ -545,8 +628,9 @@ FOR_HIM = ["pictures", "with_face", "turned", "turned_share", "level_over_room",
 for_him = Task("for_him", FOR_HIM)
 ask_today = Bandit("ask_today")          # knowing.py: is now a good moment for a get-to-know question?
 length = Length(Bandit("answer_seconds")) # how long an answer may take to say, per person and kind of thing asked
+mind = Opinions(Bandit(Opinions.NAME))   # when to say what he thinks, unasked
 TASKS = [for_him]
-BANDITS = [ask_today, length.bandit]
+BANDITS = [ask_today, length.bandit, mind.bandit]
 
 
 def load(folder: Path | None = None) -> None:

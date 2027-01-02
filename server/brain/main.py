@@ -1000,6 +1000,7 @@ async def fall_asleep() -> None:
     global times_put_to_sleep
     times_put_to_sleep += 1
     study.day.slept()            # (nothing asked since he woke: a wake by mistake, for tonight's study)
+    learning.mind.then(None)
     study.day.then(learning.length.then(None) or "silence")
     if dancer is not None:
         dancer.stop()
@@ -2971,6 +2972,17 @@ def clip_speaker(spoken_at: float, asked_by: str | None) -> tuple[str | None, st
     return None, ""
 
 
+def speak_mind() -> str:
+    """A line for this answer: may he say what he thinks, unasked? (learning.Opinions: learned from how it's met.)
+    Only once he has views of his own (memory notes of kind "self"). Never raises."""
+    try:
+        own = memory.store.select(about=memory.ROCKY, kind="self") if memory.ENABLED else []
+        line = learning.mind.hint(bool(own))
+        return f"\n\n{line}" if line else ""
+    except Exception:
+        return ""
+
+
 def keep_clip(spoken_at: float | None, asked_by: str | None, question: str) -> None:
     """The sound of a sentence he answered: kept if he knows whose it is and they live here; held a little while if
     not, for a sure sentence in the same voice; else dropped (clips.py). Never raises."""
@@ -3274,8 +3286,10 @@ async def converse(question: str, ended_at: float | None = None, heard_at: float
     memory.context.speaker = asked_by       # whose memories he may use in this reply
     if spoken_at is not None:               # what the last answer met with, and how long this one may be (learning.py)
         met = learning.length.then(question)
+        learning.mind.then(question)            # ... and whether saying what he thinks went down well (learning.Opinions)
         study.day.then(learning.reaction(question, False, time.time() - _answered_at) if met is None else met)
         learning.length.asked(asked_by, learning.kind(question, bool(clear_request(question))), config.REPLY_SECONDS)
+        learning.mind.asked(asked_by, learning.kind(question, bool(clear_request(question))))
     memory.context.in_view = [n for n in people.recognizer.here() if not people.recognizer.hides(n)]
     notes = " ".join(n for n in (faces_note, voice_note, personality.language_note(question), notes,
                                   devices.unclear(question), online.hint(question) if not camera_wanted else "") if n)
@@ -3303,6 +3317,7 @@ async def converse(question: str, ended_at: float | None = None, heard_at: float
             body.quiet()
     if not finished:
         if getattr(reply, "stopped", False):
+            learning.mind.said(True)
             learning.length.said(True)      # talked over: that counts against the length this answer had
         print("  (you said something first: no hello)" if hello else
               "  (you kept talking — Rocky will hear the rest and answer once)")
@@ -3341,6 +3356,7 @@ async def converse(question: str, ended_at: float | None = None, heard_at: float
             "limit": learning.length.chosen[1] if learning.length.chosen else None},
             calls=list(c) if isinstance(c := getattr(brain, "calls_made", None), list) else [])
         learning.length.said(getattr(reply, "stopped", False))
+        learning.mind.said(getattr(reply, "stopped", False))
         learning.for_him.outcome(True)                          # (if taking it up was his own call: it was right)
         # its sound, to learn from: only said to him, by someone he's sure of who lives here (clips.py)
         keep_clip(spoken_at, asked_by, question)
@@ -4807,7 +4823,7 @@ async def main() -> None:
             {"home", "home_device"} if devices.controller.wanted() and (
                 home.about_home(n := normalize(eyes.last_heard or "")) or devices.about_one(n)) else set()),
         extra_prompt=lambda: first_hello.persona() + memory.store.prompt(memory.context) + knowing.ability.hint()
-        + study.study.prompt() + habits.store.prompt(memory.context))
+        + study.study.prompt() + habits.store.prompt(memory.context) + speak_mind())
     if learning.ENABLED:
         brain.seconds_limit = learning.length.limit      # how long an answer may take to say, learned (learning.py)
     tracker = Tracker(eyes, lambda p, t, on: loop.call_soon_threadsafe(head_moves.put_nowait, (p, t, on)))

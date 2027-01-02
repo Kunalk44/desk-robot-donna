@@ -278,3 +278,63 @@ class Grouping(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SayingWhatHeThinks(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.mind = learning.Opinions(Bandit("speak_mind", Path(self.dir.name), seed=3))
+        for p in (mock.patch.object(learning, "LIVE", {"speak_mind"}), mock.patch.object(learning, "ENABLED", True)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def answer(self, then=None, stopped=False, at=1000.0, who="Alex"):
+        self.mind.asked(who, "chat")
+        line = self.mind.hint(True, now=at)
+        self.mind.said(stopped, now=at)
+        return line, (self.mind.then(then, now=at + 5) if then is not None or stopped else None)
+
+    def test_without_views_of_his_own_there_is_nothing_to_say(self):
+        self.mind.asked("Alex", "chat")
+        self.assertEqual(self.mind.hint(False), "")
+
+    def test_one_answer_says_the_same_however_often_it_is_asked(self):
+        self.mind.asked("Alex", "chat")
+        self.assertEqual(len({self.mind.hint(True) for _ in range(5)}), 1)
+
+    def test_never_two_answers_in_a_row(self):
+        with mock.patch.object(self.mind.bandit, "choose", return_value="say"):
+            lines = [self.answer()[0] for _ in range(10)]
+        said = [i for i, line in enumerate(lines) if line == self.mind.SAY]
+        self.assertEqual(said, [0, 5])
+        self.assertTrue(all(line == self.mind.KEEP for i, line in enumerate(lines) if i not in said))
+
+    def test_told_it_is_annoying_he_keeps_them_to_himself_for_a_day(self):
+        with mock.patch.object(self.mind.bandit, "choose", return_value="say"):
+            self.assertEqual(self.answer("Rocky, stop with the opinions")[1], "annoyed")
+            for i in range(8):
+                self.assertEqual(self.answer(at=2000.0 + i)[0], self.mind.KEEP)
+            self.assertEqual(self.answer(at=1005.0 + self.mind.HUSH_S + 10)[0], self.mind.SAY)
+        rate, n = self.mind.bandit.rate("alex|chat", "say")
+        self.assertEqual((rate, n), (0.0, 3))
+
+    def test_what_counts_as_annoyed(self):
+        for said in ("that's annoying", "nobody asked you", "I didn't ask for your opinion", "enough opinions for today",
+                     "keep your opinions to yourself"):
+            self.assertTrue(learning._ANNOYED.search(said), said)
+        for said in ("what's your opinion on jazz", "the neighbours are annoying me", "ask Sandra what she thinks"):
+            self.assertFalse(learning._ANNOYED.search(said), said)
+
+    def test_going_on_talking_counts_for_it_and_being_talked_over_against(self):
+        with mock.patch.object(self.mind.bandit, "choose", return_value="say"):
+            self.answer("ha, why do you think so?")
+            self.assertEqual(self.mind.bandit.rate("alex|chat", "say"), (1.0, 1))
+            self.mind.since = self.mind.EVERY
+            self.answer(stopped=True)
+        self.assertEqual(self.mind.bandit.rate("alex|chat", "say"), (0.5, 2))
+
+    def test_off_means_no_line(self):
+        with mock.patch.object(learning, "LIVE", set()):
+            self.mind.asked("Alex", "chat")
+            self.assertEqual(self.mind.hint(True), "")
