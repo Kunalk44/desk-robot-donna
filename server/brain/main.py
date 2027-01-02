@@ -61,7 +61,7 @@ from .dance import Dancer, length as dance_length
 from .thinking import Interrupted, RobotBrain, from_us
 from .ears import BrightVAD, GOES_ON_LEVEL, GOES_ON_S, WEAK_NAME, Ears, addressed, almost_his_name, asks_quiet, asks_sleep, clear_request, clock, crowd_gate
 from .ears import like_his_name, normalize, strip_wake_word, told_to_others
-from .eyes import Eyes, rotate_jpeg, upright
+from .eyes import Eyes, rotate_jpeg, smaller, upright
 from . import closer, neck_trials, places
 from .finder import Finder
 from .places import Places
@@ -1507,7 +1507,7 @@ async def remember_face_ability(args: dict) -> tuple:
         return ("Face recognition isn't running yet, so you can't learn faces right now. Say so.", None)
     kept, why = await learn_face(name, relation)
     if kept:
-        return (f"Done: you now know {name}'s face. Tell them, short.", None)
+        return (f"Done: {kept} picture{'s' if kept > 1 else ''} of {name}'s face kept. Tell them, short.", None)
     return ({"camera": "Nothing saved: your camera has no picture right now. Say so.",
              "none": f"Nothing saved: no face was turned to you. Ask {name} to look right at you and try again.",
              "several": f"Nothing saved: more than one face was looking at you. Ask that only {name} looks at you, and "
@@ -2307,9 +2307,11 @@ async def request_snapshot(force: bool = False) -> None:
         return
     snapshot_asked_at = time.time()
     snapshot_arrived.clear()
+    size = config.SNAPSHOT_SIZE
     if tracker is not None:
-        tracker.closer.spent(snapshot_asked_at)
-    await send_to_robot({"type": "snapshot", "size": config.SNAPSHOT_SIZE})
+        size = tracker.closer.size(snapshot_asked_at) or size      # (a face he can't place: let this one tell him)
+        tracker.closer.spent(snapshot_asked_at, size)
+    await send_to_robot({"type": "snapshot", "size": size})
 
 
 def on_snapshot(jpeg: bytes) -> None:
@@ -2320,6 +2322,8 @@ def on_snapshot(jpeg: bytes) -> None:
         tracker.closer.arrived(jpeg)       # who's in it (closer.py), whatever it was taken for
     if snapshot_asked_at <= snapshot[1]:
         return                             # nobody asked for one to show the model
+    if config.SNAPSHOT_SIZE != closer.SIZE:
+        jpeg = smaller(jpeg)               # (the model needs no more than it got before)
     snapshot = (rotate_jpeg(jpeg, config.CAMERA_ROTATE, config.CAMERA_MIRROR), time.time())
     snapshot_arrived.set()
 
@@ -2329,9 +2333,14 @@ def ask_closer_look(size: str) -> None:
     asyncio.run_coroutine_threadsafe(send_to_robot({"type": "snapshot", "size": size}), main_loop)
 
 
+def cooling_down() -> bool:
+    """He's resting because he got too hot (brain/cooling.py, if this version has it)."""
+    return bool(getattr(globals().get("cooling"), "active", False))
+
+
 def closer_look_allowed() -> bool:
     """Not while anyone speaks: sending a still holds up the sound for a moment, his voice and theirs."""
-    return (robot_socket is not None and not speaking_now() and not thinking and not camera_pace.hot
+    return (robot_socket is not None and not speaking_now() and not thinking and not camera_pace.hot and not cooling_down()
             and not (ears is not None and (ears.hearing or ears.transcribing))
             and (time.time() < awake_until or facing_someone() or (finder is not None and finder.active))
             and not (dancer is not None and dancer.dancing) and time.time() - snapshot_asked_at > 1.5)
@@ -2339,6 +2348,8 @@ def closer_look_allowed() -> bool:
 
 def closer_look_budget() -> int:
     """How many sharp stills a minute: they warm him."""
+    if cooling_down():
+        return 0
     warm = eyes.temperature or 0.0
     return next((n for below, n in config.CLOSER_LOOKS_A_MINUTE if warm < below), 0)
 
@@ -2386,7 +2397,7 @@ async def best_picture(since: float | None = None, wait: float = 1.0) -> bytes |
         if snapshot[1] < since:
             if snapshot_asked_at < since:
                 await request_snapshot(force=True)
-            end = time.time() + wait
+            end = time.time() + wait + (0.5 if tracker is not None and tracker.closer.size(time.time()) else 0.0)  # (bigger)
             while snapshot[1] < since and time.time() < end:
                 try:
                     await asyncio.wait_for(snapshot_arrived.wait(), max(0.01, end - time.time()))
@@ -2466,7 +2477,7 @@ def turn_ended() -> None:
     he's awake, and within the minute's few (closer.py): it warms him, and most of what he hears isn't about seeing.
     Asleep, or without one to spare, a question about seeing asks for its own once the words are known (best_picture)."""
     now = time.time()
-    if now < awake_until and not focus.active and tracker is not None and tracker.closer.spare(now):
+    if now < awake_until and not focus.active and not cooling_down() and tracker is not None and tracker.closer.spare(now):
         asyncio.ensure_future(request_snapshot(force=True))
 
 

@@ -1042,9 +1042,12 @@ class Tracker:
         pan, tilt = (m.head if rested else m.head_at(seen_at - late) for m in (self.motion["pan"], self.motion["tilt"]))
         return self._off_screen(img, rows, (pan, tilt), rested, now)
 
+    _seemed = False          # in the last picture judged, a face was on a screen or seemed to be
+
     def _off_screen(self, img, rows, head: tuple[float, float], rested: bool, now: float) -> list:
         try:
             on = self.screens.judge(img, [tuple(float(v) for v in r[:4]) for r in rows], head, rested, now)
+            self._seemed = any(on)
             for k, r in enumerate(rows):
                 if on[k] and self.people is not None and self.people.knows(img, r):
                     on[k] = False
@@ -1084,6 +1087,7 @@ class Tracker:
                      and pan.rested(got[1] - STILL_S) and tilt.rested(got[1] - STILL_S), now)] if not self.walking else None
             found = [(r, c) for r, c in found if there is None or id(r) in there]
             boxes = [tuple(int(v) for v in row[:4]) for row, _ in found]
+            cut = lambda b: b[0] <= 2 or b[1] <= 2 or b[0] + b[2] >= w - 2 or b[1] + b[3] >= h - 2
             faces = [self._face(b, w, h, pan.head, tilt.head) for b in boxes]
             unsure = [len(row) > 14 and row[14] < FACE_SURE for row, _ in found]     # perhaps no face at all ...
             if any(unsure):          # ... then it only counts where someone is, or as someone he knows
@@ -1100,7 +1104,7 @@ class Tracker:
                    for c, to in zip(cutouts, facing)]
             sizes = [min(b[2:]) for b in boxes]
             self.people.still([(n, score, second, px, f, to) for (n, score, second, f, k), px, to
-                               in zip(who, sizes, facing) if k], len(found), now)
+                               in zip(who, sizes, facing) if k], len(found), now, rested and not self._seemed)
             if rested:
                 self.closer.judged(faces, [(n, k > 0 and nobody(score, px, to)) for (n, score, _, _, k), px, to
                                            in zip(who, sizes, facing)], now)
@@ -1115,8 +1119,9 @@ class Tracker:
                     best.box = tuple(int(v * small) for v in best.box)
                     self.recognized = now, best
             say(f"closer look ({w}x{h}, light {img.mean():.0f}): " + (", ".join(
-                f"{n or 'can not tell'} ({score:.2f}, {px} px, {'facing' if to else 'turned away'}, {k} together)"
-                for (n, score, _, _, k), px, to in zip(who, sizes, facing)) or "no face"))
+                f"{n or 'can not tell'} ({score:.2f}, {px} px, {'facing' if to else 'turned away'}, {k} together"
+                f"{'' if f is None or f.any() else ', unclear'}{', at the edge' if cut(b) else ''})"
+                for (n, score, _, f, k), px, to, b in zip(who, sizes, facing, boxes)) or "no face"))
         except Exception as e:   # never let recognition stop the head following you
             say(f"closer look: {e}")
 
