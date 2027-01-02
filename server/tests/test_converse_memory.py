@@ -29,7 +29,7 @@ class FakeReply:
         FakeReply.saw = memory.context.speaker      # whose memories the reply could use
         FakeReply.meanwhile()
 
-    async def play(self, interruptible):
+    async def play(self, interruptible, hold_off=True):
         return True
 
 

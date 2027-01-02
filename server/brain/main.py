@@ -2031,13 +2031,14 @@ class SpokenReply:
     async def _next(self) -> bytes | None:
         return await self.loop.run_in_executor(None, self.audio.get)
 
-    async def play(self, interruptible: bool = True) -> bool:
+    async def play(self, interruptible: bool = True, hold_off: bool = True) -> bool:
         """Send the audio to the speaker as it arrives. Until the first audio
         is ready the human can cancel the whole reply by talking again;
         returns False in that case. Once Rocky is speaking the mic is muted
         (his voice would trigger it) and he finishes what he's saying, unless
-        interrupt.py hears someone over him (stop_talking)."""
+        interrupt.py hears someone over him (stop_talking). Without hold_off talk can't cancel it before he speaks."""
         self.interruptible = interruptible
+        interruptible = interruptible and hold_off
         get = asyncio.ensure_future(self._next())
         while not get.done():
             if interruptible and (_goes_on() or not _over_show and (speech_started.is_set() or (ears is not None and ears.talking))):
@@ -2352,6 +2353,7 @@ _last_said: tuple[float, float] | None = None    # when the sentence he's answer
 
 
 JOINS, JOINS_SHOW = 3, 1     # so many pauses in one question, without and with the Apple TV on: a show never stops talking
+JOIN_LAST_S = 8.0            # ... and after this long and two pauses he answers, whoever is still talking (a room full of people never stops)
 JOIN_WAIT_SHOW_S = 6.0       # ... and there he waits this long at most for the rest
 TV_VOICE = 0.23              # 95% of TV voices were less like someone from the home than this
 
@@ -3337,12 +3339,13 @@ async def gesture_seen(name: str) -> None:
 
 
 async def converse(question: str, ended_at: float | None = None, heard_at: float | None = None,
-                   interruptible: bool = True, keep_up: bool = True, spoken_at: float | None = None,
+                   interruptible: bool = True, hold_off: bool = True, keep_up: bool = True, spoken_at: float | None = None,
                    hello: bool = False) -> bool:
     """Ask the brain, show the face, and speak the answer as it forms.
     Returns False if the human started talking again before Rocky spoke
     (the reply was dropped and the question is still open). Not
     interruptible: focus mode's lines, which talk nearby doesn't cancel.
+    hold_off: whether talk before his first sound makes him wait for the rest.
     keep_up: he listens for AWAKE_SECONDS after it (unless he was put to sleep meanwhile).
     spoken_at: when the turn that asked began, so he can tell whose voice it was.
     hello: to someone who just came into view; anything you say goes first (_question_first)."""
@@ -3419,7 +3422,7 @@ async def converse(question: str, ended_at: float | None = None, heard_at: float
     global thinking
     thinking = True
     try:
-        finished = await reply.play(interruptible)
+        finished = await reply.play(interruptible, hold_off)
     except Exception as e:  # a speaker hiccup shouldn't kill the server
         print(f"(could not speak: {e})")
         finished = True
@@ -4847,7 +4850,7 @@ async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
 async def _answer(question: str, ended_at: float, heard_at: float, started_at: float, named: bool) -> None:
     global awake_until, _unsure, _last_said
     asked_at = first = started_at
-    joins = 0
+    asked_end, joins = ended_at, 0
     if unfinished := _UNFINISHED.search(normalize(question)) is not None:
         print("  (that isn't the whole of it: waiting for the rest)")
     finished = not unfinished and await converse(question, ended_at, heard_at, keep_up=named, spoken_at=started_at)
@@ -4888,7 +4891,9 @@ async def _answer(question: str, ended_at: float, heard_at: float, started_at: f
         eyes.last_heard = question
         if named:
             awake_until = max(awake_until, time.time() + config.AWAKE_SECONDS)
-        finished = await converse(question, ended_at, heard_at, keep_up=named, spoken_at=started_at)
+        # (four times in a row, 20 s in all, a lively room kept him from answering: Jan 1 2027)
+        last = not _over_show and joins >= 2 and ended_at - asked_end >= JOIN_LAST_S
+        finished = await converse(question, ended_at, heard_at, keep_up=named, spoken_at=started_at, hold_off=not last)
 
 
 async def console_loop() -> None:
