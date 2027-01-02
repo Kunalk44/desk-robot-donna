@@ -401,3 +401,42 @@ class WhoHeBecomes(unittest.TestCase):
                 {"text": "The day before.", "at": day - 86400}]
         with mock.patch.object(study.memory.store, "summaries", rows):
             self.assertEqual(study.happened("2027-01-01"), "- They played a quiz with him.")
+
+
+class AsksToGetBetter(Base):
+    def night(self, questions):
+        self.day.turn("Alex", "lamp boil", "Lamp is blue now.", now=NOON)
+        return self.study.run(lambda prompt: json.dumps({"score": "ok", "questions": questions}), "2027-01-04", now=NEXT_4AM)
+
+    def test_the_night_leaves_a_question_and_he_may_ask_it_by_day(self):
+        r = self.night([{"ask": "When you say cozy, do you want music too?", "why": "so cozy mode does what you mean"}])
+        self.assertEqual(len(r["questions"]), 1)
+        line = self.study.ask(now=NEXT_4AM)
+        self.assertIn("do you want music too", line)
+        self.assertIn("kind lesson", line)
+
+    def test_at_most_two_a_night_and_none_without_a_reason_or_about_them(self):
+        r = self.night([{"ask": "Is this too long?"}, {"ask": "Do you two argue a lot?", "why": "to know"},
+                        {"ask": "One?", "why": "a"}, {"ask": "Two?", "why": "b"}, {"ask": "Three?", "why": "c"}])
+        self.assertEqual(r["questions"], [])      # only the first two are read, and both are refused
+        r = Study(self.folder)
+        r.load()
+        self.assertEqual(r.questions, [])
+
+    def test_only_a_few_answers_a_day_carry_it(self):
+        self.night([{"ask": "Are my answers too long in the evening?", "why": "to fit the moment"}])
+        lines = [self.study.ask(now=NEXT_4AM) for _ in range(6)]
+        self.assertEqual(sum(bool(x) for x in lines), study.ASK_A_DAY)
+
+    def test_after_two_days_he_lets_it_go(self):
+        self.night([{"ask": "Are my answers too long in the evening?", "why": "to fit the moment"}])
+        day = 86400
+        self.assertTrue(self.study.ask(now=NEXT_4AM))
+        self.assertTrue(self.study.ask(now=NEXT_4AM + day))
+        self.assertEqual(self.study.ask(now=NEXT_4AM + 2 * day), "")
+        self.assertEqual(self.study.status()["questions"], [])
+
+    def test_a_question_can_be_deleted(self):
+        r = self.night([{"ask": "Are my answers too long in the evening?", "why": "to fit the moment"}])
+        self.assertTrue(self.study.delete(r["questions"][0]["id"]))
+        self.assertEqual(self.study.ask(now=NEXT_4AM), "")
