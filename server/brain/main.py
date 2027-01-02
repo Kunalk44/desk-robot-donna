@@ -2974,7 +2974,10 @@ def clip_speaker(spoken_at: float, asked_by: str | None) -> tuple[str | None, st
 
 def speak_mind() -> str:
     """A line for this answer: may he say what he thinks, unasked? (learning.Opinions: learned from how it's met.)
-    Only once he has views of his own (memory notes of kind "self"). Never raises."""
+    Only once he has views of his own (memory notes of kind "self"). Not when he only guesses that this was said to him:
+    then he may say nothing at all, and a view on a show's talk is the last thing wanted. Never raises."""
+    if _unsure:
+        return ""
     try:
         own = memory.store.select(about=memory.ROCKY, kind="self") if memory.ENABLED else []
         line = learning.mind.hint(bool(own))
