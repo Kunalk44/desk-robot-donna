@@ -300,6 +300,25 @@ class MemoryLessons(Base):
         self.assertNotIn("Say less at night", (self.folder / "study" / study.LESSONS).read_text())
 
 
+class GrowsIntoMemory(Base):
+    """The night's lines about himself, through memory.py's real page (kind "self")."""
+
+    def test_new_and_changed_lines(self):
+        with mock.patch.object(memory, "ENABLED", True), mock.patch.object(study, "SELF", True):
+            kept = study.grow([{"text": "Rain on the window is my favorite sound", "because": "said so twice"}],
+                              "2027-01-04")
+            self.assertEqual(len(kept), 1)
+            mine = memory.store.select(about=memory.ROCKY, kind="self")
+            self.assertEqual(mine[0]["reason"], "2027-01-04: said so twice")
+            kept = study.grow([{"text": "Rain is good, snow is better", "because": "first snow today",
+                                "revises": mine[0]["id"]}], "2027-01-05")
+            self.assertEqual(kept[0]["was"], "Rain on the window is my favorite sound")
+            now = memory.store.select(about=memory.ROCKY, kind="self")[0]
+            self.assertEqual((now["text"], [w["text"] for w in now["was"]]),
+                             ("Rain is good, snow is better", ["Rain on the window is my favorite sound"]))
+            self.assertIn("Rain is good, snow is better", memory.store.prompt(memory.Context(None, [])))
+
+
 if __name__ == "__main__":
     unittest.main()
 
