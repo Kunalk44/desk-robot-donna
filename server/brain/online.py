@@ -231,6 +231,7 @@ class Live:
         self.asked = time.monotonic()
         number, jpeg = self.picture
         return {"doing": self.doing, "steps": self.steps, "sources": self.sources, "said": self.said, "at": self.at,
+                "page": self.trail[-1]["url"] if self.trail else "",
                 "number": number, "jpeg": jpeg if number > after else None}
 
 
