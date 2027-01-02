@@ -1243,6 +1243,12 @@ photos help.
 He can also tell who is talking by their voice, once they've recorded it. Each
 person does their own, near him, in a quiet room (TV and music off):
 
+- **"Rocky, learn how I say cozy mode."** He asks for it until he has understood
+  it three times in a row, five times at least, and keeps how it was written
+  down (words only, in `server/phrases.local.json`). Also for good night, movie
+  mode and turn everything off. "Forget how I say cozy mode" undoes it.
+- **"No, I said lamp on."** Within a minute after he misheard you: he does what
+  you meant, and learns from it.
 - **"Hey Rocky, learn my voice, I'm Sandra."** Then talk about anything for about
   twenty seconds. He only listens; "stop" ends it with nothing kept.
 - **"Hey Rocky, forget my voice"** deletes it, or "forget Sandra's voice".

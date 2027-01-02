@@ -53,7 +53,7 @@ from . import appletv, arrival, bodies, catchphrases, computer, config, days, de
     interrupt, mouth, music, neck, online, people, personality, pictionary, settings, updates, weather
 from . import focus as focus_mode
 from . import clips, habits, knowing, learning, memory, study
-from . import voices, who
+from . import phrases, voices, who
 from . import directions
 from . import watch as watch_mode
 from .body import Body
@@ -2434,7 +2434,7 @@ async def _question_first() -> None:
 
 def _you_first(now: float) -> bool:
     """You're saying something, it's being answered, or you just called him: a line of his own now would talk over it."""
-    return (thinking or speaking_now() or lesson.active or _answering or (heard is not None and not heard.empty())
+    return (thinking or speaking_now() or lesson.active or phrase_lesson.active or _answering or (heard is not None and not heard.empty())
             or (ears is not None and (ears.hearing or ears.transcribing))
             or now < max(_call_until, _named_at + CALLED_S))
 
@@ -3130,6 +3130,84 @@ async def voice_timeout(which: float) -> None:
         await asyncio.sleep(0.2)
     if lesson.active and lesson.id == which:
         await voice_end("short", "sad")
+
+
+phrase_lesson = phrases.Lesson()     # someone teaches him how they say something (phrases.py)
+
+
+async def phrase_say(key: str, phrase: str, face: str = "happy") -> None:
+    global awake_until
+    line = personality.PHRASE_LINES[key]
+    line = (line if isinstance(line, str) else line[phrase_lesson.count % len(line)]).format(phrase=phrase)
+    print(f"{config.ROBOT_NAME} [{face}]: {line}")
+    await send_to_robot({"type": "emotion", "name": face})
+    await say(line)
+    awake_until = max(awake_until, time.time() + config.AWAKE_SECONDS)
+
+
+async def phrase_talk(norm: str, started_at: float) -> bool:
+    """"Learn how I say cozy mode", or "forget how I say it": True when it's dealt with here."""
+    what = phrases.asked(norm)
+    if what is None:
+        return False
+    await wake_up()
+    if what[0] == "forget":
+        await phrase_say("forgot" if phrases.phrases.forget(what[1]) else "none", what[1])
+        return True
+    speaker = who.asker.hear(await voice_turn(started_at), started_at=started_at)
+    await phrase_say("start", what[1])
+    phrase_lesson.begin(what[1], speaker.name or "")
+    asyncio.create_task(phrase_timeout(phrase_lesson.id))
+    return True
+
+
+async def phrase_heard(text: str) -> None:
+    """One more try of the phrase he's being taught."""
+    global awake_until
+    phrase = phrase_lesson.phrase
+    if voices.STOP.match(normalize(text)):
+        phrase_lesson.end()
+        await phrase_say("stop", phrase, "neutral")
+        return
+    how = phrase_lesson.hear(text, phrases.phrases)
+    print(f"  (learning \"{phrase}\": {how}; {phrase_lesson.count} so far, understood the last {phrase_lesson.row})")
+    if how == "odd":
+        if phrase_lesson.told == phrase_lesson.count:
+            return          # (said once; a TV could keep him at it)
+        phrase_lesson.told = phrase_lesson.count
+    if how in ("done", "enough"):
+        phrase_lesson.end()
+    await phrase_say(how, phrase, {"done": "excited", "enough": "sad", "odd": "curious"}.get(how, "happy"))
+    if how == "next":
+        phrase_lesson.wait()
+    awake_until = max(awake_until, time.time() + phrase_lesson.TIME + 5)
+
+
+async def phrase_timeout(which: int) -> None:
+    while phrase_lesson.active and phrase_lesson.id == which:
+        if phrase_lesson.left <= 0 and not (speaking_now() or _answering or (ears is not None and ears.hearing)):
+            phrase = phrase_lesson.phrase
+            phrase_lesson.end()
+            await phrase_say("quiet", phrase, "neutral")
+            return
+        await asyncio.sleep(0.5)
+
+
+_last_question: tuple[str, float] = ("", 0.0)      # what he last took for a question, as written down, and when it was said
+CORRECT_S = 60.0
+
+
+def corrected(question: str, started_at: float) -> str | None:
+    """"No, I said lamp on": what was meant, when he had written down something else just before."""
+    before, at = _last_question
+    meant = phrases.correction(question, before) if started_at - at < CORRECT_S else None
+    if meant is None:
+        return None
+    learned = phrases.phrases.correct(before, meant)
+    if clips.ENABLED:
+        clips.store.correct(at, meant)      # (the sound of it, if it was kept: what the overnight training learns from)
+    print(f"  (he had heard \"{before}\", they said \"{meant}\"{': learned' if learned else ''})")
+    return meant
 
 
 async def voice_end(key: str, face: str = "happy") -> None:
@@ -4426,7 +4504,7 @@ def put_right(question: str) -> str:
 async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
     global awake_until, _called_at, _music_down_until, _guessing, _in_talk, _checking_until, _checks, _doubts, _unsure, _weak_at, _replies
     global _answer_turn, _asked_until
-    global _last_said
+    global _last_said, _last_question
     _guessing = _in_talk = _unsure = False
     text, started_at, ended_at, heard_at, level = item
     opener.sound(ended_at)   # people are talking, to him or not
@@ -4467,6 +4545,9 @@ async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
         return
     if lesson.active:
         await voice_lesson(normalize(text), started_at)
+        return
+    if phrase_lesson.active:
+        await phrase_heard(text)
         return
     if focus.active:
         # A focus session: he answers nothing (talk to people, or to yourself), only "hey Rocky, stop focus".
@@ -4535,6 +4616,10 @@ async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
     searching = stop_search()
     await _question_first()
     print(f"{config.HUMAN_NAME}: {text}")
+    if question and (meant := corrected(question, started_at)):
+        question = text = meant
+    if question:
+        _last_question = question, started_at
     eyes.last_heard = text
     watcher.heard()   # your answer to "the water is boiling!": no more reminders
     # Only his name keeps him listening for longer (and the voice of someone who lives here: converse). Anything else he
@@ -4569,7 +4654,7 @@ async def _handle_heard(item: tuple[str, float, float, float, float]) -> None:
         return
     if await update_talk(normalize(question), called, started_at):
         return
-    if await voice_talk(normalize(question), called, started_at):
+    if await voice_talk(normalize(question), called, started_at) or await phrase_talk(normalize(question), started_at):
         return
     for on, phrases in ((False, config.OPENERS_OFF_PHRASES), (True, config.OPENERS_ON_PHRASES)):
         if any(p in norm for p in phrases):

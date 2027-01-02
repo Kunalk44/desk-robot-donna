@@ -15,6 +15,7 @@ firmware/include/secrets.h
 !.env.example
 
 # Where he last saw people, by name (brain/places.py). Private: never committed
+server/phrases.local.json*
 server/places.local.json*
 
 # Dashboard settings: personal (your location, your name)

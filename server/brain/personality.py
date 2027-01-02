@@ -268,6 +268,19 @@ VOICE_LINES = {
     "off": "Can not learn voices now. Look at the log.",
 }
 
+# Learning how they say a phrase (phrases.py). {phrase}: which; {left}: how many more, at least.
+PHRASE_LINES = {
+    "start": "Okay! Say: {phrase}. Say it like always. I ask many times.",
+    "next": ("Again please.", "Good. Again.", "One more time.", "Again, like always."),
+    "odd": "That sound like other words. Say: {phrase}.",
+    "done": "Done! I know how you say {phrase} now. Amaze.",
+    "enough": "My ears have problem. I keep what I learn. We try again other day.",
+    "stop": "Okay. I stop. What I learn, I keep.",
+    "quiet": "I hear nothing now. What I learn, I keep.",
+    "forgot": "Okay. I forget how you say {phrase}.",
+    "none": "I not learn {phrase} before. Nothing to forget.",
+}
+
 # The first hello (first_hello.py): you told him to get ready for it, or called it off.
 # "arm" is your proof that he's really watching; they may be in the next room, so no name and no secret in it.
 HELLO_LINES = {"arm": "Okay! I get ready.", "cancel": "Okay. I not wait.",
