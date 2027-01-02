@@ -271,6 +271,43 @@ class TalkTests(DeviceBase):
                      "turn it up", "I like blue", "play Purple Rain", "turn the TV up"):
             self.assertFalse(devices.about_one(normalize(text)), text)
 
+    def test_lamp_on_written_down_as_something_else(self):
+        self.ask()
+        right = lambda t: devices.heard(t, self.d)
+        for text in ("Live on.", "Lamb on", "the lamp on!", "Land on, please.", "Lam on"):
+            self.assertEqual(right(text), "Lamp on.", text)
+        self.assertEqual(right("Lamb off."), "Lamp off.")
+        self.assertEqual(right("Turn the lamb blue"), "Turn the lamp blue")
+        for text in ("Live off.", "Come on", "We live on the third floor", "I like lamb", "TV on.", "make lamb curry",
+                     "Is the show live on Netflix?"):
+            self.assertEqual(right(text), text)
+        self.assertEqual(devices.heard("Live on.", devices.Devices(self.home)), "Live on.")     # (no lamp known)
+
+    def test_an_unclear_switch_is_asked_about(self):
+        self.ask()
+        for text in ("Live off.", "Glove on", "the wamp on", "turn on"):
+            note = devices.unclear(text, self.d)
+            self.assertIn('"The lamp, or the TV lights?"', note, text)
+        for text in ("Lamp on.", "Come on!", "Hold on", "TV off", "Lights off", "turn it on", "and so on", "Go on please",
+                     "I have the day off", "music on", "Alex is working on", "what are you working on"):
+            self.assertEqual(devices.unclear(text, self.d), "", text)
+
+    def test_on_then_off(self):
+        """Lights asked to go on don't go off by a misunderstanding, and do as soon as someone says off."""
+        def say(text, **change):
+            text = devices.heard(text, self.d)
+            self.home.new_turn(True, said=text)
+            return self.d.ability({"changes": [{"device": "lamp", **change}]})[1]
+        self.ask()
+        self.assertEqual(say("Turn on the lamb", power="on"), "Lamp on.")
+        for change in ({"power": "off"}, {"brightness": 0}):
+            self.assertEqual(say("yes", **change), home.LINES["on"])
+        self.assertTrue(self.lamp.on)
+        say("Live off.", power="on")         # unclear: he asks which
+        self.assertEqual(say("the lamp", power="off"), "Lamp off.")
+        say("Live on.", power="on")
+        self.assertEqual(say("Lamb off", power="off"), "Lamp off.")
+
 
 if __name__ == "__main__":
     unittest.main()

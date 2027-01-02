@@ -607,6 +607,7 @@ class Finder:
             marks = await run(None, neck.landmarks, view.gray, people)
             if m.look(pan, marks, now, unsure):
                 t.last_spot = None
+                t.screens.forget()
                 say("(his base was turned: he forgets where he saw people)")
             elif unsure and m.off is not None and abs(t.motion["pan"].head - pan) < 1:
                 if not m.off:

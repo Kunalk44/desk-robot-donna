@@ -654,6 +654,48 @@ def about_one(norm: str) -> bool:
     return bool(_ONE.search(norm)) and not home._NOT_ASKING.search(norm)
 
 
+# "Lamp on" is two short words, and the speech recognizer makes other ones of them ("live on", on 2027-01-01).
+_LAMP = r"(?:lamps?|lambs?|lamb ?s|lam|lamp ?s)"
+_LIKE_LAMP = r"(?:live|lab|lap|lan|land|lump|limp|clamp|lent|glam|lame|ramp|damp|lamp and)"     # only for "on": that harms nothing
+_SWITCH = re.compile(rf"(?:please )?(?:(?:the|a|my) )?(?:(?P<sure>{_LAMP})|(?P<like>{_LIKE_LAMP})) (?P<way>on|off)(?: please| now)*")
+_LAMB = re.compile(rf"\b(?:lambs?|lam)\b(?! (?:chops?|curry|stew|shank|kebabs?|biryani|sauce))", re.IGNORECASE)
+_TELLS = re.compile(r"(?:please |can you |could you )*(?:turn|switch|set|put|make|dim|brighten|change)\b")
+_SHORT = re.compile(r"(?:please )?(?:the |a |my )?(?P<what>\w+(?: \w+)?) (?P<way>on|off)(?: please| now)*")
+# Said for something else, or clear enough for the model.
+_NOT_SHORT = re.compile(
+    r"\b(?:come|hold|go|goes|going|went|move|moving|carry|keep|hang|so|right|later|early|bring|is|was|are|were|be|been|not|"
+    r"what|whats|who|why|how|i|im|you|we|they|he|she|it|its|that|thats|this|and|drop|take|took|show|back|day|days|"
+    r"work|based|depends|focus|tv|t|television|music|sonos|song|heat|heating|heater|ac|air|fan|lights?|everything|all|"
+    r"thermostat|cozy|watch|put|piss|fuck|see|call|called|catch|log|sign|logged|signed)\b")
+
+
+def _bare(text: str) -> str:
+    return " ".join(re.sub(r"[^\w\s]", " ", text.casefold().replace("'", "").replace("\u2019", "")).split())
+
+
+def heard(question: str, d: Devices | None = None) -> str:
+    """What they said, with a misheard "lamp" in a short request put right. Anything else stays as it is."""
+    d = d or controller
+    if len(question) > 80 or "lamp" not in d.names()[0]:
+        return question
+    norm = _bare(question)
+    m = _SWITCH.fullmatch(norm)
+    if m and (m["sure"] or m["way"] == "on"):
+        return f"Lamp {m['way']}."
+    return _LAMB.sub("lamp", question) if _TELLS.match(norm) else question
+
+
+def unclear(question: str, d: Devices | None = None) -> str:
+    """For the model, with "<something> on" or "off" that names nothing at home: ask which, never guess."""
+    lights = (d or controller).names()[0]
+    m = _SHORT.fullmatch(_bare(question))
+    if not m or not lights or re.search(rf"\b{_LAMP}\b", m["what"]) or _NOT_SHORT.search(m["what"]):
+        return ""
+    ask = ", or ".join(f"the {n}" for n in lights)
+    return (f"(This may be a misheard short command to switch something {m['way']}. Unless it clearly fits your talk so "
+            f"far, change nothing and ask just this: \"{ask[0].upper() + ask[1:]}?\" When they answer, do it.)")
+
+
 controller = Devices(file=AC_FILE)
 home.controller.on_scene = controller.scene
 

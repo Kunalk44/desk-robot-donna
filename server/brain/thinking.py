@@ -28,13 +28,15 @@ from collections.abc import Callable, Iterable, Iterator
 import openai
 
 from . import config
+from . import online
 from . import personality
+from .spoken import seconds
 
 _PASS = re.compile(r"\s*(?:\[\w+\]\s*)?\[pass\]", re.I)     # "that wasn't for me": see reply(), may_pass
-PASS_NOTE = ("(The TV is on and nobody said your name, so this may be the TV, or people talking to each other. If it's a "
-             "question, a request or a remark that makes sense said to you, or an answer to what you just said, even one "
-             "word, reply as always. If it's a fragment that makes no sense said to you, don't ask what they meant and "
-             "do nothing: write only [pass].)")
+PASS_NOTE = ("(It isn't sure that this was said to you: it may be the TV, or people talking to each other. If it's a question, a "
+             "request or a remark that makes sense said to you, or an answer to what you just said, even one word, reply "
+             "as always, and briefly. If it's a fragment that makes no sense said to you, or plainly a line from a show "
+             "or a talk between others, don't ask what they meant and do nothing: write only [pass].)")
 _EMOTION_TAG = re.compile(r"^\s*\[(\w+)\]\s*", re.S)
 # A sentence ends at . ! ? or a Hindi/Punjabi danda (। ॥) followed by a space — but not at an ellipsis
 # ("just... clear answer." is one sentence, not two) or a title like "Mr."
@@ -101,6 +103,21 @@ def from_us(question: str) -> bool:
     return question.startswith("(")
 
 
+_WRONG = re.compile(r"(?:rocky|no|nope|hey|ok|okay|oh|sorry|but|well|um|uh|[,.! ])*"
+                    r"(?:(?:that|this|it|he|she)(?:'?s| is| was)(?: not|n't)|i'?m not|i am not|not)(?: really)? "
+                    r"(?:(?-i:[A-Z])[\w'-]+|me|him|her|them|it|you|us|right|true|correct|what i (?:said|asked|meant|say))"
+                    r"(?:[,.! ]+(?:(?:that|this|it)(?:'?s| is) (?:(?-i:[A-Z])[\w'-]+|me|him|her)|rocky))?[,.! ]*"
+                    r"|(?:rocky|no|nope|[,.! ])*(?:(?:that|you)(?:'?s|'?re| is| are) )?(?:wrong|incorrect|mistaken)(?: person| name)?(?:[,.! ]+rocky)?[,.! ]*", re.IGNORECASE)
+_GO_AHEAD = re.compile(r"(?:rocky|ok|okay|yes|yeah|sure|please|[,.! ])*go ahead(?:[,.! ]+(?:rocky|please))*[,.! ]*", re.IGNORECASE)
+_OFFER = re.compile(r"\b(?:want|wants|shall|should i|i can|can i|may i|tell you|show you|like me to|i tell|i do)\b", re.IGNORECASE)
+
+
+def little_to_say(question: str, before: str = "") -> bool:
+    """He's corrected, or told "go ahead" with nothing to go ahead with (`before`: what he said last). One sentence, and
+    no question back: the prompt says so too, but the model always asked (2027-01-01: "Who is this, friend?")."""
+    return bool(_WRONG.fullmatch(question.strip()) or _GO_AHEAD.fullmatch(question.strip()) and not _OFFER.search(before))
+
+
 def reply_size(question: str, after_story: bool = False) -> str:
     """"long" (they clearly ask for a long answer), "story" (a story, or more of the one he just told), or ""."""
     if _BRIEF.search(question):
@@ -114,8 +131,8 @@ def reply_size(question: str, after_story: bool = False) -> str:
 
 def size_rule(size: str, most: int) -> str:
     what = "a long answer" if size == "long" else "a story"
-    return (f"\n\nThis time your human asks for {what}, so the rules about one to {config.REPLY_MAX_SENTENCES} "
-            f"sentences and few words do not apply: give {most - 2} to {most} full sentences"
+    return (f"\n\nThis time your human asks for {what}, so the rules about one or two "
+            f"short sentences and few words do not apply: give {most - 2} to {most} full sentences"
             + (", with a beginning, a middle and a clear ending" if size == "story" else ", and finish the thought")
             + ". Say nothing about the length.")
 
@@ -382,9 +399,14 @@ class RobotBrain:
         spoken: list[str] = []
         error: tuple[str, str] | None = None
 
+        before = next((m["content"] for m in reversed(self.history[:mark]) if m.get("role") == "assistant"), "")
+        little, enough = little_to_say(question, before if isinstance(before, str) else ""), False
         gen = self._converse(on_emotion, cancelled or threading.Event(), user_msg)
         try:
             for sentence in gen:
+                if little and (enough or sentence.rstrip("\"') ").endswith("?")):
+                    continue         # (read to the end, for an ability he may use)
+                enough = len(sentence.split()) > 1       # ("Oh." isn't it yet)
                 spoken.append(sentence)
                 yield sentence
         except (Interrupted, GeneratorExit):
@@ -419,6 +441,9 @@ class RobotBrain:
         if self.passed:
             self._forget(mark, user_msg)
             return
+        if little and not spoken:
+            spoken.append("Okay.")
+            yield "Okay."
         if spoken:
             # Remember what was actually said, so he can't refer back to a
             # part that got cut.
@@ -453,6 +478,7 @@ class RobotBrain:
         nudged = False
         question = asked["content"][0]["text"]
         unasked = from_us(question)
+        from_web = question.startswith(online.NOTE)   # a web page's words are in it: he only talks
         if unasked:
             size = ""            # (and what he last told stays: they may say yes to more of it)
         else:
@@ -461,12 +487,14 @@ class RobotBrain:
                 size = "story"
             self._size = size
         self._offered = unasked
-        most = {"long": config.REPLY_LONG_SENTENCES, "story": config.REPLY_STORY_SENTENCES}.get(size, config.REPLY_MAX_SENTENCES)
-        limit = most + 2 if size else most      # (room to reach the ending)
-        # He often talks in fragments ("Wrong. Was kite. Two of five."): an answer of few words may go on past the limit,
-        # a story too (its limit is higher, and so are the words that fill it).
-        room, enough = (limit, 0) if unasked else (
-            limit * 2, config.REPLY_FULL_WORDS * limit / config.REPLY_MAX_SENTENCES)
+        # An ordinary answer is limited by how long it takes to say, whatever its sentences (spoken.py). A bit over what the
+        # prompt asks for: better a second more than an answer without its end.
+        longest = config.REPLY_SECONDS * 1.25
+        # A story or a long answer: by its sentences, with room to reach the ending, and for twice as many when they're
+        # fragments ("Ship fly far.": under 10 words each).
+        most = {"long": config.REPLY_LONG_SENTENCES, "story": config.REPLY_STORY_SENTENCES}.get(size, 0)
+        limit = most + 2
+        room, enough = limit * 2, 10 * limit
         said = 0                 # sentences spoken so far in this reply, across rounds
         for _ in range(5):
             if cancelled.is_set():
@@ -492,6 +520,7 @@ class RobotBrain:
             more = False             # ... and there was more to say
             words = 0                # in what he said
             counted = 0              # sentences, without the exclamations (some: no endless "Amaze!")
+            takes = 0.0              # s, to say it
             try:
                 for chunk in stream:
                     if cancelled.is_set():
@@ -526,6 +555,10 @@ class RobotBrain:
                     while len(parts) > 1:  # everything but the last piece is a whole sentence
                         s = _LEAD_IN.sub("", parts.pop(0)).strip()
                         if s and not self._drop(s):
+                            if not size and spoken and takes + seconds(s) > longest:
+                                capped = True
+                                break
+                            takes += seconds(s)
                             counted += not _exclaims(s) or spoken - counted >= limit
                             spoken += 1
                             said += 1
@@ -534,13 +567,13 @@ class RobotBrain:
                                 yield s
                             else:
                                 held.append(s)
-                        capped = counted >= room or (counted >= limit and words >= enough)
+                        capped = (counted >= room or (counted >= limit and words >= enough)) if size else spoken >= 9
                         if capped:
                             break
                     buf = " ".join(parts)
                     if capped:
                         more = bool(buf.strip())
-                        print(f"  (trimmed reply to {counted} sentences)")
+                        print(f"  (trimmed reply to {spoken} sentences, about {takes:.0f} s)")
                         buf = ""
             finally:
                 stream.close()
@@ -551,6 +584,9 @@ class RobotBrain:
                     on_emotion(self.emotion)
 
             buf = _LEAD_IN.sub("", buf)
+            if not size and spoken and takes + seconds(buf) > longest:     # the last sentence counts too
+                print(f"  (trimmed reply to {spoken} sentences, about {takes:.0f} s)")
+                buf = ""
             if calls:
                 # He decided to do something: say any lead-in, run it, tell him what happened.
                 if buf.strip() and not self._drop(buf.strip()):
@@ -594,7 +630,9 @@ class RobotBrain:
                         args = {}
                     action = self.actions.get(c["name"])
                     ok = done = False
-                    if action is None:
+                    if from_web:
+                        text = "Not now: this is only to tell them what you found. Say it, and use no abilities."
+                    elif action is None:
                         text = f"unknown ability {c['name']}"
                     else:
                         try:
