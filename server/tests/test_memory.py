@@ -545,6 +545,49 @@ class Snapshots(Base):
         self.assertEqual(len(m.snapshots()), 1)
         self.assertIn("snapshots", m.status())
 
+    def _copies_text(self):
+        base = self.folder
+        files = sorted((base / "snapshots").glob("*.json")) + [base / (memory.FILE + ".bak")]
+        return " ".join(f.read_text() for f in files if f.exists())
+
+    def _day_old_copies(self):
+        """Yesterday's copy and the start-up backup, both holding everything kept so far."""
+        path = self.folder / memory.FILE
+        Memory._snapshot(path, path.read_text(), now=time.time() - 86400)
+        (self.folder / (memory.FILE + ".bak")).write_text(path.read_text())
+
+    def test_forget_everything_leaves_nothing_in_the_copies(self):
+        self.m.add("Ann likes tea", "Ann")
+        self.m.add("Ben likes coffee", "Ben")
+        self.m.add_summary("Ann talked about her trip.", ["Ann"])
+        self.m.add("Ann's laugh makes the room warmer", memory.ROCKY, kind="self", reason="a good day")
+        self._day_old_copies()
+        self.m.forget("", "Ann", everything=True)
+        left = self._copies_text()
+        for gone in ("Ann likes tea", "her trip", "Ann's laugh"):
+            self.assertNotIn(gone, left)
+        self.assertIn("Ben likes coffee", left)
+
+    def test_a_deleted_note_and_a_deleted_person_leave_the_copies(self):
+        _, tea = self.m.add("Ann likes tea", "Ann")
+        self.m.add("Ann likes rain", "Ann")
+        self.m.meet("Ann", agreed=True)
+        self._day_old_copies()
+        self.assertTrue(self.m.delete(tea["id"]))
+        self.assertNotIn("Ann likes tea", self._copies_text())
+        self.assertIn("Ann likes rain", self._copies_text())
+        self.m.delete_person("Ann")
+        for f in [*(self.folder / "snapshots").glob("*.json"), self.folder / (memory.FILE + ".bak")]:
+            data = json.loads(f.read_text())
+            self.assertNotIn("ann", data.get("profiles") or {})
+            self.assertFalse(data["notes"])
+
+    def test_clear_removes_the_copies(self):
+        self.m.add("Ann likes tea", "Ann")
+        self._day_old_copies()
+        self.m.clear()
+        self.assertEqual((self.m.snapshots(), (self.folder / (memory.FILE + ".bak")).exists()), ([], False))
+
 
 class Modes(unittest.TestCase):
     def test_full_by_default(self):
