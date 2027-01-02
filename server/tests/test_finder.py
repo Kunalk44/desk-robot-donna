@@ -198,6 +198,9 @@ class HintTests(unittest.TestCase):
         for scores in (broken, lambda pans: [], lambda pans: [0.9], lambda pans: [math.nan] * len(pans),
                        lambda pans: [0.5] * len(pans)):
             self.assertEqual([m[2] for m in self.first_turn(400, scores)], usual)
+        # A direction nobody has looked in isn't a clue: he still starts where he remembers them.
+        moves = self.first_turn(400, lambda pans: [0.2 if p > 30 else 0.5 for p in pans])
+        self.assertEqual(moves[0][2], usual[0])
 
     def test_tells_how_a_look_round_went(self):
         sim = self.sim([Person("Alex", 70)])

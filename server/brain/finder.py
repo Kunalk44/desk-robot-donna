@@ -78,7 +78,8 @@ class Finder:
         self.speaker: Callable[[], str | None] = lambda: None   # whose voice it is, if something can tell
         self.started: Callable[[], Awaitable[object]] | None = None   # ask for the full camera rate now
         self.scores: Callable[[list[float], str | None], list[float]] = lambda pans, who: []    # how likely someone
-        # (who, or None: anyone) is in each of these directions, 0 to 1. []: no idea, then his own order counts
+        # (who, or None: anyone) is in each of these directions, 0 to 1 (0.5: nothing known about that direction).
+        # []: no idea at all, then his own order counts
         self.searched: Callable[[list[float], float | None, str | None, float], None] = lambda *_: None
         # a look round is over: the directions he saw, where the face was (None: nowhere), whose face it is (or whom
         # he looked for in vain), seconds. Only if the camera and his neck worked.
@@ -376,7 +377,7 @@ class Finder:
         if not self._scored or first is not None and self.clock() - self._first_at < FRESH_S:
             return None
         best = max(s for _, s in self._scored)
-        if best - (self._score(first[0]) if first is not None else min(s for _, s in self._scored)) < SCORE_LEAD:
+        if best <= 0.5 or best - (self._score(first[0]) if first is not None else min(s for _, s in self._scored)) < SCORE_LEAD:
             return None
         at = next(i for i, (_, s) in enumerate(self._scored) if s == best)
         same = [p for p, _ in itertools.takewhile(lambda s: best - s[1] < 0.01, self._scored[at:])]
