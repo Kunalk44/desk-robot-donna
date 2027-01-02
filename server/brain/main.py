@@ -63,7 +63,7 @@ from .thinking import Interrupted, RobotBrain, from_us
 from .ears import WEAK_NAME, Ears, addressed, almost_his_name, asks_sleep, clear_request, clock, crowd_gate, like_his_name
 from .ears import normalize, strip_wake_word
 from .eyes import Eyes, rotate_jpeg, upright
-from . import closer, places
+from . import closer, neck_trials, places
 from .finder import Finder
 from .places import Places
 from .first_hello import FirstHello
@@ -177,6 +177,8 @@ async def send_to_robot(payload: dict, sure: bool = False) -> bool:
     # language), for the dashboard: its sliders show this. Asleep, the robot centers the head itself.
     if kind in ("pan", "tilt") and isinstance(payload.get("deg"), (int, float)):
         eyes.tracking_info[kind] = payload["deg"]
+        if tracker is not None:
+            tracker.orders.sent(kind, payload["deg"], time.time())
     elif kind == "asleep" and payload.get("on"):
         eyes.tracking_info.update(pan=0.0, tilt=0.0)
     return True
@@ -335,7 +337,9 @@ async def handle_robot(websocket: websockets.ServerConnection) -> None:
             if not isinstance(event, dict):
                 continue
             if event.get("type") == "state":
-                continue  # heartbeat every 5 s; not worth the console space
+                if tracker is not None:          # every 5 s: where the robot has worked out that its head is
+                    tracker.orders.reported(event.get("pan"), time.time())
+                continue
             if event.get("type") == "speak_done":
                 robot_speak_done.set()
                 dry, rssi, nxt = (event.get(k) for k in ("dry_ms", "rssi", "next_ms"))
@@ -797,6 +801,33 @@ async def neck_check(reach: float, axis: str = "pan") -> None:
         print(f"neck check: play {result['play']} deg, picture {result['fov']:.0f} deg wide (config says "
               f"{result['fov_now']:.0f})" if result["ok"] else f"neck check stopped: {result['why']}")
     eyes.tracking_info["neck_check"] = result
+
+
+async def try_neck(rounds: int) -> None:
+    """Turns him from side to side in different ways and counts the turns that fail (neck_trials.py). Someone should be
+    watching him; "Hey Rocky" or any other turn of his head ends it."""
+    global awake_until
+    awake_until = max(awake_until, time.time() + 100 * rounds + 60)
+    await wake_up()
+    let_go()
+    if tracker.enabled:
+        await set_tracking(False)
+    if body is not None:
+        body.stop()
+    hot = lambda: (eyes.temperature or 0.0) >= config.CAMERA_COOL_C + 3
+    async with (body.hold() if body is not None else _no_hold()):
+        tracker.judging = False
+        try:
+            made = await neck_trials.trials(
+                _neck_go("pan"), tracker.orders, rounds, warm=hot, stop=lambda: robot_socket is None or finder.active,
+                level=lambda: ears.recent()[0] if ears is not None else 0.0)
+            await _neck_go("pan")(0.0)
+        finally:
+            tracker.judging = True
+            awake_until = min(awake_until, time.time() + config.AWAKE_SECONDS)
+    for line in neck_trials.report(made):
+        print(f"neck trials: {line}")
+    eyes.tracking_info["neck_trials"] = neck_trials.report(made)
 
 
 async def set_face_talker(on: bool) -> None:
@@ -3424,6 +3455,15 @@ async def _console_command(action: str, payload: dict) -> dict:
             tracker.checking = True
             reach = max(reach, TILT_CHECK_REACH) if tracker.tilt_locked else reach
         asyncio.create_task(_neck_task(neck_check(reach, "tilt" if tilting else "pan")))
+    elif action == "neck_trials":
+        # {"rounds": 4}: which turns fail, and whether the order or the motor is to blame (neck_trials.py), some 4 minutes
+        rounds = int(_number(payload, "rounds", 1, 10))
+        if robot_socket is None or tracker is None:
+            raise ValueError("the robot isn't connected")
+        if head_off():
+            raise ValueError(head_off())
+        eyes.tracking_info.pop("neck_trials", None)
+        asyncio.create_task(_neck_task(try_neck(rounds)))
     elif action == "tilt_free":
         # His head is stuck and stays still: small slow tilts to see if it comes loose. Someone should be watching.
         if robot_socket is None or tracker is None:
