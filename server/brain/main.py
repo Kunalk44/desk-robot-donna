@@ -2376,7 +2376,7 @@ def _goes_on(begun: bool = False) -> bool:
 
 # What nobody ends with: "can you look", "tell me about the", "turn on the lamp and"
 _UNFINISHED = re.compile(r"(?:^(?:can|could|would|will) you (?:please )?(?:look|look up|look for|find|find me|tell me|show me|check|get|make|turn|set|"
-                         r"put|play some)|\b(?:the|a|an|and|or|but|because|if|my|your|our|of))$")
+                         r"put|play some)|\b(?:the|a|an|and|or|but|because|if|my|your|our))$")
 
 
 def speech_began() -> None:
