@@ -106,6 +106,20 @@ class Brighten:
         return np.clip(np.array(out, dtype=np.float32), -1.0, 1.0)
 
 
+class BrightVAD:
+    """The speech detector for sound from the robot's own microphone: see Brighten."""
+
+    def __init__(self) -> None:
+        self.vad, self.treble = SileroVAD(), Brighten()
+
+    def reset(self) -> None:
+        self.vad.reset()
+        self.treble.reset()
+
+    def __call__(self, chunk: np.ndarray) -> float:
+        return self.vad(self.treble.process(chunk))
+
+
 def loudness(levels: list[float]) -> float:
     """How loud a turn is, from the levels of its chunks with speech: what its loudest half second reaches (of a
     short one, its loudest quarter), so pauses, soft syllables and one clatter don't decide it."""

@@ -57,9 +57,8 @@ from . import voices, who
 from . import watch as watch_mode
 from .body import Body
 from .dance import Dancer, length as dance_length
-from .turn import SileroVAD
 from .thinking import Interrupted, RobotBrain, from_us
-from .ears import GOES_ON_LEVEL, GOES_ON_S, WEAK_NAME, Ears, addressed, almost_his_name, asks_quiet, asks_sleep, clear_request, clock, crowd_gate
+from .ears import BrightVAD, GOES_ON_LEVEL, GOES_ON_S, WEAK_NAME, Ears, addressed, almost_his_name, asks_quiet, asks_sleep, clear_request, clock, crowd_gate
 from .ears import like_his_name, normalize, strip_wake_word
 from .eyes import Eyes, rotate_jpeg, upright
 from . import closer, places
@@ -1503,8 +1502,8 @@ def can_be_interrupted() -> bool:
 
 
 _echo = interrupt.Echo()                        # how his voice sounds at his microphone; learned over his answers
-_talk_vad: SileroVAD | None = None
-_pause_vad: SileroVAD | None = None
+_talk_vad: BrightVAD | None = None
+_pause_vad: BrightVAD | None = None
 LISTEN_ON_S = 4.0
 _listened_on = 0.0                              # what _listen_on() last set awake_until to
 over_him: interrupt.Listener | None = None      # listening for someone while he says what he's saying now
@@ -1970,8 +1969,8 @@ class SpokenReply:
         global over_him, talking_reply, _talk_vad, _pause_vad
         if can_be_interrupted() and ears is not None and ears.source == "robot":
             if _talk_vad is None:
-                _talk_vad = await self.loop.run_in_executor(None, SileroVAD)
-                _pause_vad = await self.loop.run_in_executor(None, SileroVAD)
+                _talk_vad = await self.loop.run_in_executor(None, BrightVAD)
+                _pause_vad = await self.loop.run_in_executor(None, BrightVAD)
             _talk_vad.reset()
             over_him = interrupt.Listener(_echo, _talk_vad, max(_caller_room, _background(self.asked_at or 0.0)),
                                           _caller_level, _pause_vad)
